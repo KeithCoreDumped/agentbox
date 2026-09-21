@@ -3,10 +3,16 @@
 package container
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
 // fakeDocker installs a stub `docker` script for the duration of the test.
@@ -79,5 +85,123 @@ func TestDockerMissing(t *testing.T) {
 	_, err := List()
 	if err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// ensureStub is a stateful docker: the container appears in `ps`/`inspect`
+// only after `create` ran; create/start invocations are logged to a file
+// for assertion.
+func ensureStub(inspectJSON string) string {
+	return `#!/bin/sh
+dir="$(dirname "$0")"
+case "$1" in
+  ps)
+    [ -f "$dir/created" ] && echo "cid123" ;;
+  inspect)
+    if [ -f "$dir/created" ]; then
+      printf '%s\n' '` + inspectJSON + `'
+    else
+      exit 1
+    fi ;;
+  image)
+    if [ "$3" = "--format" ]; then echo "sha256:deadbeef"; fi ;;
+  create)
+    echo "$@" >> "$dir/calls"; touch "$dir/created"; echo "cid123" ;;
+  start)
+    echo "$@" >> "$dir/calls" ;;
+esac
+exit 0
+`
+}
+
+func ensureInspectJSON(name, id, root string) string {
+	return fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"agentbox/base:dev","Labels":{"agentbox.managed":"true","agentbox.workspace-id":"%s","agentbox.workspace":"%s","agentbox.profile":"default"}}}]`,
+		name, id, root)
+}
+
+func TestEnsureCreatesStartsAndReuses(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := "/Users/alice/src/demo-app"
+	id := workspace.ID(root, "default")
+	name := workspace.ContainerName(root, "default")
+	fakeDocker(t, ensureStub(ensureInspectJSON(name, id, root)))
+
+	c, created, err := Ensure(root, "default", "agentbox/base:dev", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created || c.Name != name {
+		t.Fatalf("Ensure = %v, created=%v; want %s, true", c, created, name)
+	}
+
+	calls, err := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := ""
+	for _, line := range strings.Split(string(calls), "\n") {
+		if strings.HasPrefix(line, "create ") {
+			create = line
+		}
+	}
+	for _, want := range []string{
+		"--init",
+		"--label agentbox.workspace-id=" + id,
+		"-v " + root + ":" + root,
+		"-v " + paths.RunDir(name) + ":/run/agentbox",
+		"-v agentbox-home-default:/home/agent",
+		"agentbox/base:dev sleep infinity",
+	} {
+		if !strings.Contains(create, want) {
+			t.Errorf("create args missing %q:\n%s", want, create)
+		}
+	}
+	if u := platform.ContainerUser(); u != "" && !strings.Contains(create, "--user "+u) {
+		t.Errorf("create args missing --user %s:\n%s", u, create)
+	}
+
+	// container.json must be written into the run dir before create.
+	meta, err := os.ReadFile(filepath.Join(paths.RunDir(name), "container.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(meta), `"workspaceId": "`+id+`"`) {
+		t.Fatalf("container.json = %s", meta)
+	}
+
+	// Second call must reuse the running container — no second create.
+	c, created, err = Ensure(root, "default", "agentbox/base:dev", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created {
+		t.Fatal("second Ensure recreated the container")
+	}
+	calls, _ = os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
+	if n := strings.Count(string(calls), "create "); n != 1 {
+		t.Fatalf("create invoked %d times, want 1", n)
+	}
+}
+
+func TestCreateArgsLayout(t *testing.T) {
+	args := createArgs("proj-managed-abc", "/Users/alice/src/proj", "default",
+		"id123", "img:tag", "sha256:x", "/host/run/proj-managed-abc")
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"create --name proj-managed-abc --init",
+		"--label agentbox.managed=true",
+		"--label agentbox.workspace-id=id123",
+		"--label agentbox.image-digest=sha256:x",
+		"-e HOME=/home/agent",
+		"-e AGENTBOX_MANAGED=1",
+		"-e AGENTBOX_WORKSPACE=/Users/alice/src/proj",
+		"-e AGENTBOX_GUEST_PLATFORM=linux",
+		"-v /Users/alice/src/proj:/Users/alice/src/proj",
+		"-v /host/run/proj-managed-abc:/run/agentbox",
+		"img:tag sleep infinity",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("createArgs missing %q:\n%s", want, joined)
+		}
 	}
 }

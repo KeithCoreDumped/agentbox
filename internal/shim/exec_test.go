@@ -5,11 +5,14 @@ package shim
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
 // These tests prove host passthrough does not break the real CLI: they
@@ -74,6 +77,11 @@ func setupHelper(t *testing.T, script string) helperEnv {
 
 func (h helperEnv) run(t *testing.T, argv []string, extra ...string) (string, string, int) {
 	t.Helper()
+	return h.runCwd(t, "", argv, extra...)
+}
+
+func (h helperEnv) runCwd(t *testing.T, dir string, argv []string, extra ...string) (string, string, int) {
+	t.Helper()
 	encoded, _ := json.Marshal(argv)
 	env := []string{
 		"AGENTBOX_TEST_HELPER=1",
@@ -86,6 +94,7 @@ func (h helperEnv) run(t *testing.T, argv []string, extra ...string) (string, st
 	env = append(env, extra...)
 	cmd := exec.Command(os.Args[0], "-test.run=TestHelperProcess")
 	cmd.Env = env
+	cmd.Dir = dir
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -201,13 +210,13 @@ func TestRecursionDepthLimit(t *testing.T) {
 	}
 }
 
-func TestManagedModeNotYetImplemented(t *testing.T) {
+func TestManagedModeWithoutWorkspaceMatch(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
 	_, stderr, code := h.run(t, []string{"claude"}, "AGENTBOX_MODE=managed")
-	if code != 90 {
-		t.Fatalf("exit code = %d, want 90", code)
+	if code != 94 {
+		t.Fatalf("exit code = %d, want 94", code)
 	}
-	if !strings.Contains(stderr, "not yet implemented") {
+	if !strings.Contains(stderr, "no managed workspace") {
 		t.Fatalf("stderr = %q", stderr)
 	}
 	data, err := os.ReadFile(h.logFile())
@@ -216,6 +225,91 @@ func TestManagedModeNotYetImplemented(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"event":"reject"`) || !strings.Contains(string(data), `"mode":"managed"`) {
 		t.Errorf("want reject/managed record: %s", data)
+	}
+}
+
+// TestManagedRunsInContainer exercises the full dev-order-3 path: a cwd
+// inside a managed workspace routes to docker exec, the container is
+// created lazily, and the session is logged.
+func TestManagedRunsInContainer(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws := t.TempDir()
+	canonical, err := workspace.Canonicalize(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := workspace.ID(canonical, "default")
+	name := workspace.ContainerName(canonical, "default")
+
+	// Register the workspace.
+	stateDir := filepath.Join(h.home, "state", "agentbox")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	registry := fmt.Sprintf(`{"schemaVersion":1,"workspaces":{%q:{"profile":"default","managedAt":"2026-09-21T00:00:00Z"}}}`, canonical)
+	if err := os.WriteFile(filepath.Join(stateDir, "workspaces.json"), []byte(registry), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// docker stub: absent until `create`, running afterwards; records
+	// the exec argv. Shell builtins only — the helper's PATH has no
+	// system directories.
+	inspectJSON := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Labels":{"agentbox.workspace-id":"%s"}}}]`, name, id)
+	stubDir := t.TempDir()
+	stub := `#!/bin/sh
+dir="` + stubDir + `"
+case "$1" in
+  ps) [ -f "$dir/created" ] && echo "cid123" ;;
+  image) : ;;
+  inspect)
+    if [ -f "$dir/created" ]; then printf '%s\n' '` + inspectJSON + `'; else exit 1; fi ;;
+  create) : > "$dir/created"; echo "cid123" ;;
+  start) : ;;
+  exec)
+    echo "$@" > "$dir/execargs"
+    echo "in-container" ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(stubDir, "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.path = stubDir + string(os.PathListSeparator) + h.path
+
+	stdout, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"})
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr: %s)", code, stderr)
+	}
+	if !strings.Contains(stdout, "in-container") {
+		t.Fatalf("session did not reach the container: %q", stdout)
+	}
+
+	execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"-w " + canonical,
+		"-e AGENTBOX_EXEC_ID=",
+		"cid123 /usr/local/bin/claude --print hi",
+	} {
+		if !strings.Contains(string(execArgs), want) {
+			t.Errorf("docker exec args missing %q:\n%s", want, execArgs)
+		}
+	}
+
+	data, err := os.ReadFile(h.logFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"event":"session"`, `"mode":"managed"`, `"reason":"workspace-match"`,
+		`"workspaceId":"` + id + `"`, `"container":"` + name + `"`,
+		`"containerCreated":true`, `"exitCode":0`,
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("log missing %s:\n%s", want, data)
+		}
 	}
 }
 

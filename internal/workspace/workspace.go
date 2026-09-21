@@ -27,10 +27,17 @@ func ShortID(canonicalPath, profile string) string {
 	return ID(canonicalPath, profile)[:12]
 }
 
+// Project returns the sanitized project slug for a canonical workspace
+// root — the last path element per design 02 §3. Used in container names
+// and labels.
+func Project(canonicalPath string) string {
+	return SanitizeProject(projectName(canonicalPath))
+}
+
 // ContainerName returns "<project>-managed-<short-hash>" where project is
 // the sanitized last path element of the canonical root (design 02 §3).
 func ContainerName(canonicalPath, profile string) string {
-	return SanitizeProject(projectName(canonicalPath)) + "-managed-" + ShortID(canonicalPath, profile)
+	return Project(canonicalPath) + "-managed-" + ShortID(canonicalPath, profile)
 }
 
 func projectName(canonicalPath string) string {

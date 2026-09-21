@@ -16,3 +16,7 @@ const SupportsSymlinks = false
 
 // TODO(tier-2): Docker Desktop on Windows shareable-path model.
 var dockerShareableDirs []string
+
+// ContainerUser is empty on Windows: Docker Desktop does not take a
+// uid:gid --user for Linux containers from Windows hosts.
+func ContainerUser() string { return "" }

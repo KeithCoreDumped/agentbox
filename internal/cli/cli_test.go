@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,5 +98,56 @@ func TestManageRejectsNonDirectory(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := Run([]string{"manage", f}, &out, &errb); code != 1 {
 		t.Fatalf("manage file exit = %d, want 1", code)
+	}
+}
+
+func TestExecUsesRequestedSubdirectoryAsWorkingDirectory(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	root := t.TempDir()
+	subdir := filepath.Join(root, "subdir")
+	if err := os.Mkdir(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	canonicalRoot, err := workspace.Canonicalize(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonicalSubdir, err := workspace.Canonicalize(subdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Manage(canonicalRoot, workspace.DefaultProfile); err != nil {
+		t.Fatal(err)
+	}
+
+	dockerDir := t.TempDir()
+	execArgs := filepath.Join(dockerDir, "execargs")
+	id := workspace.ID(canonicalRoot, workspace.DefaultProfile)
+	name := workspace.ContainerName(canonicalRoot, workspace.DefaultProfile)
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"agentbox/base:dev","Labels":{"agentbox.managed":"true","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}}}]`,
+		name, id, canonicalRoot)
+	stub := fmt.Sprintf(`#!/bin/sh
+case "$1" in
+  ps) printf 'cid123\n' ;;
+  inspect) printf '%%s\n' '%s' ;;
+  exec) printf '%%s\n' "$*" > '%s' ;;
+esac
+`, inspect, execArgs)
+	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dockerDir)
+
+	var out, errb bytes.Buffer
+	if code := Run([]string{"exec", subdir, "--", "/bin/true"}, &out, &errb); code != 0 {
+		t.Fatalf("exec exit = %d, stderr = %s", code, errb.String())
+	}
+	got, err := os.ReadFile(execArgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "exec -i -w " + canonicalSubdir; !strings.Contains(string(got), want) {
+		t.Fatalf("docker args = %q, want %q", got, want)
 	}
 }

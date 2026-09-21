@@ -12,9 +12,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
+
+	"github.com/KeithCoreDumped/agentbox/internal/fslock"
+	"github.com/KeithCoreDumped/agentbox/internal/metadata"
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
 // Labels applied at docker create; agentbox.workspace-id is the discovery
@@ -111,9 +121,9 @@ func psIDs(filters ...string) ([]string, error) {
 // inspectContainer mirrors the fields agentbox needs from
 // `docker inspect` output.
 type inspectContainer struct {
-	ID     string `json:"Id"`
-	Name   string `json:"Name"` // docker reports names with a leading "/"
-	State  struct {
+	ID    string `json:"Id"`
+	Name  string `json:"Name"` // docker reports names with a leading "/"
+	State struct {
 		Status string `json:"Status"`
 	} `json:"State"`
 	Config struct {
@@ -171,5 +181,232 @@ func dockerError(err error, stderr string) error {
 	return fmt.Errorf("docker: %w", err)
 }
 
-// TODO(dev-order 3): docker create/start with the flags from design 02 §6,
-// image presence check, pull with stderr progress.
+// Ensure returns the running container for (root, profile), creating and
+// starting it as needed (design 02 §9). The provisioning flock
+// (locks/<workspace-id>.lock) serializes find/create/start only; docker
+// exec never runs under it, so concurrent sessions are not serialized.
+// created reports whether docker create ran during this call. progress
+// receives image-pull output — session callers pass stderr so the CLI's
+// stdout stays protocol-clean.
+//
+// TODO(dev-order 5): ensure the per-container reaper is running after
+// provisioning (design 03 §4).
+func Ensure(root, profile, imageTag string, progress io.Writer) (*Info, bool, error) {
+	if profile == "" {
+		profile = workspace.DefaultProfile
+	}
+	id := workspace.ID(root, profile)
+	name := workspace.ContainerName(root, profile)
+
+	unlock, err := fslock.Lock(filepath.Join(paths.LocksDir(), id+".lock"))
+	if err != nil {
+		return nil, false, fmt.Errorf("acquiring provisioning lock: %w", err)
+	}
+	defer unlock()
+
+	c, err := Find(id)
+	if err != nil {
+		return nil, false, err
+	}
+	if c != nil && c.Running() {
+		return c, false, nil
+	}
+
+	if c != nil {
+		// Stopped: refresh container.json, then start (design 02 §9).
+		if err := writeRunMetadata(paths.RunDir(c.Name), root, profile, id, imageTag); err != nil {
+			return nil, false, err
+		}
+		if err := Start(c.ID); err != nil {
+			return nil, false, err
+		}
+		c.State = "running"
+		return c, false, nil
+	}
+
+	if err := ensureImage(imageTag, progress); err != nil {
+		return nil, false, err
+	}
+	if err := writeRunMetadata(paths.RunDir(name), root, profile, id, imageTag); err != nil {
+		return nil, false, err
+	}
+	args := createArgs(name, root, profile, id, imageTag, imageDigest(imageTag), paths.RunDir(name))
+	if _, err := runDocker(args...); err != nil {
+		// `docker create --name` is atomic; a name conflict means a
+		// racing agentbox won — re-query by label as the fallback
+		// (design 02 §9).
+		if c, ferr := Find(id); ferr == nil && c != nil {
+			if !c.Running() {
+				if serr := Start(c.ID); serr != nil {
+					return nil, false, serr
+				}
+				c.State = "running"
+			}
+			return c, false, nil
+		}
+		return nil, false, err
+	}
+	if err := Start(name); err != nil {
+		return nil, false, err
+	}
+	c, err = Find(id)
+	if err != nil {
+		return nil, false, err
+	}
+	return c, true, nil
+}
+
+// createArgs builds the `docker create` invocation of design 02 §6:
+// --init for tini reaping, the full label set, fixed container env,
+// workspace + run-dir bind mounts, the per-profile home volume, and
+// `sleep infinity` as the long-lived main process. --user is set only
+// where the platform requires it (Linux).
+func createArgs(name, root, profile, id, imageTag, digest, runDir string) []string {
+	project := workspace.Project(root)
+	args := []string{"create", "--name", name, "--init"}
+	for _, l := range [][2]string{
+		{LabelManaged, "true"},
+		{LabelSchema, "1"},
+		{LabelWorkspace, root},
+		{LabelWorkspaceID, id},
+		{LabelProject, project},
+		{LabelProfile, profile},
+		{LabelImage, imageTag},
+		{LabelImageDigest, digest},
+		{LabelCreatedBy, "agentbox"},
+	} {
+		args = append(args, "--label", l[0]+"="+l[1])
+	}
+	if u := platform.ContainerUser(); u != "" {
+		args = append(args, "--user", u)
+	}
+	for _, e := range [][2]string{
+		{"HOME", "/home/agent"},
+		{"AGENTBOX_MANAGED", "1"},
+		{"AGENTBOX_WORKSPACE", root},
+		{"AGENTBOX_WORKSPACE_ID", id},
+		{"AGENTBOX_PROJECT", project},
+		{"AGENTBOX_PROFILE", profile},
+		{"AGENTBOX_HOST_PLATFORM", runtime.GOOS},
+		{"AGENTBOX_GUEST_PLATFORM", "linux"},
+	} {
+		args = append(args, "-e", e[0]+"="+e[1])
+	}
+	args = append(args,
+		// Path identity: the workspace mounts at its own canonical
+		// path, never /workspace (design 02 §1).
+		"-v", root+":"+root,
+		"-v", runDir+":/run/agentbox",
+		"-v", "agentbox-home-"+profile+":/home/agent",
+		imageTag, "sleep", "infinity")
+	return args
+}
+
+// writeRunMetadata writes container.json into the host run dir that is
+// bind-mounted at /run/agentbox (design 02 §§6,10). The host rewrites it
+// before every create and start so it survives stop/start cycles. It
+// never carries secrets or session content.
+func writeRunMetadata(runDir, root, profile, id, imageTag string) error {
+	if err := os.MkdirAll(filepath.Join(runDir, "exec"), 0o700); err != nil {
+		return err
+	}
+	meta := metadata.Container{
+		SchemaVersion: 1,
+		Managed:       true,
+		Workspace:     root,
+		WorkspaceID:   id,
+		Project:       workspace.Project(root),
+		Profile:       profile,
+		Image:         imageTag,
+		HostPlatform:  runtime.GOOS,
+		GuestPlatform: "linux",
+	}
+	data, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(runDir, "container.json"), data, 0o600)
+}
+
+// ensureImage pulls the managed image when absent, streaming pull output
+// to progress (design 02 §§5,9).
+func ensureImage(tag string, progress io.Writer) error {
+	present, err := ImagePresent(tag)
+	if err != nil {
+		return err
+	}
+	if present {
+		return nil
+	}
+	fmt.Fprintf(progress, "agentbox: image %s not present locally, pulling\n", tag)
+	return PullImage(tag, progress)
+}
+
+// ImagePresent reports whether tag exists in the local image store.
+// `docker image inspect` exits non-zero for a missing image and for
+// daemon errors alike; only a "no such image" stderr counts as absent.
+func ImagePresent(tag string) (bool, error) {
+	_, err := runDocker("image", "inspect", tag)
+	if err == nil {
+		return true, nil
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "no such image") {
+		return false, nil
+	}
+	return false, err
+}
+
+// PullImage runs `docker pull` with output streamed to w.
+func PullImage(tag string, w io.Writer) error {
+	var stderr bytes.Buffer
+	cmd := exec.Command(dockerBin, "pull", tag)
+	cmd.Stdout = w
+	cmd.Stderr = io.MultiWriter(w, &stderr)
+	if err := cmd.Run(); err != nil {
+		return dockerError(err, stderr.String())
+	}
+	return nil
+}
+
+// imageDigest resolves tag to its local image ID for the
+// agentbox.image-digest label (design 02 §4); "" when unresolvable.
+func imageDigest(tag string) string {
+	out, err := runDocker("image", "inspect", "--format", "{{.Id}}", tag)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// Start starts a created/stopped container by name or ID.
+func Start(nameOrID string) error {
+	_, err := runDocker("start", nameOrID)
+	return err
+}
+
+// Stop stops a running container by name or ID.
+func Stop(nameOrID string) error {
+	_, err := runDocker("stop", nameOrID)
+	return err
+}
+
+// Remove force-removes a container, running or stopped (design 02 §11:
+// `agentbox rm` is the user-driven cleanup path).
+func Remove(nameOrID string) error {
+	_, err := runDocker("rm", "-f", nameOrID)
+	return err
+}
+
+// Running reports whether the container is in the running state —
+// checked immediately before docker exec so a 125/126/127 from the exec
+// itself can be attributed correctly (design 03 §3).
+func Running(nameOrID string) (bool, error) {
+	infos, err := inspect([]string{nameOrID})
+	if err != nil {
+		return false, err
+	}
+	if len(infos) == 0 {
+		return false, fmt.Errorf("container not found: %s", nameOrID)
+	}
+	return infos[0].Running(), nil
+}

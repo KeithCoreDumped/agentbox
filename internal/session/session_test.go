@@ -1,0 +1,191 @@
+//go:build darwin || linux
+
+package session
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KeithCoreDumped/agentbox/internal/config"
+	"github.com/KeithCoreDumped/agentbox/internal/container"
+)
+
+func testWhitelist() config.EnvPassthrough {
+	return config.Default().Session.EnvPassthrough
+}
+
+func TestPassthroughEnv(t *testing.T) {
+	env := []string{
+		"ANTHROPIC_API_KEY=sk-secret",
+		"CLAUDE_CODE_ENTRYPOINT=cli", // prefix CLAUDE_
+		"AIONUI_SESSION=abc",         // prefix AIONUI_
+		"TERM=xterm-256color",        // exact key
+		"PATH=/usr/bin",              // never
+		"HOME=/Users/alice",          // never
+		"SHELL=/bin/zsh",             // never
+		"NODE_OPTIONS=--inspect",     // never
+		"AGENTBOX_MANAGED=0",         // never (prefix)
+		"AGENTBOX_EXEC_ID=spoofed",   // never (prefix)
+		"UNRELATED=x",                // not whitelisted
+		"NO_EQUALS_SIGN",             // malformed, skipped
+	}
+	got := passthroughEnv(env, testWhitelist())
+	joined := strings.Join(got, "\n")
+	for _, want := range []string{
+		"ANTHROPIC_API_KEY=sk-secret",
+		"CLAUDE_CODE_ENTRYPOINT=cli",
+		"AIONUI_SESSION=abc",
+		"TERM=xterm-256color",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("passthroughEnv missing %q: %v", want, got)
+		}
+	}
+	for _, banned := range []string{"PATH=", "HOME=", "SHELL=", "NODE_OPTIONS=", "AGENTBOX_"} {
+		for _, kv := range got {
+			if strings.HasPrefix(kv, banned) {
+				t.Errorf("passthroughEnv forwarded %q", kv)
+			}
+		}
+	}
+	if strings.Contains(joined, "UNRELATED") {
+		t.Errorf("passthroughEnv forwarded non-whitelisted var: %v", got)
+	}
+}
+
+func TestDockerExitClassification(t *testing.T) {
+	for _, code := range []int{125, 126, 127} {
+		if !isDockerExit(code) {
+			t.Errorf("isDockerExit(%d) = false", code)
+		}
+	}
+	if isDockerExit(1) || isDockerExit(0) {
+		t.Error("isDockerExit should be false for 0/1")
+	}
+	for _, s := range []string{
+		"Error response from daemon: Container is not running",
+		"OCI runtime exec failed: exec failed: unable to start",
+		`exec: "claude": executable file not found`,
+	} {
+		if !looksLikeDockerStderr(s) {
+			t.Errorf("looksLikeDockerStderr(%q) = false", s)
+		}
+	}
+	if looksLikeDockerStderr("Error: something the CLI printed") {
+		t.Error("CLI stderr misclassified as docker error")
+	}
+}
+
+// execStub records the docker exec argv and replays a canned stderr/exit.
+// inspect always reports a running container.
+const execStub = `#!/bin/sh
+dir="$(dirname "$0")"
+case "$1" in
+  inspect)
+    state="$(cat "$dir/state" 2>/dev/null || echo running)"
+    printf '[{"Id":"cid123","Name":"/c","State":{"Status":"%s"},"Config":{"Labels":{}}}]\n' "$state" ;;
+  exec)
+    echo "$@" > "$dir/execargs"
+    [ -f "$dir/stderr" ] && cat "$dir/stderr" >&2
+    exit "$(cat "$dir/code" 2>/dev/null || echo 0)" ;;
+esac
+exit 0
+`
+
+// installDockerStub drops the stub into a temp dir and prepends that dir
+// to PATH so both session.dockerBin and container.dockerBin ("docker")
+// resolve to it via LookPath.
+func installDockerStub(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(execStub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return dir
+}
+
+func runningInfo() container.Info {
+	return container.Info{ID: "cid123", Name: "c", State: "running"}
+}
+
+func TestExecArgLayout(t *testing.T) {
+	dir := installDockerStub(t)
+	env := []string{"ANTHROPIC_API_KEY=sk", "UNRELATED=x", "PATH=/x"}
+	code, err := Exec(runningInfo(), "execid1", "/work/dir",
+		[]string{"/usr/local/bin/claude", "--version"}, env, testWhitelist())
+	if err != nil || code != 0 {
+		t.Fatalf("Exec = %d, %v", code, err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "execargs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	for _, want := range []string{
+		"exec -i -w /work/dir",
+		"-e AGENTBOX_EXEC_ID=execid1",
+		"-e ANTHROPIC_API_KEY=sk",
+		"cid123 /usr/local/bin/claude --version",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("docker exec args missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "UNRELATED") || strings.Contains(got, "-e PATH=") {
+		t.Errorf("docker exec forwarded non-whitelisted env:\n%s", got)
+	}
+}
+
+func TestExecDockerFailureIsProvisionError(t *testing.T) {
+	dir := installDockerStub(t)
+	if err := os.WriteFile(filepath.Join(dir, "stderr"),
+		[]byte("Error response from daemon: Container cid123 is not running\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "code"), []byte("125"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, err := Exec(runningInfo(), "e", "/w", []string{"claude"}, nil, testWhitelist())
+	var pe *ProvisionError
+	if !errors.As(err, &pe) {
+		t.Fatalf("Exec = %d, %v; want *ProvisionError", code, err)
+	}
+}
+
+func TestExecCLIExit127Forwarded(t *testing.T) {
+	dir := installDockerStub(t)
+	if err := os.WriteFile(filepath.Join(dir, "stderr"),
+		[]byte("claude: some CLI-level failure\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "code"), []byte("127"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, err := Exec(runningInfo(), "e", "/w", []string{"claude"}, nil, testWhitelist())
+	if err != nil || code != 127 {
+		t.Fatalf("Exec = %d, %v; want 127, nil", code, err)
+	}
+}
+
+func TestExecNotRunning(t *testing.T) {
+	dir := installDockerStub(t)
+	if err := os.WriteFile(filepath.Join(dir, "state"), []byte("exited"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, err := Exec(runningInfo(), "e", "/w", []string{"claude"}, nil, testWhitelist())
+	var pe *ProvisionError
+	if !errors.As(err, &pe) {
+		t.Fatalf("Exec = %d, %v; want *ProvisionError", code, err)
+	}
+	if !strings.Contains(pe.Cause, "not running") {
+		t.Fatalf("Cause = %q", pe.Cause)
+	}
+	// docker exec must never have been attempted.
+	if _, err := os.Stat(filepath.Join(dir, "execargs")); !os.IsNotExist(err) {
+		t.Fatal("docker exec ran for a stopped container")
+	}
+}

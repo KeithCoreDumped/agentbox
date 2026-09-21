@@ -52,6 +52,13 @@ func LocksDir() string {
 	return filepath.Join(StateDir(), "locks")
 }
 
+// RunDir is StateDir()/run/<container>, the host directory bind-mounted
+// to /run/agentbox inside the container. It carries container.json,
+// reaper.lock, and exec/ lock+pid files (design 02 §6, 04 §1).
+func RunDir(container string) string {
+	return filepath.Join(StateDir(), "run", container)
+}
+
 // LogFile is StateDir()/logs/agentbox.jsonl (design 04 §4).
 func LogFile() string {
 	return filepath.Join(StateDir(), "logs", "agentbox.jsonl")

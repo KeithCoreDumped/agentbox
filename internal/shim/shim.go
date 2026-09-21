@@ -6,12 +6,15 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/config"
+	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/logging"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/routing"
+	"github.com/KeithCoreDumped/agentbox/internal/session"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -20,12 +23,19 @@ import (
 const (
 	exitNotImplemented = 90
 	exitRecursion      = 91
+	exitProvisioning   = 92
 	exitStateError     = 93
+	exitNotManaged     = 94
 	exitCannotExec     = 126
 	exitNotFound       = 127
 
 	// maxShimDepth bounds nested shim invocations (design 01 §4).
 	maxShimDepth = 3
+
+	// guestCLIDir is where the managed image's npm-global CLIs live
+	// (node base image). docker exec invokes the real CLI by absolute
+	// path so a shim can never be hit in-container (design 01 §4, 03 §1).
+	guestCLIDir = "/usr/local/bin"
 )
 
 // Run executes a shim invocation: argv[0] is the managed CLI's name and
@@ -56,14 +66,103 @@ func Run(role Role, argv []string) int {
 	decision := routing.Decide(name, argv[1:], os.Getenv, cwd, cfg.Routing.HostCommands[name], roots)
 
 	if decision.Mode == routing.ModeManaged {
-		// Container sessions arrive at dev-order 3. Fail closed: running
-		// the host CLI here would execute outside the sandbox the user
-		// asked for.
-		record(name, argv, cwd, "reject", decision.Mode.String(), string(decision.Reason), decision.Workspace, "agentbox")
-		fmt.Fprintf(os.Stderr, "Agentbox: managed mode is not yet implemented\n")
-		return exitNotImplemented
+		return managed(name, argv, decision, cwd, roots, cfg)
 	}
 	return passthrough(name, argv, decision, cwd)
+}
+
+// managed runs the CLI inside the workspace's container (design 02 §9,
+// 03 §1): provision under the per-workspace flock, then docker exec the
+// real CLI by its absolute in-container path. Failures never fall back
+// to the host CLI — that would run outside the sandbox the user asked
+// for.
+func managed(name string, argv []string, d routing.Decision, cwd string, roots []string, cfg config.Config) int {
+	root := d.Workspace
+	if root == "" {
+		// AGENTBOX_MODE=managed override without a prior workspace
+		// match: resolve the root the same way rule 5 does.
+		if canonical, err := workspace.Canonicalize(cwd); err == nil {
+			root = workspace.MatchManagedRoot(canonical, roots)
+		}
+	}
+	if root == "" {
+		record(name, argv, cwd, "reject", d.Mode.String(), string(d.Reason), "", "agentbox")
+		fmt.Fprintf(os.Stderr, "Agentbox: managed mode requested but no managed workspace matches %s\n", cwd)
+		return exitNotManaged
+	}
+
+	profile := workspace.DefaultProfile
+	if entries, err := workspace.Entries(); err == nil {
+		if e, ok := entries[root]; ok && e.Profile != "" {
+			profile = e.Profile
+		}
+	}
+
+	start := time.Now()
+	c, created, err := container.Ensure(root, profile, cfg.Image.Tag, os.Stderr)
+	if err != nil {
+		logSession(name, argv, cwd, d, root, profile, nil, false, "", start, 0, err)
+		fmt.Fprintf(os.Stderr,
+			"Agentbox: failed to start managed workspace container\nworkspace: %s\ncontainer: %s\ncause: %v\nhint: run `agentbox doctor`\n",
+			root, workspace.ContainerName(root, profile), err)
+		return exitProvisioning
+	}
+
+	// -w must use the canonical cwd: only canonical paths exist inside
+	// the container (the workspace is mounted at its canonical path), so
+	// a symlinked spelling like /var/... instead of /private/var/...
+	// would fail chdir (design 02 §1).
+	execCwd := cwd
+	if canonical, err := workspace.Canonicalize(cwd); err == nil {
+		execCwd = canonical
+	}
+	execID := session.NewExecID()
+	cliArgv := append([]string{guestCLIDir + "/" + name}, argv[1:]...)
+	code, err := session.Exec(*c, execID, execCwd, cliArgv, os.Environ(), cfg.Session.EnvPassthrough)
+	logSession(name, argv, cwd, d, root, profile, c, created, execID, start, code, err)
+	if err != nil {
+		fmt.Fprintf(os.Stderr,
+			"Agentbox: managed session failed\nworkspace: %s\ncontainer: %s\ncause: %v\nhint: run `agentbox doctor`\n",
+			root, c.Name, err)
+		return exitProvisioning
+	}
+	return code
+}
+
+// logSession writes the managed-session record (design 04 §4): full
+// lifecycle fields, exitCode set whenever the docker exec actually ran,
+// errorCategory "provisioning" for agentbox/docker failures and "cli"
+// when the real CLI itself exited non-zero.
+func logSession(name string, argv []string, cwd string, d routing.Decision, root, profile string, c *container.Info, created bool, execID string, start time.Time, code int, err error) {
+	e := logging.Event{
+		Event:            "session",
+		CLI:              name,
+		Mode:             routing.ModeManaged.String(),
+		Reason:           string(d.Reason),
+		Cwd:              cwd,
+		Workspace:        root,
+		WorkspaceID:      workspace.ID(root, profile),
+		Profile:          profile,
+		ContainerCreated: created,
+		ExecID:           execID,
+		ArgShape:         logging.ArgShape(argv[1:]),
+		Argc:             len(argv) - 1,
+		DurationMs:       time.Since(start).Milliseconds(),
+	}
+	if c != nil {
+		e.Container = c.Name
+	}
+	if err != nil {
+		cat := "provisioning"
+		e.ErrorCategory = &cat
+	} else {
+		e.ExitCode = &code
+		if code != 0 {
+			cat := "cli"
+			e.ErrorCategory = &cat
+		}
+	}
+	_ = logging.Append(e)
 }
 
 func shimDepth() int {

@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,8 +11,11 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/session"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -56,8 +60,17 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdUnmanage(args[1:], stdout, stderr)
 	case "list":
 		return cmdList(args[1:], stdout, stderr)
-	case "inspect", "start", "stop", "rm", "exec",
-		"image", "logs", "doctor":
+	case "start":
+		return cmdStart(args[1:], stdout, stderr)
+	case "stop":
+		return cmdStop(args[1:], stdout, stderr)
+	case "rm":
+		return cmdRm(args[1:], stdout, stderr)
+	case "exec":
+		return cmdExec(args[1:], stdout, stderr)
+	case "image":
+		return cmdImage(args[1:], stdout, stderr)
+	case "inspect", "logs", "doctor":
 		fmt.Fprintf(stderr, "Agentbox: %q is not yet implemented\n", args[0])
 		return 90
 	default:
@@ -223,6 +236,175 @@ func noteSep(note string) string {
 		return ""
 	}
 	return "," + note
+}
+
+// resolveManaged maps a PATH argument (default ".") to its canonical
+// target path, managed workspace root, and registry entry via
+// longest-prefix match — the same rule routing applies to the session
+// cwd (design 01 §6). Keeping target separate from root matters for
+// `agentbox exec`: docker exec must use the actual requested directory.
+func resolveManaged(args []string) (string, string, workspace.Entry, error) {
+	if len(args) > 1 {
+		return "", "", workspace.Entry{}, errors.New("takes at most one PATH argument")
+	}
+	target := "."
+	if len(args) == 1 {
+		target = args[0]
+	}
+	canonical, err := workspace.Canonicalize(target)
+	if err != nil {
+		return "", "", workspace.Entry{}, fmt.Errorf("cannot resolve %q: %w", target, err)
+	}
+	entries, err := workspace.Entries()
+	if err != nil {
+		return "", "", workspace.Entry{}, err
+	}
+	roots := make([]string, 0, len(entries))
+	for r := range entries {
+		roots = append(roots, r)
+	}
+	root := workspace.MatchManagedRoot(canonical, roots)
+	if root == "" {
+		return "", "", workspace.Entry{}, fmt.Errorf("%s is not inside a managed workspace", canonical)
+	}
+	return root, canonical, entries[root], nil
+}
+
+// cmdStart implements `agentbox start [PATH]`: provision (create or
+// start) the workspace container now, so the first session does not pay
+// the create cost.
+func cmdStart(args []string, stdout, stderr io.Writer) int {
+	root, _, entry, err := resolveManaged(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
+		return 1
+	}
+	cfg, _ := config.Load()
+	c, created, err := container.Ensure(root, entry.Profile, cfg.Image.Tag, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: failed to start container: %v\n", err)
+		return 1
+	}
+	if created {
+		fmt.Fprintf(stdout, "created and started %s\n", c.Name)
+	} else {
+		fmt.Fprintf(stdout, "%s running\n", c.Name)
+	}
+	return 0
+}
+
+// cmdStop implements `agentbox stop [PATH]` (design 02 §11).
+func cmdStop(args []string, stdout, stderr io.Writer) int {
+	root, _, entry, err := resolveManaged(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
+		return 1
+	}
+	c, err := container.Find(workspace.ID(root, entry.Profile))
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
+		return 1
+	}
+	if c == nil {
+		fmt.Fprintf(stderr, "Agentbox: no container for %s\n", root)
+		return 1
+	}
+	if err := container.Stop(c.ID); err != nil {
+		fmt.Fprintf(stderr, "Agentbox: failed to stop %s: %v\n", c.Name, err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "stopped %s\n", c.Name)
+	return 0
+}
+
+// cmdRm implements `agentbox rm [PATH]`: force-remove the container and
+// drop its host-side run directory (design 02 §11, 04 §1).
+func cmdRm(args []string, stdout, stderr io.Writer) int {
+	root, _, entry, err := resolveManaged(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
+		return 1
+	}
+	c, err := container.Find(workspace.ID(root, entry.Profile))
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
+		return 1
+	}
+	if c == nil {
+		fmt.Fprintf(stderr, "Agentbox: no container for %s\n", root)
+		return 1
+	}
+	if err := container.Remove(c.ID); err != nil {
+		fmt.Fprintf(stderr, "Agentbox: failed to remove %s: %v\n", c.Name, err)
+		return 1
+	}
+	_ = os.RemoveAll(paths.RunDir(c.Name))
+	fmt.Fprintf(stdout, "removed %s\n", c.Name)
+	return 0
+}
+
+// cmdExec implements `agentbox exec [PATH] -- CMD [ARGS...]`: provision
+// the workspace container, then run CMD inside it with the session env
+// whitelist (design 03 §§1–2). Provisioning failures exit 92 so they are
+// distinguishable from the command's own exit codes (design 03 §3).
+func cmdExec(args []string, stdout, stderr io.Writer) int {
+	sep := -1
+	for i, a := range args {
+		if a == "--" {
+			sep = i
+			break
+		}
+	}
+	if sep < 0 || sep == len(args)-1 {
+		fmt.Fprintf(stderr, "Agentbox: usage: agentbox exec [PATH] -- CMD [ARGS...]\n")
+		return 2
+	}
+	root, execCwd, entry, err := resolveManaged(args[:sep])
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
+		return 1
+	}
+	cfg, _ := config.Load()
+	c, _, err := container.Ensure(root, entry.Profile, cfg.Image.Tag, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr,
+			"Agentbox: failed to start managed workspace container\nworkspace: %s\ncontainer: %s\ncause: %v\nhint: run `agentbox doctor`\n",
+			root, workspace.ContainerName(root, entry.Profile), err)
+		return 92
+	}
+	code, err := session.Exec(*c, session.NewExecID(), execCwd, args[sep+1:], os.Environ(), cfg.Session.EnvPassthrough)
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
+		return 92
+	}
+	return code
+}
+
+// cmdImage implements `agentbox image pull|update` (design 02 §5). pull
+// pre-warms the managed image so the first session cannot hit AionCore's
+// startup timeout; update (image swap + stale marking) is not yet
+// implemented.
+func cmdImage(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 1 {
+		fmt.Fprintf(stderr, "Agentbox: usage: agentbox image pull|update\n")
+		return 2
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: cannot read config: %v\n", err)
+		return 1
+	}
+	switch args[0] {
+	case "pull":
+		if err := container.PullImage(cfg.Image.Tag, stdout); err != nil {
+			fmt.Fprintf(stderr, "Agentbox: image pull failed: %v\n", err)
+			return 1
+		}
+		return 0
+	default:
+		fmt.Fprintf(stderr, "Agentbox: \"image %s\" is not yet implemented\n", args[0])
+		return 90
+	}
 }
 
 // underAny reports whether path equals or sits under one of dirs,
