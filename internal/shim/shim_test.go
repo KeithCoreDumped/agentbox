@@ -1,0 +1,108 @@
+package shim
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestSanitizePathDropsShimDir(t *testing.T) {
+	tmp := t.TempDir()
+	shimDir := filepath.Join(tmp, "shim")
+	real := filepath.Join(tmp, "real")
+	for _, d := range []string{shimDir, real} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A symlinked spelling of the shim dir must be caught too.
+	alias := filepath.Join(tmp, "alias")
+	if err := os.Symlink(shimDir, alias); err != nil {
+		t.Fatal(err)
+	}
+	got := sanitizePath(strings.Join([]string{shimDir, "/usr/bin", alias, real}, string(os.PathListSeparator)), shimDir)
+	want := []string{"/usr/bin", real}
+	if strings.Join(got, ":") != strings.Join(want, ":") {
+		t.Fatalf("sanitizePath = %v, want %v", got, want)
+	}
+}
+
+func TestResolveCLISkipsSelfAndNonExecutable(t *testing.T) {
+	tmp := t.TempDir()
+	self := filepath.Join(tmp, "agentbox")
+	if err := os.WriteFile(self, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	d1 := filepath.Join(tmp, "d1") // contains a hardlink to self as "claude"
+	d2 := filepath.Join(tmp, "d2") // contains a non-executable claude
+	d3 := filepath.Join(tmp, "d3") // contains the real claude
+	for _, d := range []string{d1, d2, d3} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(self, filepath.Join(d1, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d2, "claude"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	real := filepath.Join(d3, "claude")
+	if err := os.WriteFile(real, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := resolveCLI("claude", []string{d1, d2, d3}, self); got != real {
+		t.Fatalf("resolveCLI = %q, want %q", got, real)
+	}
+	if got := resolveCLI("codex", []string{d1, d2, d3}, self); got != "" {
+		t.Fatalf("resolveCLI for missing cli = %q, want \"\"", got)
+	}
+}
+
+func TestResolveCLISkipsSymlinkToSelf(t *testing.T) {
+	tmp := t.TempDir()
+	self := filepath.Join(tmp, "agentbox")
+	if err := os.WriteFile(self, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(self, filepath.Join(tmp, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveCLI("claude", []string{tmp}, self); got != "" {
+		t.Fatalf("resolveCLI should skip symlink to self, got %q", got)
+	}
+}
+
+func TestChildEnv(t *testing.T) {
+	env := []string{
+		"PATH=/shim:/usr/bin",
+		"HOME=/home/u",
+		"AGENTBOX_MODE=managed",
+		"AGENTBOX_SHIM_DEPTH=0",
+		"AGENTBOX_MANAGED=1",
+	}
+	got := childEnv(env, "/usr/bin:/bin", 1)
+	joined := strings.Join(got, "\n")
+	if !strings.Contains(joined, "PATH=/usr/bin:/bin") {
+		t.Errorf("sanitized PATH missing: %v", got)
+	}
+	for _, banned := range []string{"AGENTBOX_MODE"} {
+		for _, kv := range got {
+			if strings.HasPrefix(kv, banned+"=") {
+				t.Errorf("%s must not propagate: %v", banned, got)
+			}
+		}
+	}
+	if !strings.Contains(joined, "AGENTBOX_SHIM_DEPTH=2") {
+		t.Errorf("depth should increment to 2: %v", got)
+	}
+	if n := strings.Count(joined, "AGENTBOX_SHIM_DEPTH="); n != 1 {
+		t.Errorf("AGENTBOX_SHIM_DEPTH must be replaced, not duplicated (%d occurrences): %v", n, got)
+	}
+	if !strings.Contains(joined, "AGENTBOX_MANAGED=1") {
+		t.Errorf("AGENTBOX_MANAGED should be preserved: %v", got)
+	}
+}

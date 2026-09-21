@@ -3,6 +3,17 @@
 // See docs/design/01-shim-and-routing.md §6 and 02 §§5,8.
 package config
 
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
+)
+
 // Config mirrors config.toml. Missing file or keys fall back to Default.
 type Config struct {
 	Image   Image   `toml:"image"`
@@ -61,10 +72,20 @@ func Default() Config {
 	}
 }
 
-// Load reads config.toml, falling back to Default for missing keys.
-//
-// TODO(dev-order 1): read ~/.config/agentbox/config.toml (TOML) and merge
-// over Default.
+// Load reads ~/.config/agentbox/config.toml over Default(). A missing file
+// is not an error; keys absent from the file keep their defaults.
 func Load() (Config, error) {
-	return Default(), nil
+	cfg := Default()
+	path := filepath.Join(paths.ConfigDir(), "config.toml")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return cfg, nil
+	}
+	if err != nil {
+		return cfg, err
+	}
+	// Decoding into the pre-populated struct leaves unset keys at their
+	// defaults; a decode error still returns whatever merged so far.
+	_, err = toml.Decode(string(data), &cfg)
+	return cfg, err
 }

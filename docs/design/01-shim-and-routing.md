@@ -52,7 +52,7 @@ shim 用 symlink 或 hardlink 指向 Agentbox binary(Windows 用 `.exe` 副本)�
 
 镜像内的 `claude`、`codex` 必须是真实 CLI,不得安装 shim。`docker exec` 使用容器内真实 CLI 的绝对路径。
 
-`AGENTBOX_MODE` 与 `AGENTBOX_SHIM_DEPTH` 在 exec 真实 CLI 前从环境中删除,不向下传递。
+`AGENTBOX_MODE` 在 exec 真实 CLI 前从环境中删除,不向下传递;`AGENTBOX_SHIM_DEPTH` 相反——每次经过 shim 时加一并**替换写入**子进程环境(不产生重复变量)。若在进入真实 CLI 前删除该计数,每层 shim 看到的都是 0,递归护栏永远无法触发;传播后,一旦 shim 意外再次命中自身(如布局被破坏、存在 agentbox 副本),嵌套调用在超过 3 层时报错退出。
 
 ## 5. Host CLI 更新
 

@@ -1,7 +1,31 @@
 // Package logging appends one JSON line per invocation to
 // ~/.local/state/agentbox/logs/agentbox.jsonl. Privacy rules and field
 // list: docs/design/04-host-state-and-logging.md §§4–5.
+//
+// Logging is best-effort: a write failure must never break a CLI
+// invocation, so callers ignore the returned error.
 package logging
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
+)
+
+const (
+	// maxLineBytes keeps single-line appends atomic across processes
+	// (design 04 §4).
+	maxLineBytes = 4096
+	// maxFileBytes triggers size-based rotation; maxBackups limits how
+	// many rotated files are kept.
+	maxFileBytes = 4 << 20
+	maxBackups   = 3
+)
 
 // Event is one invocation record. Lines stay under 4 KB so concurrent
 // appends are atomic.
@@ -9,7 +33,7 @@ type Event struct {
 	Time             string   `json:"time"`
 	Event            string   `json:"event"` // "session" | "passthrough" | ...
 	CLI              string   `json:"cli"`
-	Mode             string   `json:"mode"` // "host" | "managed"
+	Mode             string   `json:"mode,omitempty"` // "host" | "managed"; empty for pre-routing rejects
 	Reason           string   `json:"reason"`
 	Cwd              string   `json:"cwd,omitempty"`
 	Workspace        string   `json:"workspace,omitempty"`
@@ -23,8 +47,123 @@ type Event struct {
 	ChildPID         int      `json:"childPid,omitempty"`
 	DurationMs       int64    `json:"durationMs,omitempty"`
 	ExitCode         *int     `json:"exitCode,omitempty"`
-	ErrorCategory    string   `json:"errorCategory"` // agentbox|docker|provisioning|cli|null
+	ErrorCategory    *string  `json:"errorCategory"` // agentbox|docker|provisioning|cli|null
 }
 
-// TODO(dev-order 1): append with size-based rotation; argShape redaction
-// (whitelist flag values, positionals as "<arg>", never log env values).
+// safeValueFlags are the only flags whose values may be recorded in
+// ArgShape (design 04 §5). Everything else is masked: prompts reach the
+// CLI via argv (`claude -p "..."`), so values are private by default.
+var safeValueFlags = map[string]bool{
+	"--model":         true,
+	"--output-format": true,
+	"--input-format":  true,
+}
+
+// ArgShape renders argv (without argv[0]) for the log: flag names are
+// kept, values of whitelisted flags are kept, other flag values become
+// "<redacted>" and positional arguments become "<arg>".
+//
+// A whitelisted flag in space-separated form consumes the next token as
+// its value; non-whitelisted flags never consume, so a following secret
+// is still masked — it is recorded as "<arg>" rather than revealed.
+func ArgShape(args []string) []string {
+	shape := make([]string, 0, len(args))
+	positionalOnly := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case positionalOnly:
+			shape = append(shape, "<arg>")
+		case a == "--":
+			positionalOnly = true
+			shape = append(shape, "--")
+		case strings.HasPrefix(a, "--"):
+			name, value, hasEq := a, "", false
+			if j := strings.IndexByte(a, '='); j >= 0 {
+				name, value, hasEq = a[:j], a[j+1:], true
+			}
+			switch {
+			case !safeValueFlags[name]:
+				if hasEq {
+					shape = append(shape, name+"=<redacted>")
+				} else {
+					shape = append(shape, name)
+				}
+			case hasEq:
+				shape = append(shape, name+"="+value)
+			case i+1 < len(args) && !strings.HasPrefix(args[i+1], "-"):
+				shape = append(shape, name, args[i+1])
+				i++
+			default:
+				shape = append(shape, name)
+			}
+		case strings.HasPrefix(a, "-") && len(a) > 1:
+			// Short option: keep the flag letter only. Anything attached
+			// is an untrusted value — `-pPROMPT` carries a prompt, so it
+			// is masked (`-p<redacted>` / `-p=<redacted>`). Bundled
+			// booleans like `-vh` degrade to `-v<redacted>`, which stays
+			// privacy-safe.
+			switch {
+			case len(a) == 2:
+				shape = append(shape, a)
+			case a[2] == '=':
+				shape = append(shape, a[:2]+"=<redacted>")
+			default:
+				shape = append(shape, a[:2]+"<redacted>")
+			}
+		default:
+			shape = append(shape, "<arg>")
+		}
+	}
+	return shape
+}
+
+// Append writes e as one JSON line to the log file, rotating first if
+// the file has grown past maxFileBytes.
+func Append(e Event) error {
+	if e.Time == "" {
+		e.Time = time.Now().Format(time.RFC3339)
+	}
+	line, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	if len(line) > maxLineBytes {
+		// Keep the line under the atomic-append limit; argShape is the
+		// only field that can plausibly blow it.
+		e.ArgShape = nil
+		if line, err = json.Marshal(e); err != nil {
+			return err
+		}
+	}
+
+	path := paths.LogFile()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	if fi, err := os.Stat(path); err == nil && fi.Size()+int64(len(line)) > maxFileBytes {
+		rotate(path)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.Write(append(line, '\n'))
+	return err
+}
+
+// rotate shifts agentbox.jsonl.N aside and moves the current file to .1.
+// Best-effort: concurrent invocations may interleave, which is acceptable
+// for a bounded-size diagnostic log.
+func rotate(path string) {
+	for i := maxBackups; i >= 1; i-- {
+		old := path + "." + strconv.Itoa(i)
+		if i == maxBackups {
+			os.Remove(old)
+		} else {
+			os.Rename(old, path+"."+strconv.Itoa(i+1))
+		}
+	}
+	os.Rename(path, path+".1")
+}

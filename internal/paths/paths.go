@@ -1,0 +1,58 @@
+// Package paths locates Agentbox's host-side state, config, and shim
+// directories. The layout is XDG-style on every platform, including
+// macOS. See docs/design/04-host-state-and-logging.md §1.
+package paths
+
+import (
+	"os"
+	"path/filepath"
+)
+
+func home() string {
+	h, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return h
+}
+
+func xdg(envKey, fallbackUnderHome string) string {
+	if v := os.Getenv(envKey); v != "" {
+		return v
+	}
+	return filepath.Join(home(), fallbackUnderHome)
+}
+
+// ConfigDir is ~/.config/agentbox ($XDG_CONFIG_HOME/agentbox).
+func ConfigDir() string {
+	return filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "agentbox")
+}
+
+// StateDir is ~/.local/state/agentbox ($XDG_STATE_HOME/agentbox).
+func StateDir() string {
+	return filepath.Join(xdg("XDG_STATE_HOME", filepath.Join(".local", "state")), "agentbox")
+}
+
+// ShimDir is the private shim directory ~/.local/lib/agentbox/bin. It is
+// deliberately not under a normal PATH-managed location: confining the
+// claude/codex links here is a recursion-guard prerequisite
+// (docs/design/01-shim-and-routing.md §1).
+func ShimDir() string {
+	return filepath.Join(home(), ".local", "lib", "agentbox", "bin")
+}
+
+// WorkspacesFile is StateDir()/workspaces.json, the managed-workspace
+// registry (design 04 §2).
+func WorkspacesFile() string {
+	return filepath.Join(StateDir(), "workspaces.json")
+}
+
+// LocksDir holds provisioning locks, StateDir()/locks (design 02 §9).
+func LocksDir() string {
+	return filepath.Join(StateDir(), "locks")
+}
+
+// LogFile is StateDir()/logs/agentbox.jsonl (design 04 §4).
+func LogFile() string {
+	return filepath.Join(StateDir(), "logs", "agentbox.jsonl")
+}
