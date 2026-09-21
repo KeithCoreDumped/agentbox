@@ -54,7 +54,7 @@ type Logging struct {
 // Default returns the built-in defaults from the design docs.
 func Default() Config {
 	return Config{
-		Image: Image{Tag: "agentbox/base:dev"},
+		Image: Image{Tag: "ghcr.io/keithcoredumped/agentbox-base:dev"},
 		Routing: Routing{HostCommands: map[string][]string{
 			"claude": {"update", "doctor", "login", "logout", "auth", "mcp", "config", "setup-token", "--help", "-h"},
 			"codex":  {"login", "logout", "mcp", "--help", "-h"},

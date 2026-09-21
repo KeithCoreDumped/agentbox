@@ -20,6 +20,10 @@ RUN npm install -g @anthropic-ai/claude-code @openai/codex \
 # be writable by an arbitrary --user uid on Linux hosts (design 02 §6).
 RUN mkdir -p /home/agent && chmod 0777 /home/agent
 
-COPY bin/agentbox-exec /usr/local/bin/agentbox-exec
+# buildx injects TARGETARCH per platform; builds pick the matching
+# cross-compiled binary. Without it (plain docker build) the unsuffixed
+# name is used.
+ARG TARGETARCH
+COPY bin/agentbox-exec${TARGETARCH:+-}${TARGETARCH} /usr/local/bin/agentbox-exec
 
 ENV HOME=/home/agent

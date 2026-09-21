@@ -3,7 +3,7 @@ MODULE    := github.com/KeithCoreDumped/agentbox
 VERSION   ?= dev
 LDFLAGS   := -X $(MODULE)/internal/cli.version=$(VERSION)
 BIN       := bin
-IMAGE     ?= agentbox/base:dev
+IMAGE     ?= ghcr.io/keithcoredumped/agentbox-base:dev
 
 # agentbox-exec runs inside the Linux image; build it static for the
 # container arch (OrbStack on Apple Silicon -> arm64).
@@ -22,7 +22,7 @@ build:
 
 build-exec:
 	CGO_ENABLED=0 GOOS=$(EXEC_GOOS) GOARCH=$(EXEC_GOARCH) \
-		$(GO) build -o $(BIN)/agentbox-exec ./cmd/agentbox-exec
+		$(GO) build -o $(BIN)/agentbox-exec-$(EXEC_GOARCH) ./cmd/agentbox-exec
 
 image: build-exec
 	docker build --platform linux/$(EXEC_GOARCH) -t $(IMAGE) -f image/Dockerfile .

@@ -125,7 +125,7 @@ func TestExecUsesRequestedSubdirectoryAsWorkingDirectory(t *testing.T) {
 	execArgs := filepath.Join(dockerDir, "execargs")
 	id := workspace.ID(canonicalRoot, workspace.DefaultProfile)
 	name := workspace.ContainerName(canonicalRoot, workspace.DefaultProfile)
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"agentbox/base:dev","Labels":{"agentbox.managed":"true","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}}}]`,
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}}}]`,
 		name, id, canonicalRoot)
 	stub := fmt.Sprintf(`#!/bin/sh
 case "$1" in

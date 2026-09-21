@@ -1,0 +1,68 @@
+# Builds the managed image (image/Dockerfile) and publishes it to GHCR.
+# The package must be public so `agentbox image pull` works on fresh
+# machines without credentials — flip visibility once in the package
+# settings after the first push.
+name: image
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - image/**
+      - cmd/agentbox-exec/**
+      - go.mod
+      - go.sum
+      - .github/workflows/image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # agentbox-exec is cross-compiled per target arch; the Dockerfile
+      # selects bin/agentbox-exec-${TARGETARCH} (see image/Dockerfile).
+      - name: Build agentbox-exec
+        run: |
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch \
+              go build -o bin/agentbox-exec-$arch ./cmd/agentbox-exec
+          done
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/agentbox-base
+          tags: |
+            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{version}}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: image/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

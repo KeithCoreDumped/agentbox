@@ -29,7 +29,7 @@ func fakeDocker(t *testing.T, script string) {
 
 // Labels arrive from docker inspect as a real JSON map, so a comma inside
 // a label value — legal in a workspace path — survives intact.
-const inspectJSON = `[{"Id":"abc123def456","Name":"/demo-app-managed-a84d21c7e2f1","State":{"Status":"running"},"Config":{"Image":"agentbox/base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"1","agentbox.workspace":"/Users/alice/src/a,b","agentbox.workspace-id":"a84d21c7e2f1ffff","agentbox.project":"a-b","agentbox.profile":"default"}}}]`
+const inspectJSON = `[{"Id":"abc123def456","Name":"/demo-app-managed-a84d21c7e2f1","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"1","agentbox.workspace":"/Users/alice/src/a,b","agentbox.workspace-id":"a84d21c7e2f1ffff","agentbox.project":"a-b","agentbox.profile":"default"}}}]`
 
 const stubDocker = `#!/bin/sh
 case "$1" in
@@ -115,7 +115,7 @@ exit 0
 }
 
 func ensureInspectJSON(name, id, root string) string {
-	return fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"agentbox/base:dev","Labels":{"agentbox.managed":"true","agentbox.workspace-id":"%s","agentbox.workspace":"%s","agentbox.profile":"default"}}}]`,
+	return fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.workspace-id":"%s","agentbox.workspace":"%s","agentbox.profile":"default"}}}]`,
 		name, id, root)
 }
 
@@ -126,7 +126,7 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 	name := workspace.ContainerName(root, "default")
 	fakeDocker(t, ensureStub(ensureInspectJSON(name, id, root)))
 
-	c, created, err := Ensure(root, "default", "agentbox/base:dev", io.Discard)
+	c, created, err := Ensure(root, "default", "ghcr.io/keithcoredumped/agentbox-base:dev", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 		"-v " + root + ":" + root,
 		"-v " + paths.RunDir(name) + ":/run/agentbox",
 		"-v agentbox-home-default:/home/agent",
-		"agentbox/base:dev sleep infinity",
+		"ghcr.io/keithcoredumped/agentbox-base:dev sleep infinity",
 	} {
 		if !strings.Contains(create, want) {
 			t.Errorf("create args missing %q:\n%s", want, create)
@@ -170,7 +170,7 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 	}
 
 	// Second call must reuse the running container — no second create.
-	c, created, err = Ensure(root, "default", "agentbox/base:dev", io.Discard)
+	c, created, err = Ensure(root, "default", "ghcr.io/keithcoredumped/agentbox-base:dev", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}

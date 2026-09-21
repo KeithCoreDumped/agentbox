@@ -64,6 +64,7 @@ docker ps -a --filter label=agentbox.workspace-id=<id> --format '{{json .}}'
 
 * **所有 workspace 共用一个镜像**;
 * 镜像由仓库内 `image/Dockerfile` 定义,包含 Claude Code、Codex CLI、`agentbox-exec` wrapper、`tini`(经 `--init` 使用)以及基础开发工具;
+* 镜像由 CI 构建(linux/amd64 + linux/arm64)并发布到 GHCR 公开包 `ghcr.io/<owner>/agentbox-base`;`make image` 可本地构建同 tag 产物;
 * 当前镜像 tag 与 digest 记录在 `config.toml`,创建容器时写入 label;
 * 镜像内 CLI 版本冻结,不存在容器内单独升级;变更只能通过 `agentbox image update` 整体更换镜像,并把现有容器标记为 stale(`agentbox list` 显示,`agentbox rm` 后下次调用重建);
 * `agentbox image pull` 预热镜像;首个会话若需拉取镜像,向 stderr 输出进度;
@@ -153,7 +154,7 @@ docker exec
   "workspaceId": "a84d21c7...",
   "project": "demo-app",
   "profile": "default",
-  "image": "agentbox/base:2026.09",
+  "image": "ghcr.io/keithcoredumped/agentbox-base:2026.09",
   "hostPlatform": "darwin",
   "guestPlatform": "linux"
 }
