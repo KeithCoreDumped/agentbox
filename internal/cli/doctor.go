@@ -40,8 +40,15 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Agentbox: doctor takes no arguments\n")
 		return 2
 	}
-	cfg, _ := config.Load()
+	cfg, cfgErr := config.Load()
 	d := &doctor{out: stdout}
+
+	// A corrupt config.toml must not silently degrade to defaults —
+	// doctor exists precisely to surface a broken environment.
+	if cfgErr != nil {
+		d.fail("cannot read %s: %v (checks below run on defaults)",
+			filepath.Join(paths.ConfigDir(), "config.toml"), cfgErr)
+	}
 
 	// 1. Docker CLI + daemon.
 	if v, err := container.DockerVersion(); err != nil {

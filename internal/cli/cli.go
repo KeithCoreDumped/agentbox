@@ -178,7 +178,10 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Agentbox: list takes no arguments\n")
 		return 2
 	}
-	cfg, _ := config.Load()
+	cfg, cfgErr := config.Load()
+	if cfgErr != nil {
+		fmt.Fprintf(stderr, "Agentbox: cannot read config, using defaults: %v\n", cfgErr)
+	}
 	entries, err := workspace.Entries()
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: cannot read workspace state: %v\n", err)
@@ -193,6 +196,11 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 	for _, info := range infos {
 		byID[info.WorkspaceID()] = info
 	}
+	// Resolve the tag's current local digest so same-tag repulls (e.g.
+	// `:dev` updated by `agentbox image pull`) still mark older
+	// containers stale; "" when docker/the image is unavailable, in
+	// which case only the tag comparison applies.
+	currentDigest := container.ImageDigest(cfg.Image.Tag)
 
 	roots := make([]string, 0, len(entries))
 	for root := range entries {
@@ -208,7 +216,7 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 		var notes []string
 		if c, ok := byID[workspace.ID(root, e.Profile)]; ok {
 			name, state = c.Name, c.State
-			notes = append(notes, staleNote(c, cfg)...)
+			notes = append(notes, staleNote(c, cfg, currentDigest)...)
 			delete(byID, c.WorkspaceID())
 		}
 		notes = append(notes, pathNote(root))
@@ -221,7 +229,7 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 	}
 	sort.Slice(leftover, func(i, j int) bool { return leftover[i].Name < leftover[j].Name })
 	for _, c := range leftover {
-		notes := append([]string{"unmanaged"}, staleNote(c, cfg)...)
+		notes := append([]string{"unmanaged"}, staleNote(c, cfg, currentDigest)...)
 		notes = append(notes, pathNote(c.Workspace()))
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", c.Workspace(), c.Profile(), c.Name, c.State, joinNotes(notes))
 	}
@@ -230,14 +238,22 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 }
 
 // staleNote reports "stale" when the container's recorded image no
-// longer matches the configured tag/digest (design 02 §5).
-func staleNote(c container.Info, cfg config.Config) []string {
+// longer matches the configured image (design 02 §5). The tag label is
+// compared with cfg.Image.Tag; the digest label is compared with the
+// configured digest, or — when unset — with the digest the tag resolves
+// to locally right now, so repulling the same tag still stales older
+// containers.
+func staleNote(c container.Info, cfg config.Config, currentDigest string) []string {
 	img := c.Labels[container.LabelImage]
 	digest := c.Labels[container.LabelImageDigest]
 	if img != "" && img != cfg.Image.Tag {
 		return []string{"stale"}
 	}
-	if cfg.Image.Digest != "" && digest != "" && digest != cfg.Image.Digest {
+	want := cfg.Image.Digest
+	if want == "" {
+		want = currentDigest
+	}
+	if want != "" && digest != "" && digest != want {
 		return []string{"stale"}
 	}
 	return nil
@@ -279,7 +295,10 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
 	}
-	cfg, _ := config.Load()
+	cfg, cfgErr := config.Load()
+	if cfgErr != nil {
+		fmt.Fprintf(stderr, "Agentbox: cannot read config, using defaults: %v\n", cfgErr)
+	}
 	id := workspace.ID(root, entry.Profile)
 	name := workspace.ContainerName(root, entry.Profile)
 
@@ -308,7 +327,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 		if digest := c.Labels[container.LabelImageDigest]; digest != "" {
 			fmt.Fprintf(tw, "image digest:\t%s\n", digest)
 		}
-		if notes := joinNotes(append(staleNote(*c, cfg), pathNote(root))); notes != "" {
+		if notes := joinNotes(append(staleNote(*c, cfg, container.ImageDigest(cfg.Image.Tag)), pathNote(root))); notes != "" {
 			fmt.Fprintf(tw, "notes:\t%s\n", notes)
 		}
 	}
@@ -357,7 +376,10 @@ func cmdStart(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
 	}
-	cfg, _ := config.Load()
+	cfg, cfgErr := config.Load()
+	if cfgErr != nil {
+		fmt.Fprintf(stderr, "Agentbox: cannot read config, using defaults: %v\n", cfgErr)
+	}
 	c, created, err := container.Ensure(root, entry.Profile, cfg.Image.Tag, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: failed to start container: %v\n", err)
@@ -442,7 +464,10 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
 	}
-	cfg, _ := config.Load()
+	cfg, cfgErr := config.Load()
+	if cfgErr != nil {
+		fmt.Fprintf(stderr, "Agentbox: cannot read config, using defaults: %v\n", cfgErr)
+	}
 	c, _, err := container.Ensure(root, entry.Profile, cfg.Image.Tag, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr,
