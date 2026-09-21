@@ -1,0 +1,49 @@
+GO        ?= go
+MODULE    := github.com/KeithCoreDumped/agentbox
+VERSION   ?= dev
+LDFLAGS   := -X $(MODULE)/internal/cli.version=$(VERSION)
+BIN       := bin
+IMAGE     ?= agentbox/base:dev
+
+# agentbox-exec runs inside the Linux image; build it static for the
+# container arch (OrbStack on Apple Silicon -> arm64).
+EXEC_GOOS   := linux
+EXEC_GOARCH ?= arm64
+
+SHIM_DIR := $(HOME)/.local/lib/agentbox/bin
+BIN_DIR  := $(HOME)/.local/bin
+
+.PHONY: all build build-exec image install uninstall test vet clean
+
+all: build build-exec
+
+build:
+	$(GO) build -ldflags "$(LDFLAGS)" -o $(BIN)/agentbox ./cmd/agentbox
+
+build-exec:
+	CGO_ENABLED=0 GOOS=$(EXEC_GOOS) GOARCH=$(EXEC_GOARCH) \
+		$(GO) build -o $(BIN)/agentbox-exec ./cmd/agentbox-exec
+
+image: build-exec
+	docker build --platform linux/$(EXEC_GOARCH) -t $(IMAGE) -f image/Dockerfile .
+
+# Install layout per design 01 §1: main binary in ~/.local/bin, claude/codex
+# symlinks confined to the private shim dir (recursion-guard prerequisite).
+install: build
+	install -d $(BIN_DIR) $(SHIM_DIR)
+	install -m 0755 $(BIN)/agentbox $(BIN_DIR)/agentbox
+	ln -sf $(BIN_DIR)/agentbox $(SHIM_DIR)/claude
+	ln -sf $(BIN_DIR)/agentbox $(SHIM_DIR)/codex
+	@echo "Add $(SHIM_DIR) early in your login-shell PATH."
+
+uninstall:
+	rm -f $(SHIM_DIR)/claude $(SHIM_DIR)/codex $(BIN_DIR)/agentbox
+
+test:
+	$(GO) test ./...
+
+vet:
+	$(GO) vet ./...
+
+clean:
+	rm -rf $(BIN)

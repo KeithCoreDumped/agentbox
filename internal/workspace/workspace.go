@@ -1,0 +1,67 @@
+// Package workspace handles canonicalization, workspace identity, and
+// managed-workspace state. See docs/design/02-workspace-and-container.md
+// §§2–3 and docs/design/04-host-state-and-logging.md §2.
+package workspace
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+
+	"golang.org/x/text/unicode/norm"
+)
+
+// idNamespace scopes the identity hash, per design 02 §3.
+const idNamespace = "v1\x00"
+
+// ID computes the workspace identity:
+//
+//	hex(sha256("v1\0" + canonical-path + "\0" + profile-name))
+func ID(canonicalPath, profile string) string {
+	sum := sha256.Sum256([]byte(idNamespace + normalizeNFC(canonicalPath) + "\x00" + profile))
+	return hex.EncodeToString(sum[:])
+}
+
+// ShortID is the 12-char prefix of ID used in container names.
+func ShortID(canonicalPath, profile string) string {
+	return ID(canonicalPath, profile)[:12]
+}
+
+// ContainerName returns "<project>-managed-<short-hash>" where project is
+// the sanitized last path element of the canonical root (design 02 §3).
+func ContainerName(canonicalPath, profile string) string {
+	return SanitizeProject(projectName(canonicalPath)) + "-managed-" + ShortID(canonicalPath, profile)
+}
+
+func projectName(canonicalPath string) string {
+	name := strings.TrimRight(canonicalPath, "/")
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	return name
+}
+
+// SanitizeProject maps a directory name to a container-name-safe project
+// slug: [a-z0-9_.-], lowercase, at most 32 chars (design 02 §3).
+func SanitizeProject(name string) string {
+	name = strings.ToLower(name)
+	var b strings.Builder
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '_', r == '.', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	s := b.String()
+	if len(s) > 32 {
+		s = s[:32]
+	}
+	return s
+}
+
+// normalizeNFC applies Unicode NFC normalization before hashing (design 02 §2).
+func normalizeNFC(s string) string {
+	return norm.NFC.String(s)
+}

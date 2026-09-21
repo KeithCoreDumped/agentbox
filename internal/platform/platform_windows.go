@@ -1,0 +1,18 @@
+//go:build windows
+
+package platform
+
+// ExecReplace cannot replace the process on Windows; it must spawn the
+// target, wait, and forward the exit code (design 00 §2).
+//
+// TODO(tier-2): implement spawn + wait + exit-code forwarding.
+func ExecReplace(path string, argv []string, env []string) error {
+	return errUnsupported
+}
+
+// SupportsSymlinks reports whether the platform can create shim symlinks;
+// ordinary Windows users cannot, so shims are .exe copies/launchers.
+const SupportsSymlinks = false
+
+// TODO(tier-2): Docker Desktop on Windows shareable-path model.
+var dockerShareableDirs []string
