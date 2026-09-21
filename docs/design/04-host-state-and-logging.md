@@ -1,0 +1,107 @@
+# Host 侧状态与日志
+
+## 1. 目录布局
+
+遵循 XDG 风格,macOS 也使用同样路径。
+
+```text
+~/.config/agentbox/
+    config.toml                 镜像 tag/digest、白名单、日志开关
+    profiles/                   预留
+
+~/.local/state/agentbox/
+    workspaces.json             managed workspace 列表
+    locks/<workspace-id>.lock   provisioning 锁
+    run/<container>/            bind mount 到容器 /run/agentbox
+        container.json
+        reaper.lock
+        exec/<exec-id>.lock
+        exec/<exec-id>.pid
+    logs/
+        agentbox.jsonl
+
+~/.local/lib/agentbox/bin/      私有 shim 目录
+~/.local/bin/agentbox           主 executable
+```
+
+不把状态散落到 workspace。
+
+## 2. Managed workspace 状态
+
+`workspaces.json` 单文件,key 为 canonical path:
+
+```json
+{
+  "schemaVersion": 1,
+  "workspaces": {
+    "/Users/alice/src/demo-app": { "profile": "default", "managedAt": "2026-09-21T16:00:00+08:00" }
+  }
+}
+```
+
+* 写入时用临时文件加 rename 保证原子;
+* 读取不需要锁;写入用 `locks/workspaces.lock`;
+* `agentbox unmanage PATH` 只删除条目,不 stop/rm 容器;容器在 `agentbox list` 中显示为 `unmanaged`,由用户决定是否删除。
+
+## 3. 管理 CLI
+
+至少预留:
+
+```bash
+agentbox manage [PATH]
+agentbox unmanage [PATH]
+agentbox list
+agentbox inspect [PATH]
+agentbox start [PATH]
+agentbox stop [PATH]
+agentbox rm [PATH]
+agentbox exec [PATH] -- <command>
+agentbox image pull | update
+agentbox logs [...]
+agentbox doctor
+```
+
+`doctor` 至少检查:docker 可用、镜像存在、镜像 CLI 版本不比宿主新、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、API key 环境变量是否存在。
+
+第一阶段只实现实际需要的子集。未来可增加 `profile`、`grant`、`prune`。
+
+## 4. 执行日志
+
+日志是正式功能。每次 invocation 追加一行 JSON 到 `logs/agentbox.jsonl`,单行小于 4 KB 以保证多进程并发 append 的原子性;按大小轮转,保留有限份数。
+
+字段:
+
+```json
+{
+  "time": "2026-09-21T16:00:00+08:00",
+  "event": "session",
+  "cli": "claude",
+  "mode": "managed",
+  "reason": "workspace-match",
+  "cwd": "/Users/alice/src/demo-app/packages/web",
+  "workspace": "/Users/alice/src/demo-app",
+  "workspaceId": "a84d21c7...",
+  "container": "demo-app-managed-a84d21c7e2f1",
+  "profile": "default",
+  "containerCreated": false,
+  "execId": "...",
+  "argShape": ["--print", "--input-format", "stream-json", "--output-format", "stream-json"],
+  "argc": 9,
+  "childPid": 12345,
+  "durationMs": 184000,
+  "exitCode": 0,
+  "errorCategory": null
+}
+```
+
+* host passthrough 因进程替换只写 `event: "passthrough"` 的 start 记录,无 duration/exitCode;
+* `reason` 记录 routing 命中的规则(`managed-env-guard`、`mode-override`、`host-command`、`version-probe`、`workspace-match`、`no-match`);
+* `errorCategory` 取 `agentbox` / `docker` / `provisioning` / `cli` 之一。
+
+## 5. 隐私
+
+默认绝不记录:prompt、模型输出、stdout、stderr、源码、API key、任意环境变量、完整 argv 值。
+
+`claude -p "<prompt>"` 的 prompt 直接出现在 argv 中,因此 argv 记录采用 **白名单制**:只有白名单中 flag 的值被保留(如 `--output-format`、`--input-format`、`--model`),其他 flag 的值一律记为 `<redacted>`,位置参数记为 `<arg>`。可选记录 argv 的 sha256。
+
+可提供显式 debug/sensitive logging mode,默认关闭。

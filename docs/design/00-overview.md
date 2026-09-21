@@ -1,0 +1,223 @@
+# Agentbox 设计总览
+
+> **Agentbox is a workspace-aware CLI-to-container runtime for coding agents.**
+
+本目录是 Agentbox bootstrap 阶段的设计文档。文档只核验可实现性并固定关键决策,更底层的事项由实现者从文档推出。
+
+| 文件 | 内容 |
+|---|---|
+| `00-overview.md` | 定位、边界、平台、架构、MVP 验收、开发顺序、已知限制 |
+| `01-shim-and-routing.md` | shim 机制、host passthrough、递归护栏、routing 判定、版本探测 |
+| `02-workspace-and-container.md` | workspace 规范化、容器身份、镜像、provisioning、文件系统、凭据、profile |
+| `03-session-execution.md` | docker exec 调用、env 转发、退出码、取消与 reaper、错误行为 |
+| `04-host-state-and-logging.md` | host 侧状态布局、锁、执行日志与隐私 |
+| `05-aionui-integration.md` | 对 AionUI/AionCore 的实测结论及其对设计的约束 |
+
+---
+
+## 1. 项目定位
+
+Agentbox 是一个面向 coding agent 的轻量 workspace/container runtime。它运行在宿主机上,透明拦截 `claude`、`codex` 等 CLI 调用,在需要时为当前 workspace 自动创建或复用隔离容器,并把真实 CLI 放进容器运行。
+
+当前主要场景:
+
+* macOS 宿主机,OrbStack 提供 Docker-compatible Linux 容器;
+* AionUI 作为主要 GUI,也允许用户直接在终端运行 CLI;
+* workspace 直接 bind mount 进容器,容器内路径与宿主完全一致;
+* 只提供较轻的隔离:防止 agent 无意访问 workspace 之外的宿主文件、凭据和隐私数据;
+* 不以防御恶意 container escape 为目标。
+
+Agentbox **不是**新的 coding-agent GUI,也**不是** agent framework。
+
+### MVP 覆盖的 CLI
+
+* Claude Code
+* Codex CLI
+
+Grok Build 不在 MVP 范围内,原因见 `05-aionui-integration.md`:AionUI 通过自带 Node 的 `npx` 启动 Grok,PATH 上的 shim 不会被调用。
+
+### 职责划分
+
+AionUI 负责:conversation UI 与 history、diff/change review、model/mode controls、agent-specific UI、WebUI/remote access、对各 CLI 的已有集成。
+
+Agentbox 负责:
+
+* workspace → managed container 映射;
+* managed container 的创建、启动、停止、检查;
+* bind mount 与 runtime/profile 配置;
+* CLI invocation routing,host CLI 与 container CLI 的透明切换;
+* 会话取消时容器内进程的清理;
+* execution logging 与 container metadata;
+* 少量管理命令。
+
+Agentbox 当前不实现:GUI、conversation database、ACP/Claude/Codex 协议适配、terminal frontend、remote-session protocol、全局 daemon、HTTP API。
+
+---
+
+## 2. 实现语言与平台
+
+使用 **Go**,单一静态 binary。
+
+| Tier | 平台 |
+|---|---|
+| 1 | macOS arm64/amd64、Linux amd64/arm64 |
+| 2 | Windows amd64/arm64 |
+
+第一阶段只要求完整实现 macOS + Linux。平台相关代码集中在 `internal/platform/`,以 `platform_darwin.go` / `platform_linux.go` / `platform_windows.go` 区分。只有真正存在多平台实现的功能才需要抽象接口。
+
+Windows 注意:普通用户无法创建 symlink,shim 应使用 `.exe` 副本或 launcher;进程替换不可用,使用 spawn + wait + exit-code forwarding。
+
+---
+
+## 3. 代码架构建议
+
+```text
+cmd/
+    agentbox/           主 binary(同时作为 shim)
+    agentbox-exec/      容器内 wrapper,静态 Linux binary,打进镜像
+
+internal/
+    cli/                agentbox 管理子命令
+    shim/               argv[0] 角色判定、passthrough
+    routing/            host / managed 判定
+    workspace/          canonicalization、identity、manage 状态
+    container/          docker CLI 封装、labels、provisioning、reaper
+    session/            docker exec 调用、env 转发、取消
+    logging/
+    config/
+    metadata/
+    platform/
+
+image/
+    Dockerfile          managed base image
+```
+
+不要为"架构漂亮"创建大量接口。
+
+---
+
+## 4. 开发原则
+
+> Prefer transparent forwarding over protocol adaptation.
+> Prefer Docker primitives over building a container runtime.
+> Prefer AionUI capabilities over rebuilding GUI functionality.
+> Prefer host/container path identity over path translation.
+> Prefer Docker labels over maintaining duplicate container state.
+> Prefer explicit workspace policy over guessing user intent.
+> Prefer short-lived processes over a global daemon.
+> Prefer simple local isolation over security architecture that damages normal development flexibility.
+
+新功能若明显扩大边界,先确认它究竟属于 Agentbox,还是应由 AionUI、Docker、coding CLI 或独立工具负责。
+
+---
+
+## 5. 安全模型
+
+主要防止 coding agent **无意**:读取其他项目、读取 host credential、修改 workspace 之外文件、访问 host 私有数据。
+
+不重点防御:恶意 Docker escape、kernel exploit、蓄意敌对的 agent、敌对镜像、容器内敌对 root 进程。
+
+不为理论安全等级牺牲 bind mount、GPU、设备访问和正常开发体验。但坚持:
+
+> 没有显式 grant 的 host path 不应自动进入 container。
+
+刻意的取舍:agent 配置卷按 profile 共享(见 `02`),意味着同一 profile 下不同 workspace 的容器可见同一份 CLI 配置与会话状态。
+
+---
+
+## 6. MVP 用户体验
+
+```bash
+cd ~/src/demo-app
+agentbox manage .
+```
+
+之后用户照常从 Finder 启动 AionUI,打开 `/Users/alice/src/demo-app`,选择 Claude 或 Codex。Agentbox 自动:
+
+```text
+cwd 命中 managed workspace
+↓
+ensure demo-app-managed-xxxxxxxxxxxx
+↓
+mount /Users/alice/src/demo-app 到同一路径
+↓
+start / reuse container
+↓
+在容器内运行真实 CLI,并保证会话取消时容器内进程被清理
+```
+
+AionUI 不需要知道 container、Docker、Agentbox 的存在。未 managed 的目录仍运行宿主原生 CLI。终端里的 `claude update` 继续正常更新宿主 Claude。
+
+首次使用前需要:
+
+```bash
+agentbox image pull          # 预热镜像,避免首个会话超时
+```
+
+并在环境或配置中提供 API key(见 `02` 凭据一节)。
+
+---
+
+## 7. MVP 验收条件
+
+### Host passthrough
+* unmanaged context 下 `claude --version`、`codex --version`、`claude update` 与真实宿主 CLI 行为一致,不陷入递归 shim。
+* 宿主未安装某 CLI 时,shim 的表现与"命令不存在"一致(exit 127)。
+
+### Workspace management
+* `agentbox manage PATH` 后该 workspace 被识别为 managed;其子目录作为 cwd 时同样命中。
+
+### Container creation
+* 第一次 managed 调用自动创建 `<project>-managed-<hash>`,labels 正确;第二次复用。
+
+### Path identity
+* host 与 container 内 workspace 路径完全相同。
+
+### Isolation
+* 容器内 workspace 可见,`$HOME` 下其他宿主目录不可见。
+
+### Claude / Codex
+* AionUI 对 Claude 与 Codex 的原生调用经 shim 进入容器,Agentbox 不解析任何协议。
+
+### Version probe
+* `claude --version` / `codex --version` 在镜像就绪时返回镜像内 CLI 版本,stdout 与真实 CLI 完全一致,说明行只出现在 stderr。
+
+### Concurrency
+* 同一 workspace 同时启动两个 session 不会创建两个容器;两个 `docker exec` 可同时存在。
+
+### Cancellation
+* AionUI 取消会话(对 shim 进程组 SIGKILL)后,容器内对应 CLI 进程及其子进程在有限时间内被终止,不残留孤儿。
+
+### Test/probe
+* AionUI 的 CLI detection 不会为临时目录创建永久容器。
+
+### Logging
+* 每次 invocation 有 host 侧记录;默认不含 prompt、源码、stdout/stderr、secret。
+
+---
+
+## 8. 开发顺序
+
+1. 单 binary、argv[0] shim、host CLI 解析、PATH sanitize、递归护栏、host passthrough、日志。先证明安装 Agentbox 后宿主 CLI 没有被破坏。
+2. workspace canonicalization、manage/unmanage 状态、容器命名、Docker label discovery。
+3. 镜像 Dockerfile、`agentbox image pull`、lazy create/start、bind mount、docker exec、env 转发。
+4. 版本探测规则。
+5. 取消机制:容器内 wrapper、flock、reaper。
+6. 分别验证 Claude、Codex。
+7. 并发锁、`doctor` / `list` / `inspect`。
+
+---
+
+## 9. 第一阶段不实现
+
+GUI、AionUI fork、ACP proxy、remote nodes、workspace sync、multi-host migration、filesystem filtering、FUSE、network proxy、permission approval UI、image builder UI、credential vault、OAuth 登录流程、profile DSL、automatic image upgrade、idle GC、mobile client、Tailscale、Web API、Kubernetes、container snapshot migration、Grok Build。
+
+---
+
+## 10. 已知限制
+
+* **Grok Build** 无法经 shim 拦截。
+* **Claude 订阅额度**:容器内 Claude 只能通过 `ANTHROPIC_API_KEY` 走 API 计费,Pro/Max 订阅额度不可用。
+* **会话 resume**:host 与容器是两套 `$HOME`,同一 workspace 在 managed/unmanaged 之间切换后,`--resume` 找不到另一侧的会话。
+* **host 降级**:若用户手动把宿主 CLI 降到比镜像更旧的版本,AionUI 可能向宿主会话传入其不支持的 flag。
+* **首次 pull**:镜像未预热时首个会话可能超过 AionUI 的启动超时,需先 `agentbox image pull`。
