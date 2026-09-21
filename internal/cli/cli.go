@@ -5,6 +5,14 @@ package cli
 import (
 	"fmt"
 	"io"
+	"os"
+	"sort"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/KeithCoreDumped/agentbox/internal/container"
+	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
 // version is overridden via -ldflags "-X .../cli.version=...".
@@ -42,8 +50,13 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "version", "--version":
 		fmt.Fprintf(stdout, "agentbox %s\n", version)
 		return 0
-	case "manage", "unmanage", "list", "inspect",
-		"start", "stop", "rm", "exec",
+	case "manage":
+		return cmdManage(args[1:], stdout, stderr)
+	case "unmanage":
+		return cmdUnmanage(args[1:], stdout, stderr)
+	case "list":
+		return cmdList(args[1:], stdout, stderr)
+	case "inspect", "start", "stop", "rm", "exec",
 		"image", "logs", "doctor":
 		fmt.Fprintf(stderr, "Agentbox: %q is not yet implemented\n", args[0])
 		return 90
@@ -51,4 +64,174 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Agentbox: unknown command %q\n\n%s", args[0], usage)
 		return 2
 	}
+}
+
+// cmdManage implements `agentbox manage [PATH]` (design 02 §2, 04 §2):
+// canonicalize, reject unshareable paths on macOS, record the workspace
+// in the registry. Container creation is deferred to the first managed
+// invocation or `agentbox start`.
+func cmdManage(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 1 {
+		fmt.Fprintf(stderr, "Agentbox: manage takes at most one PATH argument\n")
+		return 2
+	}
+	target := "."
+	if len(args) == 1 {
+		target = args[0]
+	}
+
+	canonical, err := workspace.Canonicalize(target)
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: cannot resolve %q: %v\n", target, err)
+		return 1
+	}
+	if fi, err := os.Stat(canonical); err != nil || !fi.IsDir() {
+		fmt.Fprintf(stderr, "Agentbox: %s is not a directory\n", canonical)
+		return 1
+	}
+	if dirs := platform.DockerShareableDirs(); len(dirs) > 0 && !underAny(canonical, dirs) {
+		fmt.Fprintf(stderr, "Agentbox: %s is outside Docker-shareable directories (%s)\n",
+			canonical, strings.Join(dirs, ", "))
+		return 1
+	}
+
+	created, err := workspace.Manage(canonical, workspace.DefaultProfile)
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: cannot update workspace state: %v\n", err)
+		return 1
+	}
+	if abs, err := workspace.AbsClean(target); err == nil && abs != canonical {
+		fmt.Fprintf(stderr, "Agentbox: using canonical path %s\n", canonical)
+	}
+	if !created {
+		fmt.Fprintf(stdout, "%s is already managed\n", canonical)
+		return 0
+	}
+	fmt.Fprintf(stdout, "managed %s\n", canonical)
+	return 0
+}
+
+// cmdUnmanage implements `agentbox unmanage [PATH]` (design 04 §2): the
+// registry entry is removed; the container is kept and shows as
+// `unmanaged` in `agentbox list`.
+func cmdUnmanage(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 1 {
+		fmt.Fprintf(stderr, "Agentbox: unmanage takes at most one PATH argument\n")
+		return 2
+	}
+	target := "."
+	if len(args) == 1 {
+		target = args[0]
+	}
+
+	key, err := workspace.Canonicalize(target)
+	if err != nil {
+		// The directory may have been moved or deleted after manage;
+		// fall back to the lexical path so the stale entry can still be
+		// removed.
+		abs, aerr := workspace.AbsClean(target)
+		if aerr != nil {
+			fmt.Fprintf(stderr, "Agentbox: cannot resolve %q: %v\n", target, err)
+			return 1
+		}
+		key = abs
+	}
+
+	removed, err := workspace.Unmanage(key)
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: cannot update workspace state: %v\n", err)
+		return 1
+	}
+	if !removed {
+		fmt.Fprintf(stderr, "Agentbox: %s is not managed\n", key)
+		return 1
+	}
+	fmt.Fprintf(stdout, "unmanaged %s\n", key)
+	return 0
+}
+
+// cmdList implements `agentbox list`: one row per managed workspace plus
+// leftover agentbox containers whose workspace was unmanaged (design
+// 04 §2) or whose path no longer exists (design 02 §11).
+//
+// TODO(dev-order 7): stale detection via image-digest / profile-digest.
+func cmdList(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		fmt.Fprintf(stderr, "Agentbox: list takes no arguments\n")
+		return 2
+	}
+	entries, err := workspace.Entries()
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: cannot read workspace state: %v\n", err)
+		return 1
+	}
+	infos, err := container.List()
+	if err != nil {
+		// Docker may be absent; the registry is still worth printing.
+		fmt.Fprintf(stderr, "Agentbox: cannot list containers: %v\n", err)
+	}
+	byID := map[string]container.Info{}
+	for _, info := range infos {
+		byID[info.WorkspaceID()] = info
+	}
+
+	roots := make([]string, 0, len(entries))
+	for root := range entries {
+		roots = append(roots, root)
+	}
+	sort.Strings(roots)
+
+	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "WORKSPACE\tPROFILE\tCONTAINER\tSTATE\tNOTE")
+	for _, root := range roots {
+		e := entries[root]
+		name, state := "-", "-"
+		if c, ok := byID[workspace.ID(root, e.Profile)]; ok {
+			name, state = c.Name, c.State
+			delete(byID, c.WorkspaceID())
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", root, e.Profile, name, state, pathNote(root))
+	}
+
+	leftover := make([]container.Info, 0, len(byID))
+	for _, c := range byID {
+		leftover = append(leftover, c)
+	}
+	sort.Slice(leftover, func(i, j int) bool { return leftover[i].Name < leftover[j].Name })
+	for _, c := range leftover {
+		note := "unmanaged" + noteSep(pathNote(c.Workspace()))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", c.Workspace(), c.Profile(), c.Name, c.State, note)
+	}
+	tw.Flush()
+	return 0
+}
+
+// pathNote returns "orphan" when the workspace path no longer exists on
+// disk (design 02 §11), "" otherwise.
+func pathNote(path string) string {
+	if path == "" {
+		return ""
+	}
+	if _, err := os.Stat(path); err != nil {
+		return "orphan"
+	}
+	return ""
+}
+
+func noteSep(note string) string {
+	if note == "" {
+		return ""
+	}
+	return "," + note
+}
+
+// underAny reports whether path equals or sits under one of dirs,
+// matching on path-element boundaries.
+func underAny(path string, dirs []string) bool {
+	for _, d := range dirs {
+		if path == d || strings.HasPrefix(path, d+string(os.PathSeparator)) {
+			return true
+		}
+	}
+	return false
 }

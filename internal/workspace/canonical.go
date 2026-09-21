@@ -12,12 +12,7 @@ import (
 // each component respelled with the on-disk case, and the result
 // NFC-normalized.
 func Canonicalize(p string) (string, error) {
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			p = filepath.Join(home, p[1:])
-		}
-	}
-	abs, err := filepath.Abs(p)
+	abs, err := AbsClean(p)
 	if err != nil {
 		return "", err
 	}
@@ -26,6 +21,19 @@ func Canonicalize(p string) (string, error) {
 		return "", err
 	}
 	return normalizeNFC(onDiskCase(resolved)), nil
+}
+
+// AbsClean expands a leading ~ and returns the lexical absolute form of
+// p without resolving symlinks. `manage` compares it against the
+// canonical result to tell the user which path was actually recorded
+// (design 02 §2).
+func AbsClean(p string) (string, error) {
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(home, p[1:])
+		}
+	}
+	return filepath.Abs(p)
 }
 
 // onDiskCase respells each path component with the case the filesystem

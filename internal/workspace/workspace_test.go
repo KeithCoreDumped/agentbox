@@ -1,6 +1,9 @@
 package workspace
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestIDStableAndProfileScoped(t *testing.T) {
 	a := ID("/Users/alice/src/demo-app", "default")
@@ -38,5 +41,25 @@ func TestSanitizeProjectTruncates(t *testing.T) {
 	long := "abcdefghijklmnopqrstuvwxyz0123456789EXTRA"
 	if got := SanitizeProject(long); len(got) != 32 {
 		t.Fatalf("len = %d, want 32", len(got))
+	}
+}
+
+// Docker container names must match [a-zA-Z0-9][a-zA-Z0-9_.-]*: leading
+// punctuation is rejected by docker create ("Invalid container name").
+func TestSanitizeProjectLeadingChar(t *testing.T) {
+	for _, in := range []string{".hidden", "_priv", "--dash", ".-", ""} {
+		got := SanitizeProject(in)
+		if c := got[0]; !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
+			t.Fatalf("SanitizeProject(%q) = %q, starts with %q", in, got, c)
+		}
+	}
+}
+
+// The canonical root "/" has no last element; the name must still be
+// valid rather than "-managed-<hash>".
+func TestContainerNameRootWorkspace(t *testing.T) {
+	got := ContainerName("/", "default")
+	if !strings.HasPrefix(got, "ws-managed-") {
+		t.Fatalf("ContainerName(/) = %q", got)
 	}
 }

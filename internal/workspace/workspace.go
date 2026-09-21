@@ -55,6 +55,13 @@ func SanitizeProject(name string) string {
 		}
 	}
 	s := b.String()
+	// Docker requires names to match [a-zA-Z0-9][a-zA-Z0-9_.-]*, so the
+	// project slug cannot lead with punctuation — ".hidden" or a root
+	// workspace would otherwise produce a name docker create rejects.
+	s = strings.TrimLeft(s, "_.-")
+	if s == "" {
+		s = "ws"
+	}
 	if len(s) > 32 {
 		s = s[:32]
 	}
