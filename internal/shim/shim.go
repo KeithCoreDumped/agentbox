@@ -1,6 +1,7 @@
 package shim
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/routing"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
+	"github.com/KeithCoreDumped/agentbox/internal/version"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -32,10 +34,10 @@ const (
 	// maxShimDepth bounds nested shim invocations (design 01 §4).
 	maxShimDepth = 3
 
-	// guestCLIDir is where the managed image's npm-global CLIs live
+	// GuestCLIDir is where the managed image's npm-global CLIs live
 	// (node base image). docker exec invokes the real CLI by absolute
 	// path so a shim can never be hit in-container (design 01 §4, 03 §1).
-	guestCLIDir = "/usr/local/bin"
+	GuestCLIDir = "/usr/local/bin"
 )
 
 // Run executes a shim invocation: argv[0] is the managed CLI's name and
@@ -67,6 +69,14 @@ func Run(role Role, argv []string) int {
 
 	if decision.Mode == routing.ModeManaged {
 		return managed(name, argv, decision, cwd, roots, cfg)
+	}
+	if decision.Reason == routing.ReasonVersionProbe {
+		// Version probes are answered by the managed image when it is
+		// present locally; only an absent image falls back to the host
+		// (design 01 §8).
+		if code, handled := probeImageVersion(name, argv, cwd, cfg); handled {
+			return code
+		}
 	}
 	return passthrough(name, argv, decision, cwd)
 }
@@ -107,6 +117,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			root, workspace.ContainerName(root, profile), err)
 		return exitProvisioning
 	}
+	warnIfImageCLIOutdatesHost(name, cfg.Image.Tag)
 
 	// -w must use the canonical cwd: only canonical paths exist inside
 	// the container (the workspace is mounted at its canonical path), so
@@ -117,7 +128,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		execCwd = canonical
 	}
 	execID := session.NewExecID()
-	cliArgv := append([]string{guestCLIDir + "/" + name}, argv[1:]...)
+	cliArgv := append([]string{GuestCLIDir + "/" + name}, argv[1:]...)
 	code, err := session.Exec(*c, execID, execCwd, cliArgv, os.Environ(), cfg.Session.EnvPassthrough)
 	logSession(name, argv, cwd, d, root, profile, c, created, execID, start, code, err)
 	if err != nil {
@@ -170,6 +181,118 @@ func shimDepth() int {
 	return n
 }
 
+// probeImageVersion implements design 01 §8: a bare `--version`/`-v`
+// probe is answered by `docker run --rm <image> <cli> --version` when the
+// managed image exists locally, so AionCore's detection reports the
+// version a managed session would actually run. stdout and the exit code
+// pass through untouched; the one-line explanation goes to stderr only
+// (AionCore parses stdout's first token).
+//
+// handled=false means the image is verified absent and the caller falls
+// back to host passthrough (rule 3). Docker being unreachable is NOT
+// "absent": silently answering with the host version would let AionCore
+// attach flags the managed CLI does not support, so a check failure is
+// an agentbox error instead. The one exception is a missing docker CLI —
+// without docker agentbox is inert and every call resolves to the host
+// anyway, so the host answer is honest.
+func probeImageVersion(name string, argv []string, cwd string, cfg config.Config) (code int, handled bool) {
+	present, err := container.ImagePresent(cfg.Image.Tag)
+	switch {
+	case errors.Is(err, container.ErrDockerNotFound):
+		return 0, false
+	case err != nil:
+		probeLog(name, argv, cwd, 0, time.Now(), "docker")
+		fmt.Fprintf(os.Stderr, "Agentbox: cannot check managed image %s: %v\n", cfg.Image.Tag, err)
+		return exitProvisioning, true
+	case !present:
+		return 0, false
+	}
+
+	start := time.Now()
+	runArgv := append([]string{GuestCLIDir + "/" + name}, argv[1:]...)
+	code, runErr := container.RunImage(cfg.Image.Tag, runArgv, os.Stdout, os.Stderr)
+	if runErr != nil {
+		probeLog(name, argv, cwd, 0, start, "docker")
+		fmt.Fprintf(os.Stderr, "Agentbox: version probe failed: %v\n", runErr)
+		return exitProvisioning, true
+	}
+	fmt.Fprintf(os.Stderr, "agentbox: version reported from managed image %s\n", cfg.Image.Tag)
+	errCat := ""
+	if code != 0 {
+		errCat = "cli"
+	}
+	probeLog(name, argv, cwd, code, start, errCat)
+	return code, true
+}
+
+// probeLog writes the version-probe record (design 04 §4): mode is
+// "managed" because the answer came from the managed image; exitCode is
+// set only when the probe actually ran; errCat is "" or an
+// errorCategory ("docker" for a check/run failure, "cli" for a non-zero
+// in-image exit).
+func probeLog(name string, argv []string, cwd string, code int, start time.Time, errCat string) {
+	e := logging.Event{
+		Event:      "probe",
+		CLI:        name,
+		Mode:       routing.ModeManaged.String(),
+		Reason:     string(routing.ReasonVersionProbe),
+		Cwd:        cwd,
+		ArgShape:   logging.ArgShape(argv[1:]),
+		Argc:       len(argv) - 1,
+		DurationMs: time.Since(start).Milliseconds(),
+	}
+	if errCat != "" {
+		e.ErrorCategory = &errCat
+	} else {
+		e.ExitCode = &code
+	}
+	_ = logging.Append(e)
+}
+
+// markUpdateCheck records that a host-side `<cli> update` just passed
+// through the shim; the next managed invocation re-checks the
+// image-vs-host version constraint (design 01 §§5,8). Best-effort — the
+// marker only gates a warning.
+func markUpdateCheck(name string) {
+	p := paths.UpdateCheckFile(name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return
+	}
+	_ = os.WriteFile(p, []byte(time.Now().Format(time.RFC3339)), 0o600)
+}
+
+// warnIfImageCLIOutdatesHost enforces design 01 §8's constraint after a
+// host `update` event: if the managed image's CLI is newer than the host
+// CLI, AionCore's probe would report a version the host cannot serve, so
+// the next managed call warns on stderr. The marker is consumed whether
+// or not the check completes — a skipped check must not re-warn forever.
+func warnIfImageCLIOutdatesHost(name, imageTag string) {
+	marker := paths.UpdateCheckFile(name)
+	if _, err := os.Stat(marker); err != nil {
+		return
+	}
+	defer os.Remove(marker)
+
+	hostBin := ResolveHostCLI(name, os.Getenv("PATH"))
+	if hostBin == "" {
+		return
+	}
+	hostV, err := version.Read(hostBin)
+	if err != nil {
+		return
+	}
+	out, err := container.ImageCLIVersion(imageTag, GuestCLIDir+"/"+name)
+	if err != nil {
+		return
+	}
+	imgV := version.Extract(out)
+	if imgV != "" && version.Compare(imgV, hostV) > 0 {
+		fmt.Fprintf(os.Stderr,
+			"agentbox: managed image %s ships %s %s, newer than host %s %s; update the host CLI or rebuild the image\n",
+			imageTag, name, imgV, name, hostV)
+	}
+}
+
 // passthrough resolves the real host CLI and execs it, per design 01 §3.
 func passthrough(name string, argv []string, d routing.Decision, cwd string) int {
 	self, _ := os.Executable()
@@ -181,6 +304,14 @@ func passthrough(name string, argv []string, d routing.Decision, cwd string) int
 		// Agentbox prefix, exit 127 (design 01 §3).
 		fmt.Fprintf(os.Stderr, "%s: command not found\n", name)
 		return exitNotFound
+	}
+
+	// A host-side `<cli> update` changes the host version; flag it so the
+	// next managed call re-checks the image-vs-host constraint
+	// (design 01 §§5,8). Marked before exec — the process is replaced and
+	// cannot record anything afterwards.
+	if d.Reason == routing.ReasonHostCommand && firstNonFlagArg(argv[1:]) == "update" {
+		markUpdateCheck(name)
 	}
 
 	record(name, argv, cwd, "passthrough", routing.ModeHost.String(), string(d.Reason), d.Workspace, "")
@@ -213,14 +344,26 @@ func record(name string, argv []string, cwd, event, mode, reason, ws, errCategor
 	_ = logging.Append(e)
 }
 
+// firstNonFlagArg returns the first argv element that is not a flag
+// ("" when argv is all flags), matching the whitelist rule of
+// design 01 §6.
+func firstNonFlagArg(args []string) string {
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			return a
+		}
+	}
+	return ""
+}
+
 // sanitizePath drops the private shim directory from a PATH list,
 // comparing canonical paths so symlinked spellings cannot smuggle it
 // back in (design 01 §3).
 func sanitizePath(pathEnv, shimDir string) []string {
-	canonShim := canonicalDir(shimDir)
+	canonShim := paths.CanonicalDir(shimDir)
 	var out []string
 	for _, dir := range filepath.SplitList(pathEnv) {
-		if dir != "" && canonicalDir(dir) == canonShim {
+		if dir != "" && paths.CanonicalDir(dir) == canonShim {
 			continue
 		}
 		out = append(out, dir)
@@ -228,14 +371,12 @@ func sanitizePath(pathEnv, shimDir string) []string {
 	return out
 }
 
-func canonicalDir(dir string) string {
-	if r, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = r
-	}
-	if a, err := filepath.Abs(dir); err == nil {
-		dir = a
-	}
-	return filepath.Clean(dir)
+// ResolveHostCLI resolves the real host binary for name on pathEnv with
+// the private shim dir removed, skipping the agentbox binary itself.
+// Exported for `agentbox doctor` (design 04 §3).
+func ResolveHostCLI(name, pathEnv string) string {
+	self, _ := os.Executable()
+	return resolveCLI(name, sanitizePath(pathEnv, paths.ShimDir()), self)
 }
 
 // resolveCLI returns the first executable candidate named `name` in dirs

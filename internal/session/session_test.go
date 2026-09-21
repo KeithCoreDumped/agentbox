@@ -58,24 +58,25 @@ func TestPassthroughEnv(t *testing.T) {
 
 func TestDockerExitClassification(t *testing.T) {
 	for _, code := range []int{125, 126, 127} {
-		if !isDockerExit(code) {
-			t.Errorf("isDockerExit(%d) = false", code)
+		if container.DockerExitCause(code, "Error response from daemon: x", "") == "" {
+			t.Errorf("DockerExitCause(%d, daemon-stderr) = \"\"", code)
 		}
-	}
-	if isDockerExit(1) || isDockerExit(0) {
-		t.Error("isDockerExit should be false for 0/1")
 	}
 	for _, s := range []string{
 		"Error response from daemon: Container is not running",
 		"OCI runtime exec failed: exec failed: unable to start",
 		`exec: "claude": executable file not found`,
 	} {
-		if !looksLikeDockerStderr(s) {
-			t.Errorf("looksLikeDockerStderr(%q) = false", s)
+		if container.DockerExitCause(126, s, "") == "" {
+			t.Errorf("DockerExitCause(126, %q) = \"\"", s)
 		}
 	}
-	if looksLikeDockerStderr("Error: something the CLI printed") {
-		t.Error("CLI stderr misclassified as docker error")
+	// A non-docker exit code or CLI-flavored stderr must pass through.
+	if c := container.DockerExitCause(1, "Error response from daemon: x", ""); c != "" {
+		t.Errorf("DockerExitCause(1, ...) = %q", c)
+	}
+	if c := container.DockerExitCause(127, "claude: some CLI-level failure", ""); c != "" {
+		t.Errorf("DockerExitCause(127, cli-stderr) = %q", c)
 	}
 }
 

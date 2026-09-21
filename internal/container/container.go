@@ -44,6 +44,11 @@ const (
 // dockerBin names the docker CLI; tests point it at a stub.
 var dockerBin = "docker"
 
+// ErrDockerNotFound marks a missing docker CLI (as opposed to a daemon
+// or command failure). Callers may treat it as "agentbox is inert" —
+// without docker no managed path can ever run.
+var ErrDockerNotFound = errors.New("docker CLI not found in PATH")
+
 // Info is one agentbox container discovered via docker inspect.
 type Info struct {
 	ID     string
@@ -169,11 +174,11 @@ func runDocker(args ...string) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
-// dockerError normalizes docker CLI failures: a missing binary reports
-// "docker not found"; a non-zero exit carries stderr's first lines.
+// dockerError normalizes docker CLI failures: a missing binary is
+// ErrDockerNotFound; a non-zero exit carries stderr's first lines.
 func dockerError(err error, stderr string) error {
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
-		return errors.New("docker CLI not found in PATH")
+		return ErrDockerNotFound
 	}
 	if msg := strings.TrimSpace(stderr); msg != "" {
 		return fmt.Errorf("docker: %s", msg)
@@ -230,7 +235,7 @@ func Ensure(root, profile, imageTag string, progress io.Writer) (*Info, bool, er
 	if err := writeRunMetadata(paths.RunDir(name), root, profile, id, imageTag); err != nil {
 		return nil, false, err
 	}
-	args := createArgs(name, root, profile, id, imageTag, imageDigest(imageTag), paths.RunDir(name))
+	args := createArgs(name, root, profile, id, imageTag, ImageDigest(imageTag), paths.RunDir(name))
 	if _, err := runDocker(args...); err != nil {
 		// `docker create --name` is atomic; a name conflict means a
 		// racing agentbox won — re-query by label as the fallback
@@ -368,9 +373,61 @@ func PullImage(tag string, w io.Writer) error {
 	return nil
 }
 
-// imageDigest resolves tag to its local image ID for the
+// RunImage executes `docker run --rm <image> <argv...>` with stdout and
+// stderr passed straight through, and returns the in-container command's
+// exit code. Used by the version probe (design 01 §8): the run is
+// ephemeral and must never leave a container behind — hence --rm.
+// A non-nil error means docker itself failed — the client could not
+// start, or it exited 125/126/127 with docker-flavored stderr — so the
+// in-container command never ran (design 03 §3).
+func RunImage(image string, argv []string, stdout, stderr io.Writer) (int, error) {
+	args := append([]string{"run", "--rm", image}, argv...)
+	var errHead SampleWriter
+	cmd := exec.Command(dockerBin, args...)
+	cmd.Stdout = stdout
+	cmd.Stderr = io.MultiWriter(stderr, &errHead)
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if cause := DockerExitCause(exitErr.ExitCode(), errHead.String(), ""); cause != "" {
+				return 0, errors.New("docker: " + cause)
+			}
+			return exitErr.ExitCode(), nil
+		}
+		return 0, dockerError(err, "")
+	}
+	return 0, nil
+}
+
+// ImageCLIVersion returns the stdout of `<cliPath> --version` run in a
+// throwaway container. Used by `agentbox doctor` and the post-update
+// version check (design 01 §8).
+func ImageCLIVersion(image, cliPath string) (string, error) {
+	var stdout, stderr bytes.Buffer
+	cmd := exec.Command(dockerBin, "run", "--rm", image, cliPath, "--version")
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", dockerError(err, stderr.String())
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+// DockerVersion returns the docker server version, proving both the CLI
+// and the daemon are reachable (`agentbox doctor`, design 04 §3).
+func DockerVersion() (string, error) {
+	out, err := runDocker("version", "--format", "{{.Server.Version}}")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// ImageDigest resolves tag to its local image ID for the
 // agentbox.image-digest label (design 02 §4); "" when unresolvable.
-func imageDigest(tag string) string {
+// Comparing a container's label digest against this catches same-tag
+// image updates (`:dev` repulled) that a tag comparison cannot.
+func ImageDigest(tag string) string {
 	out, err := runDocker("image", "inspect", "--format", "{{.Id}}", tag)
 	if err != nil {
 		return ""
@@ -409,4 +466,60 @@ func Running(nameOrID string) (bool, error) {
 		return false, fmt.Errorf("container not found: %s", nameOrID)
 	}
 	return infos[0].Running(), nil
+}
+
+// maxSampleBytes bounds how much of a docker subprocess's output a
+// SampleWriter retains for error classification; the stream itself still
+// passes through untouched (design 03 §§1,3).
+const maxSampleBytes = 4096
+
+// SampleWriter retains only the first maxSampleBytes bytes written to
+// it. Used via io.MultiWriter so sampling never alters the passthrough.
+type SampleWriter struct{ buf bytes.Buffer }
+
+func (w *SampleWriter) Write(p []byte) (int, error) {
+	if rem := maxSampleBytes - w.buf.Len(); rem > 0 {
+		n := len(p)
+		if n > rem {
+			n = rem
+		}
+		w.buf.Write(p[:n])
+	}
+	return len(p), nil
+}
+
+func (w *SampleWriter) String() string { return w.buf.String() }
+
+// dockerExitPrefixes identify output produced by the docker
+// client/daemon rather than by the command inside the container
+// (design 03 §3).
+var dockerExitPrefixes = []string{
+	"Error response from daemon",
+	"docker: Error response from daemon",
+	"OCI runtime exec failed",
+	`exec: "`,
+}
+
+// DockerExitCause inspects a docker client non-zero exit: 125/126/127
+// corroborated by docker-flavored output means the in-container command
+// never ran. Returns the first offending output line, or "" when the
+// exit code belongs to the command itself and must be forwarded as-is.
+// Both streams are checked: under `docker exec -i` a runtime failure can
+// arrive on stdout.
+func DockerExitCause(code int, stderrSample, stdoutSample string) string {
+	if code != 125 && code != 126 && code != 127 {
+		return ""
+	}
+	for _, sample := range []string{stderrSample, stdoutSample} {
+		s := strings.TrimSpace(sample)
+		for _, p := range dockerExitPrefixes {
+			if strings.HasPrefix(s, p) {
+				if i := strings.IndexByte(s, '\n'); i >= 0 {
+					s = s[:i]
+				}
+				return s
+			}
+		}
+	}
+	return ""
 }

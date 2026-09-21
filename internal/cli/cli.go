@@ -70,7 +70,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdExec(args[1:], stdout, stderr)
 	case "image":
 		return cmdImage(args[1:], stdout, stderr)
-	case "inspect", "logs", "doctor":
+	case "inspect":
+		return cmdInspect(args[1:], stdout, stderr)
+	case "doctor":
+		return cmdDoctor(args[1:], stdout, stderr)
+	case "logs":
 		fmt.Fprintf(stderr, "Agentbox: %q is not yet implemented\n", args[0])
 		return 90
 	default:
@@ -165,14 +169,16 @@ func cmdUnmanage(args []string, stdout, stderr io.Writer) int {
 
 // cmdList implements `agentbox list`: one row per managed workspace plus
 // leftover agentbox containers whose workspace was unmanaged (design
-// 04 §2) or whose path no longer exists (design 02 §11).
-//
-// TODO(dev-order 7): stale detection via image-digest / profile-digest.
+// 04 §2) or whose path no longer exists (design 02 §11). A container
+// whose image label no longer matches the configured image is marked
+// `stale` — after `agentbox image update` it must be removed so the next
+// call recreates it (design 02 §5).
 func cmdList(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		fmt.Fprintf(stderr, "Agentbox: list takes no arguments\n")
 		return 2
 	}
+	cfg, _ := config.Load()
 	entries, err := workspace.Entries()
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: cannot read workspace state: %v\n", err)
@@ -199,11 +205,14 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 	for _, root := range roots {
 		e := entries[root]
 		name, state := "-", "-"
+		var notes []string
 		if c, ok := byID[workspace.ID(root, e.Profile)]; ok {
 			name, state = c.Name, c.State
+			notes = append(notes, staleNote(c, cfg)...)
 			delete(byID, c.WorkspaceID())
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", root, e.Profile, name, state, pathNote(root))
+		notes = append(notes, pathNote(root))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", root, e.Profile, name, state, joinNotes(notes))
 	}
 
 	leftover := make([]container.Info, 0, len(byID))
@@ -212,11 +221,41 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 	}
 	sort.Slice(leftover, func(i, j int) bool { return leftover[i].Name < leftover[j].Name })
 	for _, c := range leftover {
-		note := "unmanaged" + noteSep(pathNote(c.Workspace()))
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", c.Workspace(), c.Profile(), c.Name, c.State, note)
+		notes := append([]string{"unmanaged"}, staleNote(c, cfg)...)
+		notes = append(notes, pathNote(c.Workspace()))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", c.Workspace(), c.Profile(), c.Name, c.State, joinNotes(notes))
 	}
 	tw.Flush()
 	return 0
+}
+
+// staleNote reports "stale" when the container's recorded image no
+// longer matches the configured tag/digest (design 02 §5).
+func staleNote(c container.Info, cfg config.Config) []string {
+	img := c.Labels[container.LabelImage]
+	digest := c.Labels[container.LabelImageDigest]
+	if img != "" && img != cfg.Image.Tag {
+		return []string{"stale"}
+	}
+	if cfg.Image.Digest != "" && digest != "" && digest != cfg.Image.Digest {
+		return []string{"stale"}
+	}
+	return nil
+}
+
+// joinNotes renders the NOTE column: non-empty notes comma-joined.
+func joinNotes(notes []string) string {
+	out := ""
+	for _, n := range notes {
+		if n == "" {
+			continue
+		}
+		if out != "" {
+			out += ","
+		}
+		out += n
+	}
+	return out
 }
 
 // pathNote returns "orphan" when the workspace path no longer exists on
@@ -231,11 +270,50 @@ func pathNote(path string) string {
 	return ""
 }
 
-func noteSep(note string) string {
-	if note == "" {
-		return ""
+// cmdInspect implements `agentbox inspect [PATH]`: workspace identity
+// and registry data plus the live container state discovered via labels
+// (design 02 §§3–4, 04 §3).
+func cmdInspect(args []string, stdout, stderr io.Writer) int {
+	root, canonical, entry, err := resolveManaged(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
+		return 1
 	}
-	return "," + note
+	cfg, _ := config.Load()
+	id := workspace.ID(root, entry.Profile)
+	name := workspace.ContainerName(root, entry.Profile)
+
+	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintf(tw, "workspace:\t%s\n", root)
+	if canonical != root {
+		fmt.Fprintf(tw, "requested path:\t%s\n", canonical)
+	}
+	fmt.Fprintf(tw, "profile:\t%s\n", entry.Profile)
+	fmt.Fprintf(tw, "managed at:\t%s\n", entry.ManagedAt)
+	fmt.Fprintf(tw, "workspace id:\t%s\n", id)
+	fmt.Fprintf(tw, "container name:\t%s\n", name)
+	fmt.Fprintf(tw, "run dir:\t%s\n", paths.RunDir(name))
+	fmt.Fprintf(tw, "configured image:\t%s\n", cfg.Image.Tag)
+
+	c, err := container.Find(id)
+	switch {
+	case err != nil:
+		fmt.Fprintf(tw, "container:\tunknown (docker error: %v)\n", err)
+	case c == nil:
+		fmt.Fprintf(tw, "container:\tnot created\n")
+	default:
+		fmt.Fprintf(tw, "container id:\t%s\n", c.ID)
+		fmt.Fprintf(tw, "container state:\t%s\n", c.State)
+		fmt.Fprintf(tw, "container image:\t%s\n", c.Image)
+		if digest := c.Labels[container.LabelImageDigest]; digest != "" {
+			fmt.Fprintf(tw, "image digest:\t%s\n", digest)
+		}
+		if notes := joinNotes(append(staleNote(*c, cfg), pathNote(root))); notes != "" {
+			fmt.Fprintf(tw, "notes:\t%s\n", notes)
+		}
+	}
+	tw.Flush()
+	return 0
 }
 
 // resolveManaged maps a PATH argument (default ".") to its canonical

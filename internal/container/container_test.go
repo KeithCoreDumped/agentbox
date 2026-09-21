@@ -3,6 +3,7 @@
 package container
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -180,6 +181,110 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 	calls, _ = os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
 	if n := strings.Count(string(calls), "create "); n != 1 {
 		t.Fatalf("create invoked %d times, want 1", n)
+	}
+}
+
+// TestRunImagePassthrough covers the version-probe run (design 01 §8):
+// `docker run --rm` forwards the in-container command's stdout and exit
+// code untouched.
+func TestRunImagePassthrough(t *testing.T) {
+	dir := t.TempDir()
+	stub := `#!/bin/sh
+if [ "$1" = "run" ]; then
+  echo "$@" > "` + dir + `/runargs"
+  echo "2.0.5 (Claude Code)"
+  exit 7
+fi
+exit 0
+`
+	fakeDocker(t, stub)
+
+	var stdout bytes.Buffer
+	code, err := RunImage("img:tag", []string{"/usr/local/bin/claude", "--version"}, &stdout, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 7 {
+		t.Fatalf("exit code = %d, want 7", code)
+	}
+	if !strings.Contains(stdout.String(), "2.0.5") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+	runArgs, err := os.ReadFile(filepath.Join(dir, "runargs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "run --rm img:tag /usr/local/bin/claude --version"; strings.TrimSpace(string(runArgs)) != want {
+		t.Fatalf("docker args = %q, want %q", runArgs, want)
+	}
+}
+
+// TestRunImageDockerFailureIsError: docker run's own 125/126/127 exit
+// with docker-flavored stderr must surface as an error — the in-image
+// command never ran (design 03 §3) — not as the CLI's exit code.
+func TestRunImageDockerFailureIsError(t *testing.T) {
+	fakeDocker(t, `#!/bin/sh
+if [ "$1" = "run" ]; then
+  echo "docker: Error response from daemon: daemon is gone" >&2
+  exit 125
+fi
+exit 0
+`)
+	code, err := RunImage("img:tag", []string{"claude", "--version"}, io.Discard, io.Discard)
+	if err == nil {
+		t.Fatalf("RunImage = %d, nil; want docker error", code)
+	}
+	if !strings.Contains(err.Error(), "Error response from daemon") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestRunImageCLIExitForwarded: a non-docker-flavored 125 belongs to the
+// in-image command and forwards as its exit code.
+func TestRunImageCLIExitForwarded(t *testing.T) {
+	fakeDocker(t, `#!/bin/sh
+if [ "$1" = "run" ]; then
+  echo "claude: something failed" >&2
+  exit 125
+fi
+exit 0
+`)
+	code, err := RunImage("img:tag", []string{"claude", "--version"}, io.Discard, io.Discard)
+	if err != nil || code != 125 {
+		t.Fatalf("RunImage = %d, %v; want 125, nil", code, err)
+	}
+}
+
+// TestEnsureConcurrentCreatesOnce is the dev-order-7 concurrency check:
+// parallel first-time sessions for one workspace must produce exactly
+// one docker create, serialized by the provisioning flock.
+func TestEnsureConcurrentCreatesOnce(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := "/Users/alice/src/demo-app"
+	id := workspace.ID(root, "default")
+	name := workspace.ContainerName(root, "default")
+	fakeDocker(t, ensureStub(ensureInspectJSON(name, id, root)))
+
+	const n = 8
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			_, _, err := Ensure(root, "default", "ghcr.io/keithcoredumped/agentbox-base:dev", io.Discard)
+			errs <- err
+		}()
+	}
+	for i := 0; i < n; i++ {
+		if err := <-errs; err != nil {
+			t.Fatalf("Ensure: %v", err)
+		}
+	}
+
+	calls, err := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(calls), "create "); got != 1 {
+		t.Fatalf("docker create ran %d times under concurrency, want 1:\n%s", got, calls)
 	}
 }
 

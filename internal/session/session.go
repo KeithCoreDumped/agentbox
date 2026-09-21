@@ -4,7 +4,6 @@
 package session
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -79,7 +78,7 @@ func Exec(c container.Info, execID, cwd string, argv, environ []string, wl confi
 	// Sample the head of both streams for docker-error classification
 	// while passing them through untouched. Both must be sampled: the
 	// runtime's exec failure (e.g. bad -w) arrives on stdout under -i.
-	var outHead, errHead cappedWriter
+	var outHead, errHead container.SampleWriter
 	cmd := exec.Command(dockerBin, args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = io.MultiWriter(os.Stdout, &outHead)
@@ -92,16 +91,12 @@ func Exec(c container.Info, execID, cwd string, argv, environ []string, wl confi
 	if !errors.As(err, &exitErr) {
 		// The docker client itself could not start.
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
-			return 0, &ProvisionError{Cause: "docker CLI not found in PATH"}
+			return 0, &ProvisionError{Cause: container.ErrDockerNotFound.Error()}
 		}
 		return 0, &ProvisionError{Cause: "docker: " + err.Error()}
 	}
 	code := exitErr.ExitCode()
-	if isDockerExit(code) && (looksLikeDockerStderr(errHead.String()) || looksLikeDockerStderr(outHead.String())) {
-		cause := firstLine(errHead.String())
-		if cause == "" {
-			cause = firstLine(outHead.String())
-		}
+	if cause := container.DockerExitCause(code, errHead.String(), outHead.String()); cause != "" {
 		return 0, &ProvisionError{Cause: "docker: " + cause}
 	}
 	// The real CLI exited non-zero: forward the code untouched and leave
@@ -155,60 +150,4 @@ func envAllowed(key string, wl config.EnvPassthrough) bool {
 		}
 	}
 	return false
-}
-
-// maxStderrSample bounds how much of each output stream is kept for
-// docker-error classification; the full stream still reaches the user
-// untouched (design 03 §§1,3).
-const maxStderrSample = 4096
-
-// cappedWriter retains only the first maxStderrSample bytes written to
-// it. Used via io.MultiWriter so sampling never alters the passthrough.
-type cappedWriter struct{ buf bytes.Buffer }
-
-func (w *cappedWriter) Write(p []byte) (int, error) {
-	if rem := maxStderrSample - w.buf.Len(); rem > 0 {
-		n := len(p)
-		if n > rem {
-			n = rem
-		}
-		w.buf.Write(p[:n])
-	}
-	return len(p), nil
-}
-
-func (w *cappedWriter) String() string { return w.buf.String() }
-
-// isDockerExit reports whether code is one of docker client's own
-// failure codes (design 03 §3) — ambiguous with CLI exit codes, hence
-// the stderr check.
-func isDockerExit(code int) bool {
-	return code == 125 || code == 126 || code == 127
-}
-
-// dockerStderrPrefixes identify stderr produced by the docker
-// client/daemon rather than by the CLI (design 03 §3).
-var dockerStderrPrefixes = []string{
-	"Error response from daemon",
-	"docker: Error response from daemon",
-	"OCI runtime exec failed",
-	`exec: "`,
-}
-
-func looksLikeDockerStderr(sample string) bool {
-	s := strings.TrimSpace(sample)
-	for _, p := range dockerStderrPrefixes {
-		if strings.HasPrefix(s, p) {
-			return true
-		}
-	}
-	return false
-}
-
-func firstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
-	}
-	return s
 }

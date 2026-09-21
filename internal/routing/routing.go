@@ -71,9 +71,9 @@ func Decide(cli string, args []string, getenv func(string) string, cwd string, h
 	if isHostCommand(args, hostCommands) {
 		return Decision{Mode: ModeHost, Reason: ReasonHostCommand}
 	}
-	// 4. Version probe: bare --version/-v. The managed-image answer is
-	// dev-order 4; until image presence is checked the probe falls back
-	// to host passthrough (design 01 §8 rule 3).
+	// 4. Version probe: bare --version/-v. Routing itself stays pure —
+	// the shim intercepts this reason and answers from the managed image
+	// when it exists locally, else host passthrough (design 01 §8).
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "-v") {
 		return Decision{Mode: ModeHost, Reason: ReasonVersionProbe}
 	}

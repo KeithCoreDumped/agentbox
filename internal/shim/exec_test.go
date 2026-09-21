@@ -174,6 +174,107 @@ func TestPassthroughVersionProbe(t *testing.T) {
 	}
 }
 
+// installDockerStub prepends a stub `docker` to the helper's PATH.
+func (h *helperEnv) installDockerStub(t *testing.T, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.path = dir + string(os.PathListSeparator) + h.path
+}
+
+// TestVersionProbeAnswersFromImage is dev-order 4 (design 01 §8): with
+// the managed image present, `claude --version` is answered by
+// `docker run --rm`, stdout and exit code pass through, and the note
+// goes to stderr only.
+func TestVersionProbeAnswersFromImage(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	h.installDockerStub(t, `#!/bin/sh
+case "$1" in
+  image) exit 0 ;;                          # image inspect: present
+  run) echo "9.9.9 (Claude Code)"; exit 0 ;;
+esac
+exit 0
+`)
+	stdout, stderr, code := h.run(t, []string{"claude", "--version"})
+	if code != 0 {
+		t.Fatalf("exit code = %d (stderr: %s)", code, stderr)
+	}
+	if !strings.Contains(stdout, "9.9.9 (Claude Code)") {
+		t.Fatalf("image version must reach stdout: %q", stdout)
+	}
+	if strings.Contains(stdout, "agentbox:") {
+		t.Fatalf("explanation line must never touch stdout: %q", stdout)
+	}
+	if !strings.Contains(stderr, "agentbox: version reported from managed image") {
+		t.Fatalf("missing stderr note: %q", stderr)
+	}
+	data, err := os.ReadFile(h.logFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"event":"probe"`, `"reason":"version-probe"`, `"exitCode":0`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("log missing %s:\n%s", want, data)
+		}
+	}
+}
+
+// TestVersionProbeImageAbsentFallsBack covers rule 3 of design 01 §8:
+// without the image locally the probe falls back to host passthrough.
+func TestVersionProbeImageAbsentFallsBack(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	h.installDockerStub(t, `#!/bin/sh
+if [ "$1" = "image" ]; then
+  echo "Error: No such image: x" >&2; exit 1
+fi
+exit 0
+`)
+	stdout, _, code := h.run(t, []string{"claude", "--version"})
+	if code != 42 || !strings.Contains(stdout, "argv:--version") {
+		t.Fatalf("absent image should fall back to host: code=%d out=%q", code, stdout)
+	}
+	data, err := os.ReadFile(h.logFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"reason":"version-probe"`) {
+		t.Errorf("fallback still logs the probe reason: %s", data)
+	}
+}
+
+// TestVersionProbeDaemonErrorFails: a docker/daemon failure is not
+// "image absent" — the probe must fail (exit 92) rather than silently
+// downgrade to the host version, which could differ from the managed
+// environment AionCore would actually get (design 01 §8).
+func TestVersionProbeDaemonErrorFails(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	h.installDockerStub(t, `#!/bin/sh
+if [ "$1" = "image" ]; then
+  echo "Cannot connect to the Docker daemon" >&2; exit 1
+fi
+exit 0
+`)
+	stdout, stderr, code := h.run(t, []string{"claude", "--version"})
+	if code != 92 {
+		t.Fatalf("daemon error should fail the probe: code=%d stdout=%q", code, stdout)
+	}
+	if strings.Contains(stdout, "argv:--version") {
+		t.Fatalf("must not fall back to host CLI: %q", stdout)
+	}
+	if !strings.Contains(stderr, "cannot check managed image") {
+		t.Fatalf("stderr = %q", stderr)
+	}
+	data, err := os.ReadFile(h.logFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"errorCategory":"docker"`) {
+		t.Errorf("want docker errorCategory in log: %s", data)
+	}
+}
+
 func TestPassthroughCommandNotFound(t *testing.T) {
 	tmp := t.TempDir()
 	h := helperEnv{
