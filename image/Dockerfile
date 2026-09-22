@@ -27,3 +27,10 @@ ARG TARGETARCH
 COPY bin/agentbox-exec${TARGETARCH:+-}${TARGETARCH} /usr/local/bin/agentbox-exec
 
 ENV HOME=/home/agent
+
+# Default to the non-root `node` user (uid/gid 1000 in the node base
+# image): Claude Code refuses --dangerously-skip-permissions /
+# --allow-dangerously-skip-permissions when euid is 0, which is exactly
+# what AionCore spawns. Linux hosts still override this with
+# `docker create --user <host-uid>:<host-gid>` (design 02 §6).
+USER node
