@@ -194,8 +194,8 @@ func dockerError(err error, stderr string) error {
 // receives image-pull output — session callers pass stderr so the CLI's
 // stdout stays protocol-clean.
 //
-// TODO(dev-order 5): ensure the per-container reaper is running after
-// provisioning (design 03 §4).
+// Every path that ends with a running container also ensures the
+// per-container reaper is running (design 03 §4).
 func Ensure(root, profile, imageTag string, progress io.Writer) (*Info, bool, error) {
 	if profile == "" {
 		profile = workspace.DefaultProfile
@@ -214,6 +214,7 @@ func Ensure(root, profile, imageTag string, progress io.Writer) (*Info, bool, er
 		return nil, false, err
 	}
 	if c != nil && c.Running() {
+		startReaper(c.Name, progress)
 		return c, false, nil
 	}
 
@@ -226,6 +227,7 @@ func Ensure(root, profile, imageTag string, progress io.Writer) (*Info, bool, er
 			return nil, false, err
 		}
 		c.State = "running"
+		startReaper(c.Name, progress)
 		return c, false, nil
 	}
 
@@ -247,6 +249,7 @@ func Ensure(root, profile, imageTag string, progress io.Writer) (*Info, bool, er
 				}
 				c.State = "running"
 			}
+			startReaper(c.Name, progress)
 			return c, false, nil
 		}
 		return nil, false, err
@@ -257,6 +260,9 @@ func Ensure(root, profile, imageTag string, progress io.Writer) (*Info, bool, er
 	c, err = Find(id)
 	if err != nil {
 		return nil, false, err
+	}
+	if c != nil {
+		startReaper(c.Name, progress)
 	}
 	return c, true, nil
 }

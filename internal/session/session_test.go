@@ -11,6 +11,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
 func testWhitelist() config.EnvPassthrough {
@@ -98,7 +99,8 @@ exit 0
 
 // installDockerStub drops the stub into a temp dir and prepends that dir
 // to PATH so both session.dockerBin and container.dockerBin ("docker")
-// resolve to it via LookPath.
+// resolve to it via LookPath. XDG_STATE_HOME is redirected too so the
+// exec-id flock lands in a temp dir instead of the real state dir.
 func installDockerStub(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -106,6 +108,7 @@ func installDockerStub(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	return dir
 }
 
@@ -130,7 +133,8 @@ func TestExecArgLayout(t *testing.T) {
 		"exec -i -w /work/dir",
 		"-e AGENTBOX_EXEC_ID=execid1",
 		"-e ANTHROPIC_API_KEY=sk",
-		"cid123 /usr/local/bin/claude --version",
+		// The real CLI runs under the in-container wrapper (design 03 §4).
+		"cid123 /usr/local/bin/agentbox-exec -- /usr/local/bin/claude --version",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("docker exec args missing %q:\n%s", want, got)
@@ -138,6 +142,44 @@ func TestExecArgLayout(t *testing.T) {
 	}
 	if strings.Contains(got, "UNRELATED") || strings.Contains(got, "-e PATH=") {
 		t.Errorf("docker exec forwarded non-whitelisted env:\n%s", got)
+	}
+}
+
+// TestExecLockLifecycle: the exec-id flock under run/<container>/exec/ is
+// held for the session and removed on a clean exit (design 03 §4).
+func TestExecLockLifecycle(t *testing.T) {
+	installDockerStub(t)
+	code, err := Exec(runningInfo(), "lockid1", "/w",
+		[]string{"/usr/local/bin/claude"}, nil, testWhitelist())
+	if err != nil || code != 0 {
+		t.Fatalf("Exec = %d, %v", code, err)
+	}
+	lockPath := filepath.Join(paths.RunDir("c"), "exec", "lockid1.lock")
+	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
+		t.Fatalf("exec lock file still present after clean exit: %v", err)
+	}
+}
+
+// TestExecLockFailureIsProvisionError: an unacquirable exec lock means
+// docker exec never runs.
+func TestExecLockFailureIsProvisionError(t *testing.T) {
+	dir := installDockerStub(t)
+	// Block the exec dir with an unwritable parent lock path: make the
+	// run dir a file so MkdirAll under it fails.
+	runDir := paths.RunDir("c")
+	if err := os.MkdirAll(filepath.Dir(runDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(runDir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, err := Exec(runningInfo(), "e", "/w", []string{"claude"}, nil, testWhitelist())
+	var pe *ProvisionError
+	if !errors.As(err, &pe) {
+		t.Fatalf("Exec = %d, %v; want *ProvisionError", code, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "execargs")); !os.IsNotExist(err) {
+		t.Fatal("docker exec ran despite the exec lock failing")
 	}
 }
 

@@ -12,12 +12,18 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/signal"
+	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
+	"github.com/KeithCoreDumped/agentbox/internal/fslock"
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
 // dockerBin names the docker CLI; tests point it at a stub.
@@ -51,9 +57,10 @@ func NewExecID() string {
 // No TTY is allocated: AionCore speaks NDJSON over piped stdio and a TTY
 // would inject ANSI/line-editing bytes (design 03 §1).
 //
-// TODO(dev-order 5): wrap argv with /usr/local/bin/agentbox-exec, hold
-// the exec-id flock for the session's lifetime, and wire the
-// reverse-kill/reaper cancellation path (design 03 §4).
+// Cancellation (design 03 §4): the session holds an exec-id flock for its
+// whole lifetime — the kernel releases it on any exit, SIGKILL included,
+// which is what the per-container reaper blocks on. On TERM/INT/HUP the
+// shim additionally runs the reverse-kill fast path before exiting.
 func Exec(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvPassthrough) (int, error) {
 	if len(argv) == 0 || argv[0] == "" {
 		return 0, &ProvisionError{Cause: "empty command"}
@@ -68,11 +75,26 @@ func Exec(c container.Info, execID, cwd string, argv, environ []string, wl confi
 		return 0, &ProvisionError{Cause: "container " + c.Name + " is not running"}
 	}
 
+	// Hold the exec-id flock until the session ends. On a clean exit the
+	// file is removed; on SIGKILL only the kernel release remains, which
+	// is precisely what the reaper needs to observe (design 03 §4).
+	lockPath := filepath.Join(paths.RunDir(c.Name), "exec", execID+".lock")
+	unlock, err := fslock.Lock(lockPath)
+	if err != nil {
+		return 0, &ProvisionError{Cause: "exec lock: " + err.Error()}
+	}
+	defer func() {
+		_ = unlock()
+		_ = os.Remove(lockPath)
+	}()
+
 	args := []string{"exec", "-i", "-w", cwd, "-e", "AGENTBOX_EXEC_ID=" + execID}
 	for _, kv := range passthroughEnv(environ, wl) {
 		args = append(args, "-e", kv)
 	}
-	args = append(args, c.ID)
+	// The in-container wrapper puts the real CLI in its own process group
+	// and records its PID for the --kill path (design 03 §4).
+	args = append(args, c.ID, container.GuestExecBin, "--")
 	args = append(args, argv...)
 
 	// Sample the head of both streams for docker-error classification
@@ -83,19 +105,56 @@ func Exec(c container.Info, execID, cwd string, argv, environ []string, wl confi
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = io.MultiWriter(os.Stdout, &outHead)
 	cmd.Stderr = io.MultiWriter(os.Stderr, &errHead)
-	err = cmd.Run()
-	if err == nil {
-		return 0, nil
-	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		// The docker client itself could not start.
+
+	// Reverse-kill fast path (design 03 §4): on TERM/INT/HUP, ask the
+	// in-container wrapper to kill the session's process group, then
+	// drop the local docker client so this process can actually exit.
+	// SIGKILL cannot be caught; the reaper covers it via the released
+	// flock. Notify is registered before Start so an early signal sits
+	// buffered; the watcher only starts once cmd.Process exists.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	var killedBy atomic.Int32
+	if err := cmd.Start(); err != nil {
+		signal.Stop(sigCh)
+		close(sigCh)
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
 			return 0, &ProvisionError{Cause: container.ErrDockerNotFound.Error()}
 		}
 		return 0, &ProvisionError{Cause: "docker: " + err.Error()}
 	}
+	go func() {
+		s, ok := <-sigCh
+		if !ok {
+			return
+		}
+		if sc, ok := s.(syscall.Signal); ok {
+			killedBy.Store(int32(sc))
+		}
+		_ = container.KillExec(c.ID, execID)
+		_ = cmd.Process.Kill()
+	}()
+
+	err = cmd.Wait()
+	signal.Stop(sigCh)
+	close(sigCh)
+	if err == nil {
+		return 0, nil
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return 0, &ProvisionError{Cause: "docker: " + err.Error()}
+	}
 	code := exitErr.ExitCode()
+	if code < 0 {
+		// The local docker client was killed by a signal — typically the
+		// reverse-kill path above finishing a TERM/INT/HUP. Report the
+		// conventional 128+signal code.
+		if s := killedBy.Load(); s > 0 {
+			return 128 + int(s), nil
+		}
+		return 0, &ProvisionError{Cause: "docker exec terminated by signal"}
+	}
 	if cause := container.DockerExitCause(code, errHead.String(), outHead.String()); cause != "" {
 		return 0, &ProvisionError{Cause: "docker: " + cause}
 	}

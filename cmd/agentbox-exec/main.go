@@ -1,3 +1,5 @@
+//go:build darwin || linux
+
 // Command agentbox-exec is the in-container session wrapper.
 //
 // It is baked into the managed image as a static Linux binary and invoked
@@ -9,13 +11,220 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
 )
 
+// pidDir is /run/agentbox/exec inside the container — the bind-mounted
+// host run dir (design 02 §6). A var so tests can redirect it.
+var pidDir = "/run/agentbox/exec"
+
+const (
+	// killGrace is the TERM grace period --kill allows before escalating
+	// to SIGKILL (design 03 §4).
+	killGrace = 5 * time.Second
+)
+
+// pidPublishWait bounds how long --kill waits for a session to publish
+// its pid: the wrapper creates the pid file before spawning and fills it
+// right after, so absent-or-empty only means "still initializing" or
+// "already gone" — and a cancel landing mid-spawn must still kill the
+// group. A var so tests can shorten it.
+var pidPublishWait = 5 * time.Second
+
 func main() {
-	// TODO(dev-order 5): implement setpgid spawn, pid file, exit-code
-	// forwarding, and --kill mode.
-	fmt.Fprintln(os.Stderr, "agentbox-exec: not yet implemented")
-	os.Exit(90)
+	args := os.Args[1:]
+	switch {
+	case len(args) == 2 && args[0] == "--kill":
+		os.Exit(killSession(args[1]))
+	case len(args) >= 1 && args[0] == "--":
+		os.Exit(runWrapped(args[1:]))
+	default:
+		fmt.Fprintln(os.Stderr, "agentbox-exec: usage: agentbox-exec -- CMD [ARGS...] | agentbox-exec --kill EXEC-ID")
+		os.Exit(90)
+	}
+}
+
+// runWrapped spawns argv in its own process group, records the child PID
+// for --kill, waits, and exits with the child's exit code. stdio is
+// inherited byte-for-byte — the wrapper never touches the streams.
+func runWrapped(argv []string) int {
+	if len(argv) == 0 || argv[0] == "" {
+		fmt.Fprintln(os.Stderr, "agentbox-exec: empty command")
+		return 90
+	}
+	execID := os.Getenv("AGENTBOX_EXEC_ID")
+	tracked := validExecID(execID)
+
+	// Publish intent BEFORE spawning: the file exists but stays empty
+	// until the child's pid lands in it, so --kill waits for the pid
+	// instead of reading "no pid file" as "session already ended".
+	var pidPath string
+	if tracked {
+		p, err := createPIDFile(execID)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agentbox-exec: cannot create pid file: %v\n", err)
+			return 90
+		}
+		pidPath = p
+	}
+
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	// Own process group: --kill signals the whole group so subprocesses
+	// the CLI spawned die with it, while the wrapper itself stays outside
+	// the group and keeps waiting (design 03 §4).
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "agentbox-exec: %v\n", err)
+		return 127
+	}
+	if tracked {
+		if err := os.WriteFile(pidPath, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
+			// A session whose pid never reaches the file is an
+			// unkillable orphan: kill the group and fail the launch.
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			fmt.Fprintf(os.Stderr, "agentbox-exec: cannot publish pid file: %v\n", err)
+			return 90
+		}
+	}
+
+	// docker exec never forwards signals, but a signal delivered
+	// in-container (docker stop, manual kill) must reach the group rather
+	// than strand it when the wrapper dies first.
+	sigCh := make(chan os.Signal, 4)
+	signal.Notify(sigCh, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
+	go func() {
+		for s := range sigCh {
+			if sc, ok := s.(syscall.Signal); ok {
+				_ = syscall.Kill(-cmd.Process.Pid, sc)
+			}
+		}
+	}()
+
+	err := cmd.Wait()
+	signal.Stop(sigCh)
+	if pidPath != "" {
+		_ = os.Remove(pidPath)
+	}
+	if err == nil {
+		return 0
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return 128 + int(ws.Signal())
+		}
+		if code := exitErr.ExitCode(); code >= 0 {
+			return code
+		}
+	}
+	fmt.Fprintf(os.Stderr, "agentbox-exec: %v\n", err)
+	return 90
+}
+
+// createPIDFile creates <pidDir>/<exec-id>.pid empty, before the child
+// exists. The child's pid is written into it right after Start; the gap
+// is the "initializing" window --kill waits out.
+func createPIDFile(execID string) (string, error) {
+	if err := os.MkdirAll(pidDir, 0o700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(pidDir, execID+".pid")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", err
+	}
+	return path, f.Close()
+}
+
+// validExecID guards the pid-file path: the id is host-generated hex,
+// but it arrives via the environment/argv and must never escape pidDir.
+func validExecID(id string) bool {
+	if id == "" || len(id) > 128 || strings.Contains(id, "..") {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// killSession implements `--kill <exec-id>` (design 03 §4): wait out the
+// publish window for the session's pid, then TERM the process group,
+// allow a grace period for clean exits, and KILL whatever remains.
+func killSession(execID string) int {
+	if !validExecID(execID) {
+		fmt.Fprintf(os.Stderr, "agentbox-exec: invalid exec-id %q\n", execID)
+		return 90
+	}
+	pidPath := filepath.Join(pidDir, execID+".pid")
+
+	// Wait for the pid to be published: absent means the wrapper has not
+	// created it yet (or the session already ended); empty means the
+	// wrapper is between createPIDFile and Start. A cancel landing
+	// mid-spawn must still kill the group.
+	var pid int
+	deadline := time.Now().Add(pidPublishWait)
+	for {
+		data, err := os.ReadFile(pidPath)
+		switch {
+		case err == nil && len(strings.TrimSpace(string(data))) == 0:
+			// created, not yet filled — still initializing
+		case err == nil:
+			p, perr := strconv.Atoi(strings.TrimSpace(string(data)))
+			if perr != nil || p <= 1 {
+				// pid <= 1 must never be signalled: kill(-1) targets
+				// every process in the container.
+				fmt.Fprintf(os.Stderr, "agentbox-exec: bad pid file for %q\n", execID)
+				return 90
+			}
+			pid = p
+		case errors.Is(err, fs.ErrNotExist):
+			// not created yet — initializing, or already cleaned up
+		default:
+			fmt.Fprintf(os.Stderr, "agentbox-exec: %v\n", err)
+			return 90
+		}
+		if pid > 0 {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			return 0 // never published: nothing to kill
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// The child was setpgid'd, so its pgid equals its pid; -pid reaches
+	// the whole session group.
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	for deadline := time.Now().Add(killGrace); time.Now().Before(deadline); {
+		if !groupAlive(pid) {
+			return 0
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	return 0
+}
+
+// groupAlive reports whether any process in the group still exists.
+// Zombies count as alive until reaped, which is fine — the grace period
+// is bounded and the KILL is unconditional afterwards.
+func groupAlive(pgid int) bool {
+	err := syscall.Kill(-pgid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }

@@ -13,3 +13,10 @@ func ExecReplace(path string, argv []string, env []string) error {
 
 // SupportsSymlinks reports whether the platform can create shim symlinks.
 const SupportsSymlinks = true
+
+// DetachAttr returns the SysProcAttr that puts a spawned child in a new
+// session (setsid), detaching it from the spawning shim's process group.
+// Used for the per-container reaper (design 03 §4).
+func DetachAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{Setsid: true}
+}

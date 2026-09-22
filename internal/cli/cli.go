@@ -77,6 +77,16 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "logs":
 		fmt.Fprintf(stderr, "Agentbox: %q is not yet implemented\n", args[0])
 		return 90
+	// Hidden internal entrypoints spawned detached by the container
+	// provisioning path (design 03 §4); never user-facing.
+	case "__reaper-spawn", "__reaper":
+		if len(args) != 2 {
+			return 2
+		}
+		if args[0] == "__reaper-spawn" {
+			return container.ReaperSpawn(args[1])
+		}
+		return container.RunReaper(args[1])
 	default:
 		fmt.Fprintf(stderr, "Agentbox: unknown command %q\n\n%s", args[0], usage)
 		return 2

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
@@ -26,6 +27,26 @@ func fakeDocker(t *testing.T, script string) {
 	old := dockerBin
 	dockerBin = path
 	t.Cleanup(func() { dockerBin = old })
+}
+
+// fakeReaper records spawn requests instead of exec'ing a detached
+// process — os.Executable under `go test` is the test binary, and
+// spawning it would recurse through the suite. The mutex keeps the
+// race detector happy: real exclusion comes from the provisioning
+// flock, which the detector cannot observe.
+func fakeReaper(t *testing.T) *[]string {
+	t.Helper()
+	var mu sync.Mutex
+	var spawned []string
+	old := spawnReaper
+	spawnReaper = func(name string, _ *os.File) error {
+		mu.Lock()
+		spawned = append(spawned, name)
+		mu.Unlock()
+		return nil
+	}
+	t.Cleanup(func() { spawnReaper = old })
+	return &spawned
 }
 
 // Labels arrive from docker inspect as a real JSON map, so a comma inside
@@ -122,6 +143,7 @@ func ensureInspectJSON(name, id, root string) string {
 
 func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	fakeReaper(t)
 	root := "/Users/alice/src/demo-app"
 	id := workspace.ID(root, "default")
 	name := workspace.ContainerName(root, "default")
@@ -260,6 +282,7 @@ exit 0
 // one docker create, serialized by the provisioning flock.
 func TestEnsureConcurrentCreatesOnce(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	fakeReaper(t)
 	root := "/Users/alice/src/demo-app"
 	id := workspace.ID(root, "default")
 	name := workspace.ContainerName(root, "default")

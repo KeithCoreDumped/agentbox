@@ -392,7 +392,7 @@ exit 0
 	for _, want := range []string{
 		"-w " + canonical,
 		"-e AGENTBOX_EXEC_ID=",
-		"cid123 /usr/local/bin/claude --print hi",
+		"cid123 /usr/local/bin/agentbox-exec -- /usr/local/bin/claude --print hi",
 	} {
 		if !strings.Contains(string(execArgs), want) {
 			t.Errorf("docker exec args missing %q:\n%s", want, execArgs)
