@@ -485,7 +485,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 			root, workspace.ContainerName(root, entry.Profile), err)
 		return 92
 	}
-	code, err := session.Exec(*c, session.NewExecID(), execCwd, args[sep+1:], os.Environ(), cfg.Session.EnvPassthrough)
+	code, err := session.Exec(*c, session.NewExecID(), execCwd, args[sep+1:], os.Environ(), cfg.Session.EnvPassthrough, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 92

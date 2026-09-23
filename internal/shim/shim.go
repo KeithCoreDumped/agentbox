@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KeithCoreDumped/agentbox/internal/codexbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/logging"
@@ -108,6 +109,24 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		}
 	}
 
+	// Codex needs its config bridge resolved before anything starts, so a
+	// missing endpoint or unsupported auth.json fails with an actionable
+	// message instead of a half-configured session (design 02 §8).
+	var bridgeArgs, extraEnv []string
+	if name == "codex" {
+		b, err := codexBridge(argv[1:])
+		if err != nil {
+			record(name, argv, cwd, "reject", d.Mode.String(), string(d.Reason), root, "agentbox")
+			fmt.Fprintf(os.Stderr, "Agentbox: cannot configure managed Codex session\ncause: %v\nhint: run `agentbox doctor`\n", err)
+			return exitProvisioning
+		}
+		for _, w := range b.Warnings {
+			fmt.Fprintf(os.Stderr, "agentbox: warning: %s\n", w)
+		}
+		bridgeArgs = b.Args
+		extraEnv = []string{codexbridge.APIKeyEnv + "=" + b.APIKey}
+	}
+
 	start := time.Now()
 	c, created, err := container.Ensure(root, profile, cfg.Image.Tag, os.Stderr)
 	if err != nil {
@@ -128,8 +147,11 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		execCwd = canonical
 	}
 	execID := session.NewExecID()
-	cliArgv := append([]string{GuestCLIDir + "/" + name}, argv[1:]...)
-	code, err := session.Exec(*c, execID, execCwd, cliArgv, os.Environ(), cfg.Session.EnvPassthrough)
+	// Bridge overrides precede the caller's args so an explicit -c or
+	// --model from the caller still wins (design 02 §8.1).
+	cliArgv := append([]string{GuestCLIDir + "/" + name}, bridgeArgs...)
+	cliArgv = append(cliArgv, argv[1:]...)
+	code, err := session.Exec(*c, execID, execCwd, cliArgv, os.Environ(), cfg.Session.EnvPassthrough, extraEnv)
 	logSession(name, argv, cwd, d, root, profile, c, created, execID, start, code, err)
 	if err != nil {
 		fmt.Fprintf(os.Stderr,
@@ -138,6 +160,16 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		return exitProvisioning
 	}
 	return code
+}
+
+// codexBridge loads the Codex config bridge from the host environment
+// and refuses caller overrides that would undo the key's shell-env
+// exclusion (design 02 §8.2).
+func codexBridge(args []string) (*codexbridge.Bridge, error) {
+	if err := codexbridge.CheckUserArgs(args); err != nil {
+		return nil, err
+	}
+	return codexbridge.Load(os.Getenv)
 }
 
 // logSession writes the managed-session record (design 04 §4): full

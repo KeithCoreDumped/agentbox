@@ -61,7 +61,7 @@ agentbox logs [...]
 agentbox doctor
 ```
 
-`doctor` 至少检查:docker 可用、镜像存在、镜像 CLI 版本不比宿主新、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、API key 环境变量是否存在。
+`doctor` 至少检查:docker 可用、镜像存在、镜像 CLI 版本不比宿主新、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需 API key 环境变量是否存在、`AGENTBOX_CODEX_BASE_URL` 是否存在、Codex `auth.json` 是否为可安全读取且受支持的 API-key schema。检查不得输出 key 或 `auth.json` 原文。
 
 第一阶段只实现实际需要的子集。未来可增加 `profile`、`grant`、`prune`。
 

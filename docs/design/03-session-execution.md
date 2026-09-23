@@ -9,7 +9,7 @@ docker exec
   -i
   -w <cwd>
   -e AGENTBOX_EXEC_ID=<exec-id>
-  -e <env 白名单...>
+  -e <env-name>                 值仅存在于 docker client 的 environment
   <container>
   /usr/local/bin/agentbox-exec -- <real cli absolute path> <original args...>
 ```
@@ -27,13 +27,33 @@ docker exec
 
 ```toml
 [session.env_passthrough]
-keys = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL",
+keys = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
         "NO_COLOR", "TERM", "LANG", "LC_ALL", "http_proxy", "https_proxy", "no_proxy",
         "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]
-prefixes = ["ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_", "OPENAI_"]
+prefixes = ["ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_"]
 ```
 
 不转发:`PATH`、`HOME`、`AGENTBOX_*`(容器 create 时已固化)、`NODE_OPTIONS`、`SHELL`、其他未列出的变量。转发的值不进日志。
+
+`CODEX_HOME`、`CODEX_API_KEY`、`CODEX_ACCESS_TOKEN` 即使被 `CODEX_` 前缀命中也必须拒绝转发。前者会把宿主路径错误带入 Linux 容器,后两者会绕过 `02` 第 8 节的单一凭据桥。`AGENTBOX_CODEX_BASE_URL` 是宿主配置桥输入,由 shim 消费;它不作为普通 passthrough 变量进入容器。
+
+### 2.1 值不进 Docker argv
+
+禁止构造 `docker exec -e NAME=value`。Docker argv 可被同一宿主上的进程列表观察,这会暴露 API key、AionUI runtime/bridge token 及其他白名单值。
+
+正确实现是:
+
+1. 对白名单做完整过滤后,用按名字覆盖的方式构造 `docker` 客户端进程的 `Cmd.Env`;
+2. Docker argv 仅追加 `-e NAME`,不携带值;
+3. Agentbox 生成的 `AGENTBOX_CODEX_API_KEY` 也遵循同一路径,但它不来自调用者白名单;
+4. 必填值在执行 Docker 前检查;对未设置的可选变量不生成 `-e NAME`;
+5. 日志不记录 `Cmd.Env` 或任何环境变量值。
+
+2026-09 在 OrbStack/Docker CLI 上实测:
+
+* 客户端 environment 存在 `NAME=value` 时,`docker exec -e NAME` 会将值正确注入容器;
+* 客户端 environment 不存在 `NAME` 时,容器内该变量不存在,而不是空字符串;
+* 宿主进程列表只显示 `docker exec -e NAME ...`,不显示值。
 
 ## 3. 退出码
 

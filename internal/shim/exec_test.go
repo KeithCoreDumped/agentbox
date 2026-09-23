@@ -332,15 +332,19 @@ func TestManagedModeWithoutWorkspaceMatch(t *testing.T) {
 // TestManagedRunsInContainer exercises the full dev-order-3 path: a cwd
 // inside a managed workspace routes to docker exec, the container is
 // created lazily, and the session is logged.
-func TestManagedRunsInContainer(t *testing.T) {
-	h := setupHelper(t, fakeCLI)
-	ws := t.TempDir()
+// setupManaged registers a managed workspace and prepends a docker stub
+// to h.path. The stub is absent until `create`, running afterwards, and
+// on exec records its argv plus the bridge key it would forward. Shell
+// builtins only — the helper's PATH has no system directories.
+func setupManaged(t *testing.T, h *helperEnv) (ws, canonical, id, name, stubDir string) {
+	t.Helper()
+	ws = t.TempDir()
 	canonical, err := workspace.Canonicalize(ws)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := workspace.ID(canonical, "default")
-	name := workspace.ContainerName(canonical, "default")
+	id = workspace.ID(canonical, "default")
+	name = workspace.ContainerName(canonical, "default")
 
 	// Register the workspace.
 	stateDir := filepath.Join(h.home, "state", "agentbox")
@@ -352,11 +356,8 @@ func TestManagedRunsInContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// docker stub: absent until `create`, running afterwards; records
-	// the exec argv. Shell builtins only — the helper's PATH has no
-	// system directories.
 	inspectJSON := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Labels":{"agentbox.workspace-id":"%s"}}}]`, name, id)
-	stubDir := t.TempDir()
+	stubDir = t.TempDir()
 	stub := `#!/bin/sh
 dir="` + stubDir + `"
 case "$1" in
@@ -368,6 +369,7 @@ case "$1" in
   start) : ;;
   exec)
     echo "$@" > "$dir/execargs"
+    echo "key:${AGENTBOX_CODEX_API_KEY:-unset}" > "$dir/execkey"
     echo "in-container" ;;
 esac
 exit 0
@@ -376,6 +378,12 @@ exit 0
 		t.Fatal(err)
 	}
 	h.path = stubDir + string(os.PathListSeparator) + h.path
+	return ws, canonical, id, name, stubDir
+}
+
+func TestManagedRunsInContainer(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, canonical, id, name, stubDir := setupManaged(t, &h)
 
 	stdout, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"})
 	if code != 0 {
@@ -436,5 +444,78 @@ func TestUnreadableWorkspaceStateFailsClosed(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"reason":"state-error"`) {
 		t.Errorf("want state-error record: %s", data)
+	}
+}
+
+// TestManagedCodexBridge: a managed codex session gets the config-bridge
+// overrides ahead of the caller's args and the auth.json key via the
+// docker client env, never argv (design 02 §8, 03 §2.1).
+func TestManagedCodexBridge(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, _, stubDir := setupManaged(t, &h)
+	codexHome := t.TempDir()
+	const key = "sk-bridge-SECRET"
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"),
+		[]byte(`{"OPENAI_API_KEY":"`+key+`","tokens":null}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"),
+		[]byte("model = \"gpt-5\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := []string{
+		"AGENTBOX_TEST_ROLE=codex",
+		"CODEX_HOME=" + codexHome,
+		"AGENTBOX_CODEX_BASE_URL=https://gw.example/v1",
+	}
+	stdout, stderr, code := h.runCwd(t, ws, []string{"codex", "-c", "model=\"o3\"", "app-server"}, env...)
+	if code != 0 || !strings.Contains(stdout, "in-container") {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(execArgs)
+	if strings.Contains(got, key) || strings.Contains(stderr, key) {
+		t.Fatalf("key leaked into docker argv or stderr:\n%s\n%s", got, stderr)
+	}
+	for _, want := range []string{
+		"-e AGENTBOX_CODEX_API_KEY ",
+		`-- /usr/local/bin/codex -c model="gpt-5" -c model_provider="OpenAI"`,
+		`-c model_providers.OpenAI.base_url="https://gw.example/v1"`,
+		`-c shell_environment_policy.exclude=["AGENTBOX_CODEX_API_KEY"] -c model="o3" app-server`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("docker exec args missing %q:\n%s", want, got)
+		}
+	}
+	for _, banned := range []string{"CODEX_HOME", "AGENTBOX_CODEX_BASE_URL"} {
+		if strings.Contains(got, "-e "+banned) {
+			t.Errorf("docker exec forwarded %s:\n%s", banned, got)
+		}
+	}
+	keyOut, err := os.ReadFile(filepath.Join(stubDir, "execkey"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(keyOut)) != "key:"+key {
+		t.Errorf("docker client did not receive the bridge key")
+	}
+}
+
+// TestManagedCodexBridgeFailsBeforeStart: without the endpoint env the
+// session is refused before any container work, with no host fallback.
+func TestManagedCodexBridgeFailsBeforeStart(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, _, stubDir := setupManaged(t, &h)
+	stdout, stderr, code := h.runCwd(t, ws, []string{"codex", "app-server"},
+		"AGENTBOX_TEST_ROLE=codex", "CODEX_HOME="+t.TempDir())
+	if code != 92 || stdout != "" || !strings.Contains(stderr, "AGENTBOX_CODEX_BASE_URL") {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(stubDir, "created")); !os.IsNotExist(err) {
+		t.Fatal("container was provisioned despite the bridge failing")
 	}
 }

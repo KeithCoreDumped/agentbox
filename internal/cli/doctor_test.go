@@ -24,6 +24,8 @@ func setupDoctor(t *testing.T, cliVersion, imageReply string, imageMissing bool)
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("AGENTBOX_CODEX_BASE_URL", "")
 
 	shimDir := filepath.Join(home, ".local", "lib", "agentbox", "bin")
 	binDir := t.TempDir()
@@ -117,6 +119,58 @@ func TestDoctorImageNewerThanHostFails(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "newer than host") {
 		t.Fatalf("want version-constraint failure:\n%s", out.String())
+	}
+}
+
+func TestDoctorCodexBridge(t *testing.T) {
+	const key = "sk-doctor-SECRET"
+	for _, tc := range []struct {
+		name, auth string
+		mode       os.FileMode
+		want       string
+		code       int
+	}{
+		{"api key", `{"OPENAI_API_KEY":"` + key + `"}`, 0o600, "[ok]   " + "AGENTBOX_CODEX_BASE_URL set", 0},
+		{"loose perms", `{"OPENAI_API_KEY":"` + key + `"}`, 0o644, "chmod 600", 0},
+		{"oauth", `{"tokens":{"access_token":"` + key + `"}}`, 0o600, "[fail] codex auth:", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupDoctor(t, "2.0.5", "2.0.5", false)
+			codexHome := t.TempDir()
+			authPath := filepath.Join(codexHome, "auth.json")
+			if err := os.WriteFile(authPath, []byte(tc.auth), tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(authPath, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CODEX_HOME", codexHome)
+			t.Setenv("AGENTBOX_CODEX_BASE_URL", "https://gw.example/v1")
+
+			var out bytes.Buffer
+			if code := Run([]string{"doctor"}, &out, &out); code != tc.code {
+				t.Fatalf("doctor exit = %d, want %d:\n%s", code, tc.code, out.String())
+			}
+			if !strings.Contains(out.String(), tc.want) {
+				t.Errorf("doctor output missing %q:\n%s", tc.want, out.String())
+			}
+			if strings.Contains(out.String(), key) {
+				t.Errorf("doctor printed the key:\n%s", out.String())
+			}
+		})
+	}
+}
+
+func TestDoctorCodexBridgeAbsentOnlyWarns(t *testing.T) {
+	setupDoctor(t, "2.0.5", "2.0.5", false)
+	var out bytes.Buffer
+	if code := Run([]string{"doctor"}, &out, &out); code != 0 {
+		t.Fatalf("doctor exit = %d, want 0:\n%s", code, out.String())
+	}
+	for _, want := range []string{"[warn] AGENTBOX_CODEX_BASE_URL not set", "auth.json not found"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("doctor output missing %q:\n%s", want, out.String())
+		}
 	}
 }
 

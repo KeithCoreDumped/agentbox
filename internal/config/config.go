@@ -38,7 +38,7 @@ type Session struct {
 	EnvPassthrough EnvPassthrough `toml:"env_passthrough"`
 }
 
-// EnvPassthrough selects which host env vars are forwarded via -e.
+// EnvPassthrough selects which host env vars are forwarded via -e NAME.
 type EnvPassthrough struct {
 	Keys     []string `toml:"keys"`
 	Prefixes []string `toml:"prefixes"`
@@ -62,12 +62,13 @@ func Default() Config {
 		Session: Session{EnvPassthrough: EnvPassthrough{
 			Keys: []string{
 				"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
-				"OPENAI_API_KEY", "OPENAI_BASE_URL",
 				"NO_COLOR", "TERM", "LANG", "LC_ALL",
 				"http_proxy", "https_proxy", "no_proxy",
 				"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
 			},
-			Prefixes: []string{"ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_", "OPENAI_"},
+			// Codex credentials do not ride the passthrough: they come
+			// from the host auth.json via the config bridge (design 02 §8).
+			Prefixes: []string{"ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_"},
 		}},
 	}
 }

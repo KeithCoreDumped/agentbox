@@ -21,17 +21,23 @@ func testWhitelist() config.EnvPassthrough {
 func TestPassthroughEnv(t *testing.T) {
 	env := []string{
 		"ANTHROPIC_API_KEY=sk-secret",
-		"CLAUDE_CODE_ENTRYPOINT=cli", // prefix CLAUDE_
-		"AIONUI_SESSION=abc",         // prefix AIONUI_
-		"TERM=xterm-256color",        // exact key
-		"PATH=/usr/bin",              // never
-		"HOME=/Users/alice",          // never
-		"SHELL=/bin/zsh",             // never
-		"NODE_OPTIONS=--inspect",     // never
-		"AGENTBOX_MANAGED=0",         // never (prefix)
-		"AGENTBOX_EXEC_ID=spoofed",   // never (prefix)
-		"UNRELATED=x",                // not whitelisted
-		"NO_EQUALS_SIGN",             // malformed, skipped
+		"CLAUDE_CODE_ENTRYPOINT=cli",              // prefix CLAUDE_
+		"AIONUI_SESSION=abc",                      // prefix AIONUI_
+		"TERM=xterm-256color",                     // exact key
+		"PATH=/usr/bin",                           // never
+		"HOME=/Users/alice",                       // never
+		"SHELL=/bin/zsh",                          // never
+		"NODE_OPTIONS=--inspect",                  // never
+		"AGENTBOX_MANAGED=0",                      // never (prefix)
+		"AGENTBOX_EXEC_ID=spoofed",                // never (prefix)
+		"AGENTBOX_CODEX_API_KEY=x",                // never (internal, bridge-generated)
+		"CODEX_HOME=/Users/alice/.codex",          // never, despite CODEX_ prefix
+		"CODEX_API_KEY=sk-bypass",                 // never, despite CODEX_ prefix
+		"CODEX_ACCESS_TOKEN=tok",                  // never, despite CODEX_ prefix
+		"OPENAI_API_KEY=sk-openai",                // no longer whitelisted
+		"CODEX_INTERNAL_ORIGINATOR_OVERRIDE=aion", // prefix CODEX_
+		"UNRELATED=x",                             // not whitelisted
+		"NO_EQUALS_SIGN",                          // malformed, skipped
 	}
 	got := passthroughEnv(env, testWhitelist())
 	joined := strings.Join(got, "\n")
@@ -40,12 +46,14 @@ func TestPassthroughEnv(t *testing.T) {
 		"CLAUDE_CODE_ENTRYPOINT=cli",
 		"AIONUI_SESSION=abc",
 		"TERM=xterm-256color",
+		"CODEX_INTERNAL_ORIGINATOR_OVERRIDE=aion",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("passthroughEnv missing %q: %v", want, got)
 		}
 	}
-	for _, banned := range []string{"PATH=", "HOME=", "SHELL=", "NODE_OPTIONS=", "AGENTBOX_"} {
+	for _, banned := range []string{"PATH=", "HOME=", "SHELL=", "NODE_OPTIONS=", "AGENTBOX_",
+		"CODEX_HOME=", "CODEX_API_KEY=", "CODEX_ACCESS_TOKEN=", "OPENAI_"} {
 		for _, kv := range got {
 			if strings.HasPrefix(kv, banned) {
 				t.Errorf("passthroughEnv forwarded %q", kv)
@@ -91,6 +99,7 @@ case "$1" in
     printf '[{"Id":"cid123","Name":"/c","State":{"Status":"%s"},"Config":{"Labels":{}}}]\n' "$state" ;;
   exec)
     echo "$@" > "$dir/execargs"
+    env > "$dir/execenv"
     [ -f "$dir/stderr" ] && cat "$dir/stderr" >&2
     exit "$(cat "$dir/code" 2>/dev/null || echo 0)" ;;
 esac
@@ -118,9 +127,13 @@ func runningInfo() container.Info {
 
 func TestExecArgLayout(t *testing.T) {
 	dir := installDockerStub(t)
-	env := []string{"ANTHROPIC_API_KEY=sk", "UNRELATED=x", "PATH=/x"}
+	// A stale internal value in the shim's own environment must neither
+	// reach the container nor shadow the bridge-provided one.
+	t.Setenv("AGENTBOX_CODEX_API_KEY", "spoofed")
+	env := []string{"ANTHROPIC_API_KEY=sk-anthropic", "UNRELATED=x", "PATH=/x"}
 	code, err := Exec(runningInfo(), "execid1", "/work/dir",
-		[]string{"/usr/local/bin/claude", "--version"}, env, testWhitelist())
+		[]string{"/usr/local/bin/claude", "--version"}, env, testWhitelist(),
+		[]string{"AGENTBOX_CODEX_API_KEY=sk-bridge"})
 	if err != nil || code != 0 {
 		t.Fatalf("Exec = %d, %v", code, err)
 	}
@@ -132,7 +145,7 @@ func TestExecArgLayout(t *testing.T) {
 	for _, want := range []string{
 		"exec -i -w /work/dir",
 		"-e AGENTBOX_EXEC_ID=execid1",
-		"-e ANTHROPIC_API_KEY=sk",
+		"-e AGENTBOX_CODEX_API_KEY -e ANTHROPIC_API_KEY ",
 		// The real CLI runs under the in-container wrapper (design 03 §4).
 		"cid123 /usr/local/bin/agentbox-exec -- /usr/local/bin/claude --version",
 	} {
@@ -140,8 +153,39 @@ func TestExecArgLayout(t *testing.T) {
 			t.Errorf("docker exec args missing %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "UNRELATED") || strings.Contains(got, "-e PATH=") {
-		t.Errorf("docker exec forwarded non-whitelisted env:\n%s", got)
+	// Values must never appear in docker argv (design 03 §2.1).
+	for _, banned := range []string{"sk-anthropic", "sk-bridge", "spoofed", "UNRELATED", "-e PATH"} {
+		if strings.Contains(got, banned) {
+			t.Errorf("docker exec argv contains %q:\n%s", banned, got)
+		}
+	}
+
+	// The docker client resolves -e NAME from its own environment.
+	data, err = os.ReadFile(filepath.Join(dir, "execenv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientEnv := string(data)
+	for _, want := range []string{"ANTHROPIC_API_KEY=sk-anthropic\n", "AGENTBOX_CODEX_API_KEY=sk-bridge\n"} {
+		if !strings.Contains(clientEnv, want) {
+			t.Errorf("docker client env missing %q", strings.TrimSpace(want))
+		}
+	}
+	if strings.Contains(clientEnv, "spoofed") {
+		t.Errorf("docker client env kept the stale internal value")
+	}
+}
+
+func TestExecEmptyRequiredEnvIsProvisionError(t *testing.T) {
+	dir := installDockerStub(t)
+	code, err := Exec(runningInfo(), "e", "/w", []string{"codex"}, nil, testWhitelist(),
+		[]string{"AGENTBOX_CODEX_API_KEY="})
+	var pe *ProvisionError
+	if !errors.As(err, &pe) {
+		t.Fatalf("Exec = %d, %v; want *ProvisionError", code, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "execargs")); !os.IsNotExist(err) {
+		t.Fatal("docker exec ran with an empty required value")
 	}
 }
 
@@ -150,7 +194,7 @@ func TestExecArgLayout(t *testing.T) {
 func TestExecLockLifecycle(t *testing.T) {
 	installDockerStub(t)
 	code, err := Exec(runningInfo(), "lockid1", "/w",
-		[]string{"/usr/local/bin/claude"}, nil, testWhitelist())
+		[]string{"/usr/local/bin/claude"}, nil, testWhitelist(), nil)
 	if err != nil || code != 0 {
 		t.Fatalf("Exec = %d, %v", code, err)
 	}
@@ -173,7 +217,7 @@ func TestExecLockFailureIsProvisionError(t *testing.T) {
 	if err := os.WriteFile(runDir, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, err := Exec(runningInfo(), "e", "/w", []string{"claude"}, nil, testWhitelist())
+	code, err := Exec(runningInfo(), "e", "/w", []string{"claude"}, nil, testWhitelist(), nil)
 	var pe *ProvisionError
 	if !errors.As(err, &pe) {
 		t.Fatalf("Exec = %d, %v; want *ProvisionError", code, err)
@@ -192,7 +236,7 @@ func TestExecDockerFailureIsProvisionError(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "code"), []byte("125"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, err := Exec(runningInfo(), "e", "/w", []string{"claude"}, nil, testWhitelist())
+	code, err := Exec(runningInfo(), "e", "/w", []string{"claude"}, nil, testWhitelist(), nil)
 	var pe *ProvisionError
 	if !errors.As(err, &pe) {
 		t.Fatalf("Exec = %d, %v; want *ProvisionError", code, err)
@@ -208,7 +252,7 @@ func TestExecCLIExit127Forwarded(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "code"), []byte("127"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, err := Exec(runningInfo(), "e", "/w", []string{"claude"}, nil, testWhitelist())
+	code, err := Exec(runningInfo(), "e", "/w", []string{"claude"}, nil, testWhitelist(), nil)
 	if err != nil || code != 127 {
 		t.Fatalf("Exec = %d, %v; want 127, nil", code, err)
 	}
@@ -219,7 +263,7 @@ func TestExecNotRunning(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "state"), []byte("exited"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, err := Exec(runningInfo(), "e", "/w", []string{"claude"}, nil, testWhitelist())
+	code, err := Exec(runningInfo(), "e", "/w", []string{"claude"}, nil, testWhitelist(), nil)
 	var pe *ProvisionError
 	if !errors.As(err, &pe) {
 		t.Fatalf("Exec = %d, %v; want *ProvisionError", code, err)

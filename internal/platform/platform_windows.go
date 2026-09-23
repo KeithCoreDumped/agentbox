@@ -2,7 +2,10 @@
 
 package platform
 
-import "syscall"
+import (
+	"io/fs"
+	"syscall"
+)
 
 // ExecReplace cannot replace the process on Windows; it must spawn the
 // target, wait, and forward the exit code (design 00 §2).
@@ -28,3 +31,8 @@ var dockerShareableDirs []string
 // ContainerUser is empty on Windows: Docker Desktop does not take a
 // uid:gid --user for Linux containers from Windows hosts.
 func ContainerUser() string { return "" }
+
+// OwnedByCurrentUser is a tier-2 stub that fails closed: Windows file
+// ownership is ACL-based and not yet vetted for the Codex auth.json
+// bridge (design 02 §8.1).
+func OwnedByCurrentUser(fi fs.FileInfo) bool { return false }

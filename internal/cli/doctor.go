@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/KeithCoreDumped/agentbox/internal/codexbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
@@ -33,8 +34,9 @@ func (d *doctor) fail(format string, a ...any) {
 // cmdDoctor implements `agentbox doctor` (design 04 §3): docker and the
 // managed image are reachable, the shim dir sits early on PATH, host CLIs
 // resolve to real binaries, image CLIs are not newer than the host's
-// (design 01 §8), and an API key env var is present. Warnings do not
-// fail the check; failures exit 1.
+// (design 01 §8), a Claude API key env var is present, and the Codex
+// config bridge inputs are usable. Warnings do not fail the check;
+// failures exit 1.
 func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		fmt.Fprintf(stderr, "Agentbox: doctor takes no arguments\n")
@@ -117,7 +119,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	// 6. API key env vars (values are never printed).
+	// 6. Claude API key env vars (values are never printed).
 	var keyNames, missing []string
 	for _, k := range cfg.Session.EnvPassthrough.Keys {
 		if !strings.HasSuffix(k, "_API_KEY") {
@@ -132,7 +134,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	case len(keyNames) == 0:
 		d.warn("no *_API_KEY entries in session env passthrough config")
 	case len(missing) == len(keyNames):
-		d.warn("no API key env vars set (%s); managed CLIs need one", strings.Join(keyNames, ", "))
+		d.warn("no API key env vars set (%s); managed Claude sessions need one", strings.Join(keyNames, ", "))
 	default:
 		for _, k := range keyNames {
 			if os.Getenv(k) != "" {
@@ -141,10 +143,52 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	// 7. Codex config bridge (design 02 §8): endpoint env, auth.json, and
+	// the config.toml projection. Neither the key nor auth.json content
+	// is ever printed.
+	d.codexBridge()
+
 	if d.failed {
 		return 1
 	}
 	return 0
+}
+
+// codexBridge checks the Codex bridge inputs. Absent inputs only warn —
+// a Claude-only setup never needs them — but present-yet-unusable ones
+// fail, since every managed Codex session would be refused.
+func (d *doctor) codexBridge() {
+	baseURL, err := codexbridge.BaseURL(os.Getenv)
+	switch {
+	case os.Getenv(codexbridge.BaseURLEnv) == "":
+		d.warn("%s not set; managed Codex sessions need it", codexbridge.BaseURLEnv)
+	case err != nil:
+		d.fail("%v", err)
+	default:
+		d.ok("%s set", codexbridge.BaseURLEnv)
+	}
+
+	home := codexbridge.Home(os.Getenv)
+	authPath := filepath.Join(home, "auth.json")
+	if _, statErr := os.Lstat(authPath); os.IsNotExist(statErr) {
+		d.warn("%s not found; managed Codex sessions need `codex login --with-api-key` on the host", authPath)
+	} else if _, warnings, err := codexbridge.ReadAPIKey(authPath); err != nil {
+		d.fail("codex auth: %v", err)
+	} else {
+		for _, w := range warnings {
+			d.warn("%s", w)
+		}
+		d.ok("%s holds a supported API-key login", authPath)
+	}
+
+	if baseURL == "" {
+		baseURL = "https://placeholder.invalid" // still validate config.toml
+	}
+	if _, err := codexbridge.Project(filepath.Join(home, "config.toml"), baseURL); err != nil {
+		d.fail("codex config: %v", err)
+	} else {
+		d.ok("codex config.toml projects onto the managed provider")
+	}
 }
 
 // dirIndex returns the position of dir in a PATH-style list, comparing

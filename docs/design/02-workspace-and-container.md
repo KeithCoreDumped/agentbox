@@ -107,13 +107,66 @@ docker create
 
 * 容器内 `$HOME=/home/agent`,由 **per-profile 共享 named volume** `agentbox-home-<profile>` 承载。Claude 的 `~/.claude`、Codex 的 `~/.codex` 都落在这里,同一 profile 下所有 workspace 共享,会话状态与配置只需维护一份。这是刻意取舍,见 `00` 安全模型;
 * 不 bind mount 宿主 `~/.claude`、`~/.codex`、`~/.config`;
-* MVP **只做 API key 环境变量透传**,不做 OAuth 登录。透传白名单在 `config.toml`:
+* Claude 保持 AionUI 环境变量配置方式。透传白名单在 Agentbox `config.toml`:
   ```toml
   [session.env_passthrough]
-  keys = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL"]
+  keys = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"]
   ```
-  这些变量在每次 `docker exec` 时以 `-e` 传入,不写进容器 env、label 或日志;
-* 已知限制:macOS Claude 的 OAuth 凭据在 Keychain,无法进入容器;非 TTY 的 exec 也无法完成 OAuth 流程。订阅额度在容器内不可用。
+  变量在每次 `docker exec` 时传入,不写进容器 env、label 或日志;
+* Codex 不透传整个宿主配置目录,而是由下述受限配置桥生成每次进程的有效配置;
+* MVP 不支持容器内 OAuth 登录、ChatGPT access token 或宿主 Keychain 凭据。订阅额度在容器内不可用。
+
+### 8.1 Codex 配置桥边界
+
+Codex 配置桥只支持“宿主 API-key 登录 + AionUI 指定 endpoint + OpenAI Responses-compatible provider”。它有三个输入:
+
+1. 宿主 `AGENTBOX_CODEX_BASE_URL` 环境变量。该变量由 Agentbox 消费,不原样透传进容器;
+2. 宿主 `$CODEX_HOME/config.toml`;未设置 `CODEX_HOME` 时使用 `~/.codex/config.toml`;
+3. 宿主 `$CODEX_HOME/auth.json`,只接受顶层非空字符串 `OPENAI_API_KEY`。
+
+`auth.json` 是密码级文件。读取时必须拒绝 symlink,校验为当前用户所有的 regular file,限制文件大小,并严格解析支持的 JSON 形状。权限宽于 `0600` 时警告但不阻断。不得在日志、错误、argv 或容器持久文件中写入 key。如果 `auth.json` 不存在、只含 OAuth token、使用 keyring/内存凭据或出现未知 schema,则在启动 Codex 前给出可操作错误,不做猜测或回退。
+
+宿主 `config.toml` 只投影以下根字段:
+
+```text
+model
+model_provider
+model_reasoning_effort
+model_verbosity
+model_context_window
+model_auto_compact_token_limit
+disable_response_storage
+```
+
+只读取 `model_provider` 选中 provider 的 `name`、`wire_api`、`supports_websockets`。初版要求 `wire_api = "responses"`,并拒绝 Azure、Bedrock、命令取 token、多 provider 切换等其他认证/传输模式。宿主 provider 中的 `base_url`、`env_key`、`requires_openai_auth`、bearer token、静态 header 和 `auth.command` 一律不投影。
+
+有效 provider 由 Agentbox 收敛为:
+
+```toml
+model_provider = "OpenAI" # provider id 来自宿主允许字段
+
+[model_providers.OpenAI]
+name = "OpenAI"
+base_url = "<AGENTBOX_CODEX_BASE_URL>"
+env_key = "AGENTBOX_CODEX_API_KEY"
+wire_api = "responses"
+supports_websockets = false
+requires_openai_auth = false
+```
+
+Agentbox 把投影结果序列化为 Codex `-c key=value` 覆盖,不生成项目级 `.codex/config.toml`,不复制宿主 `config.toml`。模型/provider 投影先于原始参数注入,因此用户在原始命令中显式给出的 `-c`/`--model` 仍可覆盖它;保护内部凭据的 shell 环境排除规则除外,不允许用户取消。
+
+### 8.2 Codex key 进程注入
+
+Agentbox 从 `auth.json` 取出 API key 后,只在内存中把它映射为内部变量 `AGENTBOX_CODEX_API_KEY`。调用者的 `AGENTBOX_*` 依然被透传护栏拒绝,因此无法伪造该值。注入必须使用 `03` 第 2 节的 `docker exec -e NAME` 方式,不得把值写入 Docker argv。
+
+Codex 本身需要该变量,但它启动的 shell/tool 子进程不应继承它。AionUI 当前使用 legacy `shell_environment_policy.include_only=[]`,因此 Agentbox 在同一 legacy 机制中强制附加:
+
+```text
+-c 'shell_environment_policy.exclude=["AGENTBOX_CODEX_API_KEY"]'
+```
+
+在 AionUI 迁移到 `shell_environment_policy.filters` 后,Agentbox 应与之同步迁移,不在同一配置层混用 legacy 数组与新 filters map。
 
 ## 9. Provisioning 流程
 
