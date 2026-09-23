@@ -24,10 +24,16 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"golang.org/x/term"
 )
 
 // dockerBin names the docker CLI; tests point it at a stub.
 var dockerBin = "docker"
+
+// isTerminal reports whether f is a real terminal. A char-device check is
+// not enough: /dev/null would pass and docker would reject -t
+// (design 03 §1.1). Tests override it.
+var isTerminal = func(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
 
 // ProvisionError is a failure to start the session inside the container —
 // a docker client/daemon error or a container that is not running —
@@ -56,8 +62,10 @@ func NewExecID() string {
 // each must be non-empty. A non-nil error means provisioning/docker failed — the CLI
 // never ran; *ProvisionError distinguishes it from a CLI exit.
 //
-// No TTY is allocated: AionCore speaks NDJSON over piped stdio and a TTY
-// would inject ANSI/line-editing bytes (design 03 §1).
+// A TTY is allocated only when the shim's stdin and stdout are both
+// terminals — a user running the CLI from a shell. AionCore always pipes
+// stdio (NDJSON), where a TTY would inject ANSI/line-editing bytes; its
+// argv is unchanged (design 03 §1.1).
 //
 // Cancellation (design 03 §4): the session holds an exec-id flock for its
 // whole lifetime — the kernel releases it on any exit, SIGKILL included,
@@ -100,7 +108,12 @@ func Exec(c container.Info, execID, cwd string, argv, environ []string, wl confi
 	// argv carries only -e NAME and the docker client resolves each value
 	// from its own environment (design 03 §2.1).
 	names, clientEnv := dockerEnv(os.Environ(), append(passthroughEnv(environ, wl), extraEnv...))
-	args := []string{"exec", "-i", "-w", cwd, "-e", "AGENTBOX_EXEC_ID=" + execID}
+	tty := isTerminal(os.Stdin) && isTerminal(os.Stdout)
+	args := []string{"exec", "-i"}
+	if tty {
+		args = append(args, "-t")
+	}
+	args = append(args, "-w", cwd, "-e", "AGENTBOX_EXEC_ID="+execID)
 	for _, name := range names {
 		args = append(args, "-e", name)
 	}
@@ -112,11 +125,19 @@ func Exec(c container.Info, execID, cwd string, argv, environ []string, wl confi
 	// Sample the head of both streams for docker-error classification
 	// while passing them through untouched. Both must be sampled: the
 	// runtime's exec failure (e.g. bad -w) arrives on stdout under -i.
+	// Under -t the docker client must hold the terminal itself as stdout —
+	// it reads the window size and tracks SIGWINCH there — so stdout is
+	// not sampled and runtime exec failures go unclassified; daemon errors
+	// still arrive on the sampled stderr (design 03 §1.1).
 	var outHead, errHead container.SampleWriter
 	cmd := exec.Command(dockerBin, args...)
 	cmd.Env = clientEnv
 	cmd.Stdin = os.Stdin
-	cmd.Stdout = io.MultiWriter(os.Stdout, &outHead)
+	if tty {
+		cmd.Stdout = os.Stdout
+	} else {
+		cmd.Stdout = io.MultiWriter(os.Stdout, &outHead)
+	}
 	cmd.Stderr = io.MultiWriter(os.Stderr, &errHead)
 
 	// Reverse-kill fast path (design 03 §4): on TERM/INT/HUP, ask the

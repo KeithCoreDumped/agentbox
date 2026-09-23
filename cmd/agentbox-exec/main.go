@@ -22,6 +22,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 // pidDir is /run/agentbox/exec inside the container — the bind-mounted
@@ -40,6 +41,16 @@ const (
 // "already gone" — and a cancel landing mid-spawn must still kill the
 // group. A var so tests can shorten it.
 var pidPublishWait = 5 * time.Second
+
+// stdinIsCtty reports whether stdin is this process's controlling
+// terminal — the `docker exec -t` case (design 03 §1.1). TIOCGPGRP fails
+// with ENOTTY for pipes and for ttys that are not our controlling one,
+// where TIOCSPGRP would fail too. A var so tests can pin it.
+var stdinIsCtty = func() bool {
+	var pgrp int32
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, 0, uintptr(syscall.TIOCGPGRP), uintptr(unsafe.Pointer(&pgrp)))
+	return errno == 0
+}
 
 func main() {
 	args := os.Args[1:]
@@ -84,6 +95,13 @@ func runWrapped(argv []string) int {
 	// the CLI spawned die with it, while the wrapper itself stays outside
 	// the group and keeps waiting (design 03 §4).
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if stdinIsCtty() {
+		// Under a TTY the new group must also own the terminal, or the CLI
+		// is stopped by SIGTTIN/SIGTTOU on its first read or raw-mode
+		// switch. Ctty is the descriptor in this (parent) process.
+		cmd.SysProcAttr.Foreground = true
+		cmd.SysProcAttr.Ctty = int(os.Stdin.Fd())
+	}
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "agentbox-exec: %v\n", err)
 		return 127

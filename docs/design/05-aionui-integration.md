@@ -50,6 +50,7 @@ AionCore 的取消顺序:协议内 `control_request{subtype:"interrupt"}` → �
 ## 6. 对设计的直接约束
 
 * routing 只看 cwd,不做进程祖先检测;
+* AionCore 的会话与探测均不给 shim 终端 stdio,因此永远走 `03` 第 1.1 节的管道模式(不分配 TTY);
 * probe 不带 cwd,天然不会为临时目录创建容器;
 * `docker exec` 必须白名单转发 AionCore 注入的环境变量;
 * 环境变量值必须放在 Docker 客户端进程的 environment 中,argv 只使用 `docker exec -e NAME`;已在 OrbStack 实测值可正确传入且不出现在进程参数中;
@@ -61,4 +62,5 @@ AionCore 的取消顺序:协议内 `control_request{subtype:"interrupt"}` → �
 ## 7. 未验证事项
 
 * 非 TTY `docker exec -i` 下 stdin 正常 EOF 对 `codex app-server` 与 claude stream-json 的传播行为(实验只验证了 `cat`);
+* `docker exec -t` 下容器内进程是否为 session leader 并持有伪终端作为 controlling tty(`03` 第 4 节 wrapper 的 `tcsetpgrp` 依赖此点;runc 的预期行为如此,未在 OrbStack 实测);
 * AionUI 版本升级后以上结论是否仍成立。

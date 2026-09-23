@@ -7,6 +7,7 @@ managed 调用等价于:
 ```text
 docker exec
   -i
+  [-t]                          仅交互终端模式,见下
   -w <cwd>
   -e AGENTBOX_EXEC_ID=<exec-id>
   -e <env-name>                 值仅存在于 docker client 的 environment
@@ -14,10 +15,29 @@ docker exec
   /usr/local/bin/agentbox-exec -- <real cli absolute path> <original args...>
 ```
 
-* 不分配 TTY。AionCore 全程 piped stdio,分配 TTY 会引入 ANSI 与行编辑,破坏 NDJSON 协议;
-* stdin/stdout/stderr 字节级透传,docker CLI 负责 stdout/stderr demux;
+* TTY 按调用方 stdio 决定,见 1.1;
+* stdin/stdout/stderr 字节级透传,docker CLI 负责 stdout/stderr demux(TTY 模式下 stderr 并入 stdout,由 docker 决定);
 * Agentbox 不解析 Claude stream-json、Codex app-server JSON-RPC、tool calls、slash commands 等任何协议内容;
 * `-w` 用实际 cwd,不是 workspace root。
+
+### 1.1 TTY 分配
+
+两类调用方对 TTY 的要求相反,由 shim 自身 stdio 区分,不做来源推断:
+
+| 模式 | 判定 | `docker exec` | 理由 |
+|---|---|---|---|
+| 管道模式 | 其余一切情况 | `-i` | AionCore 全程 piped stdio(会话)或 stdin=null(探测),TTY 会引入 ANSI 与行编辑,破坏 NDJSON 协议 |
+| 交互终端模式 | stdin **且** stdout 均为终端 | `-i -t` | 用户在终端直接运行 CLI(`00` 第 1 节)。无 TTY 时容器内 CLI 看到的 stdin 是管道,会进入非交互模式,例如 claude 隐式 `--print`,3 秒无输入后报错退出 |
+
+约束:
+
+* 判定使用真正的 isatty(`ioctl`),不得用 `ModeCharDevice`:`/dev/null` 也是字符设备,会被误判并导致 docker 报 "the input device is not a TTY";
+* AionCore 永远不满足判定条件,管道模式的 docker argv 与 stdio 接法与引入本节之前完全一致;交互终端模式与管道模式只有三处差异:`-t`、docker client 直接持有终端作为 stdout(见下)、第 4 节 wrapper 的前台进程组。不得在两种模式间引入其他分支;
+* 交互终端模式下 shim 必须把自身 stdout 的文件描述符原样交给 docker client,不得经管道采样。docker client 从自己的 stdout 读取终端尺寸并在 SIGWINCH 时同步给容器;stdout 为管道时容器内伪终端尺寸为 `0 0`,CLI 退回 80×24 且不随窗口变化(2026-09 实测);
+* 代价:该模式下 runtime 的 exec 失败(`-w` 不存在、可执行文件不存在)在 `-t` 下只出现在 stdout(实测,退出码 127),因而无法按第 3 节归类为 provisioning 错误,只能原样显示并转发退出码;daemon 错误(`Error response from daemon`)仍在 stderr,照常采样归类。exec 前的 running 检查与 host/container 路径一致使这类失败罕见,不为此增加预检;
+* stdin 为终端、stdout 为管道(如 `claude -p "..." | jq`)按管道模式处理,行为等同宿主 CLI 的 stdin 不可用;
+* 交互终端模式下宿主终端由 docker client 置为 raw,Ctrl-C 以字节进入容器伪终端,由 CLI 自行处理,shim 不会收到 SIGINT;关闭终端产生的 SIGHUP 仍走第 4 节反向 kill 快速路径;
+* 窗口尺寸变化由 docker client 转发,Agentbox 不参与。
 
 ## 2. 环境变量转发
 
@@ -58,7 +78,7 @@ prefixes = ["ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_"]
 ## 3. 退出码
 
 * 真实 CLI 正常启动后返回 non-zero,原样转发,不篡改 stderr;
-* docker client 自身失败返回 125/126/127,与 CLI 同值不可区分。处理:exec 前先 `docker inspect` 确认容器 running;exec 返回 125/126/127 且 stderr 以 docker 特征信息开头(`Error response from daemon`、`OCI runtime exec failed`、`exec: "..."`)时判为 provisioning 错误;
+* docker client 自身失败返回 125/126/127,与 CLI 同值不可区分。处理:exec 前先 `docker inspect` 确认容器 running;exec 返回 125/126/127 且 stderr 或 stdout 开头为 docker 特征信息(`Error response from daemon`、`OCI runtime exec failed`、`exec: "..."`)时判为 provisioning 错误。交互终端模式不采样 stdout,见第 1.1 节;
 * Agentbox 自身错误使用独立退出码 **90–99**,并以 `Agentbox:` 前缀输出到 stderr。
 
 ## 4. 取消与孤儿清理
@@ -81,7 +101,7 @@ AionCore 取消会话的方式是协议内 interrupt,超时后对 shim 的**进�
 
 **容器内 `agentbox-exec` wrapper**
 
-1. 把真实 CLI 放进独立进程组(`setpgid`),stdio 直接继承,不经手任何字节;
+1. 把真实 CLI 放进独立进程组(`setpgid`),stdio 直接继承,不经手任何字节;stdin 为 wrapper 的 controlling tty(第 1.1 节交互终端模式,以 `TIOCGPGRP` 成功判定)时,还须把该进程组设为伪终端的前台进程组(`tcsetpgrp`,Go 中为 `SysProcAttr{Foreground: true, Ctty: 0}`),否则 CLI 处于后台进程组,读终端或切 raw 模式时收到 SIGTTIN/SIGTTOU 被挂起;`--kill` 仍按进程组生效,语义不变;
 2. 把子进程 PID 写到 `/run/agentbox/exec/<exec-id>.pid`;
 3. 等待子进程退出,以其 exit code 退出,并删除 pid 文件;
 4. `--kill <exec-id>` 模式:读取 pid 文件,对进程组先 TERM,宽限 5 秒后 KILL。

@@ -100,6 +100,8 @@ case "$1" in
   exec)
     echo "$@" > "$dir/execargs"
     env > "$dir/execenv"
+    if [ -p /dev/stdout ]; then kind=pipe; else kind=direct; fi
+    echo "$kind" > "$dir/stdoutkind"
     [ -f "$dir/stderr" ] && cat "$dir/stderr" >&2
     exit "$(cat "$dir/code" 2>/dev/null || echo 0)" ;;
 esac
@@ -118,7 +120,17 @@ func installDockerStub(t *testing.T) string {
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	// Pin pipe mode: whether `go test` itself has a terminal must not
+	// leak into the docker argv under test.
+	setTerminal(t, false)
 	return dir
+}
+
+func setTerminal(t *testing.T, tty bool) {
+	t.Helper()
+	orig := isTerminal
+	isTerminal = func(*os.File) bool { return tty }
+	t.Cleanup(func() { isTerminal = orig })
 }
 
 func runningInfo() container.Info {
@@ -173,6 +185,52 @@ func TestExecArgLayout(t *testing.T) {
 	}
 	if strings.Contains(clientEnv, "spoofed") {
 		t.Errorf("docker client env kept the stale internal value")
+	}
+}
+
+func TestExecTTYOnlyForInteractiveTerminal(t *testing.T) {
+	dir := installDockerStub(t)
+	// A regular file stands in for the shim's terminal stdout, so the stub
+	// can tell whether docker got it directly or through the sampling pipe.
+	out, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	origStdout := os.Stdout
+	os.Stdout = out
+	t.Cleanup(func() { os.Stdout = origStdout })
+
+	for _, tc := range []struct {
+		tty        bool
+		wantArgs   string
+		wantStdout string
+	}{
+		// Pipe mode (AionCore): argv identical to the pre-TTY layout,
+		// stdout sampled for docker-error classification.
+		{false, "exec -i -w /w ", "pipe"},
+		// Interactive terminal: docker must own the terminal as stdout to
+		// read and track the window size (design 03 §1.1).
+		{true, "exec -i -t -w /w ", "direct"},
+	} {
+		setTerminal(t, tc.tty)
+		if code, err := Exec(runningInfo(), "e", "/w", []string{"claude"}, nil, testWhitelist(), nil); err != nil || code != 0 {
+			t.Fatalf("tty=%v: Exec = %d, %v", tc.tty, code, err)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "execargs"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(string(data), tc.wantArgs) {
+			t.Errorf("tty=%v: docker args = %q, want prefix %q", tc.tty, data, tc.wantArgs)
+		}
+		kind, err := os.ReadFile(filepath.Join(dir, "stdoutkind"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSpace(string(kind)); got != tc.wantStdout {
+			t.Errorf("tty=%v: docker stdout = %s, want %s", tc.tty, got, tc.wantStdout)
+		}
 	}
 }
 

@@ -11,6 +11,33 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
+)
+
+// TestMain doubles as the helper processes of the TTY test
+// (main_linux_test.go), then pins stdinIsCtty for everything else so the
+// terminal `go test` may run under never reaches runWrapped.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == helperCheckFG {
+		// Grandchild: exit 0 iff this process group owns the terminal.
+		var pgrp int32
+		_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, 0, uintptr(syscall.TIOCGPGRP), uintptr(unsafe.Pointer(&pgrp)))
+		if errno != 0 || int(pgrp) != syscall.Getpgrp() {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	if os.Getenv(helperWrapEnv) == "1" {
+		// Child: session leader on a pty, like `docker exec -t`.
+		os.Exit(runWrapped([]string{os.Args[0], helperCheckFG}))
+	}
+	stdinIsCtty = func() bool { return false }
+	os.Exit(m.Run())
+}
+
+const (
+	helperCheckFG = "__agentbox_exec_check_fg"
+	helperWrapEnv = "AGENTBOX_EXEC_TEST_WRAP"
 )
 
 func TestRunWrappedForwardsExitCode(t *testing.T) {
