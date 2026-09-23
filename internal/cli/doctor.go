@@ -11,6 +11,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/session"
 	"github.com/KeithCoreDumped/agentbox/internal/shim"
 	versionpkg "github.com/KeithCoreDumped/agentbox/internal/version"
 )
@@ -34,9 +35,9 @@ func (d *doctor) fail(format string, a ...any) {
 // cmdDoctor implements `agentbox doctor` (design 04 §3): docker and the
 // managed image are reachable, the shim dir sits early on PATH, host CLIs
 // resolve to real binaries, image CLIs are not newer than the host's
-// (design 01 §8), a Claude API key env var is present, and the Codex
-// config bridge inputs are usable. Warnings do not fail the check;
-// failures exit 1.
+// (design 01 §8), a Claude API key env var is present, the Codex config
+// bridge inputs are usable, and loopback proxy vars (withheld from
+// sessions) are flagged. Warnings do not fail the check; failures exit 1.
 func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		fmt.Fprintf(stderr, "Agentbox: doctor takes no arguments\n")
@@ -147,6 +148,14 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	// the config.toml projection. Neither the key nor auth.json content
 	// is ever printed.
 	d.codexBridge()
+
+	// 8. Loopback proxies are withheld from managed sessions (design 03
+	// §2.2): the container would reach its own loopback, not the host
+	// proxy. Names only; values are never printed.
+	if dropped := session.DroppedLoopbackProxies(os.Environ(), cfg.Session.EnvPassthrough); len(dropped) > 0 {
+		d.warn("%s point at loopback and are not forwarded; managed sessions connect directly (use a non-loopback proxy address to proxy them)",
+			strings.Join(dropped, ", "))
+	}
 
 	if d.failed {
 		return 1

@@ -47,7 +47,8 @@ type Event struct {
 	ChildPID         int      `json:"childPid,omitempty"`
 	DurationMs       int64    `json:"durationMs,omitempty"`
 	ExitCode         *int     `json:"exitCode,omitempty"`
-	ErrorCategory    *string  `json:"errorCategory"` // agentbox|docker|provisioning|cli|null
+	ErrorCategory    *string  `json:"errorCategory"`        // agentbox|docker|provisioning|cli|null
+	DroppedEnv       []string `json:"droppedEnv,omitempty"` // names of loopback proxy vars withheld; never values
 }
 
 // safeValueFlags are the only flags whose values may be recorded in

@@ -61,7 +61,7 @@ agentbox logs [...]
 agentbox doctor
 ```
 
-`doctor` 至少检查:docker 可用、镜像存在、镜像 CLI 版本不比宿主新、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需 API key 环境变量是否存在、`AGENTBOX_CODEX_BASE_URL` 是否存在、Codex `auth.json` 是否为可安全读取且受支持的 API-key schema。检查不得输出 key 或 `auth.json` 原文。
+`doctor` 至少检查:docker 可用、镜像存在、镜像 CLI 版本不比宿主新、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需 API key 环境变量是否存在、`AGENTBOX_CODEX_BASE_URL` 是否存在、Codex `auth.json` 是否为可安全读取且受支持的 API-key schema、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)。检查不得输出 key、`auth.json` 原文或任何环境变量值。
 
 第一阶段只实现实际需要的子集。未来可增加 `profile`、`grant`、`prune`。
 
@@ -96,7 +96,8 @@ agentbox doctor
 
 * host passthrough 因进程替换只写 `event: "passthrough"` 的 start 记录,无 duration/exitCode;
 * `reason` 记录 routing 命中的规则(`managed-env-guard`、`mode-override`、`host-command`、`version-probe`、`workspace-match`、`no-match`);
-* `errorCategory` 取 `agentbox` / `docker` / `provisioning` / `cli` 之一。
+* `errorCategory` 取 `agentbox` / `docker` / `provisioning` / `cli` 之一;
+* `droppedEnv`(可选,managed session)列出因指向 loopback 而未转发的代理变量名(`03` 第 2.2 节),只记名字,不记值;为空时省略。
 
 ## 5. 隐私
 

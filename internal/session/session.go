@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -217,7 +219,8 @@ var envNever = map[string]bool{
 const envNeverPrefix = "AGENTBOX_"
 
 // passthroughEnv selects K=V strings from environ per the whitelist —
-// exact keys plus prefix matches, minus the never-forward list. Sorted
+// exact keys plus prefix matches, minus the never-forward list and any
+// loopback proxy (see DroppedLoopbackProxies). Sorted
 // for determinism. Values never reach the log or docker argv
 // (design 03 §2).
 func passthroughEnv(environ []string, wl config.EnvPassthrough) []string {
@@ -230,12 +233,62 @@ func passthroughEnv(environ []string, wl config.EnvPassthrough) []string {
 		if envNever[key] || strings.HasPrefix(key, envNeverPrefix) {
 			continue
 		}
-		if envAllowed(key, wl) {
+		if envAllowed(key, wl) && !loopbackProxy(kv) {
 			out = append(out, kv)
 		}
 	}
 	sort.Strings(out)
 	return out
+}
+
+// DroppedLoopbackProxies returns the sorted names of whitelisted proxy
+// variables that passthroughEnv withholds because they point at a
+// loopback address: inside the container that is the container's own
+// loopback, never the host proxy (design 03 §2.2). Names only — the
+// values stay out of logs and doctor output.
+func DroppedLoopbackProxies(environ []string, wl config.EnvPassthrough) []string {
+	var names []string
+	for _, kv := range environ {
+		key, _, ok := strings.Cut(kv, "=")
+		if !ok || envNever[key] || strings.HasPrefix(key, envNeverPrefix) {
+			continue
+		}
+		if envAllowed(key, wl) && loopbackProxy(kv) {
+			names = append(names, key)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+// loopbackProxy reports whether kv is a *_proxy variable (any case,
+// NO_PROXY excluded) whose value names a literal loopback or unspecified
+// host. Only literals are recognised — no DNS lookup. A value without a
+// scheme ("127.0.0.1:7890") is read as http://; an unparseable value is
+// not ours to judge and is forwarded unchanged.
+func loopbackProxy(kv string) bool {
+	key, v, _ := strings.Cut(kv, "=")
+	key = strings.ToLower(key)
+	if !strings.HasSuffix(key, "_proxy") || key == "no_proxy" {
+		return false
+	}
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return false
+	}
+	if !strings.Contains(v, "://") {
+		v = "http://" + v
+	}
+	u, err := url.Parse(v)
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
 
 // dockerEnv builds the docker client's environment from base with each

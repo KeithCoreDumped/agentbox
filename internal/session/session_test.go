@@ -65,6 +65,62 @@ func TestPassthroughEnv(t *testing.T) {
 	}
 }
 
+func TestLoopbackProxyWithheld(t *testing.T) {
+	env := []string{
+		"http_proxy=http://127.0.0.1:7890",
+		"HTTPS_PROXY=http://10.0.0.2:3128",       // non-loopback: forwarded
+		"https_proxy=127.0.0.1:7890",             // no scheme
+		"HTTP_PROXY=http://localhost:7890",       // localhost
+		"ALL_PROXY=socks5://[::1]:1080",          // IPv6, extra whitelisted key
+		"FTP_PROXY=http://user:pw@0.0.0.0:8080/", // unspecified, userinfo
+		"NO_PROXY=127.*,localhost",               // never a proxy address
+		"no_proxy=localhost",
+		"ANTHROPIC_BASE_URL=http://127.0.0.1:8080", // not a proxy variable
+	}
+	wl := testWhitelist()
+	wl.Keys = append(wl.Keys, "ALL_PROXY", "FTP_PROXY")
+	got := passthroughEnv(env, wl)
+	want := []string{
+		"ANTHROPIC_BASE_URL=http://127.0.0.1:8080",
+		"HTTPS_PROXY=http://10.0.0.2:3128",
+		"NO_PROXY=127.*,localhost",
+		"no_proxy=localhost",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("passthroughEnv = %v, want %v", got, want)
+	}
+	dropped := DroppedLoopbackProxies(env, wl)
+	if d := strings.Join(dropped, ","); d != "ALL_PROXY,FTP_PROXY,HTTP_PROXY,http_proxy,https_proxy" {
+		t.Errorf("DroppedLoopbackProxies = %v", dropped)
+	}
+	// Not whitelisted: neither forwarded nor reported.
+	if d := DroppedLoopbackProxies([]string{"ALL_PROXY=http://127.0.0.1:1"}, testWhitelist()); len(d) != 0 {
+		t.Errorf("reported non-whitelisted var: %v", d)
+	}
+}
+
+func TestLoopbackProxy(t *testing.T) {
+	for v, want := range map[string]bool{
+		"http://127.0.0.1:7890":            true,
+		"http://127.1.2.3":                 true,
+		"127.0.0.1:7890":                   true,
+		"http://LOCALHOST.:7890":           true,
+		"http://proxy.localhost:1":         true,
+		"http://[::1]:7890":                true,
+		"http://[::ffff:127.0.0.1]:1":      true,
+		"http://0.0.0.0:7890":              true,
+		"http://192.168.1.10:7890":         false,
+		"http://host.docker.internal:7890": false,
+		"http://localhost-proxy:1":         false,
+		"":                                 false,
+		"http://[bad":                      false,
+	} {
+		if got := loopbackProxy("https_proxy=" + v); got != want {
+			t.Errorf("loopbackProxy(%q) = %v, want %v", v, got, want)
+		}
+	}
+}
+
 func TestDockerExitClassification(t *testing.T) {
 	for _, code := range []int{125, 126, 127} {
 		if container.DockerExitCause(code, "Error response from daemon: x", "") == "" {

@@ -80,6 +80,26 @@ func TestDoctorHealthy(t *testing.T) {
 	}
 }
 
+func TestDoctorWarnsLoopbackProxy(t *testing.T) {
+	setupDoctor(t, "2.0.5 (Claude Code)", "2.0.5 (Claude Code)", false)
+	for _, k := range []string{"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("https_proxy", "http://127.0.0.1:50937")
+	t.Setenv("HTTP_PROXY", "http://10.0.0.2:3128")
+
+	var out bytes.Buffer
+	if code := Run([]string{"doctor"}, &out, &out); code != 0 {
+		t.Fatalf("doctor exit = %d, want 0 (warning only):\n%s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "[warn] https_proxy point at loopback") {
+		t.Errorf("want loopback proxy warning:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "50937") || strings.Contains(out.String(), "HTTP_PROXY point") {
+		t.Errorf("doctor leaked a value or flagged a non-loopback proxy:\n%s", out.String())
+	}
+}
+
 func TestDoctorImageMissingHintsPull(t *testing.T) {
 	setupDoctor(t, "2.0.5", "", true)
 

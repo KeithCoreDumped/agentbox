@@ -130,7 +130,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	start := time.Now()
 	c, created, err := container.Ensure(root, profile, cfg.Image.Tag, os.Stderr)
 	if err != nil {
-		logSession(name, argv, cwd, d, root, profile, nil, false, "", start, 0, err)
+		logSession(name, argv, cwd, d, root, profile, nil, false, "", start, 0, err, nil)
 		fmt.Fprintf(os.Stderr,
 			"Agentbox: failed to start managed workspace container\nworkspace: %s\ncontainer: %s\ncause: %v\nhint: run `agentbox doctor`\n",
 			root, workspace.ContainerName(root, profile), err)
@@ -152,7 +152,8 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	cliArgv := append([]string{GuestCLIDir + "/" + name}, bridgeArgs...)
 	cliArgv = append(cliArgv, argv[1:]...)
 	code, err := session.Exec(*c, execID, execCwd, cliArgv, os.Environ(), cfg.Session.EnvPassthrough, extraEnv)
-	logSession(name, argv, cwd, d, root, profile, c, created, execID, start, code, err)
+	dropped := session.DroppedLoopbackProxies(os.Environ(), cfg.Session.EnvPassthrough)
+	logSession(name, argv, cwd, d, root, profile, c, created, execID, start, code, err, dropped)
 	if err != nil {
 		fmt.Fprintf(os.Stderr,
 			"Agentbox: managed session failed\nworkspace: %s\ncontainer: %s\ncause: %v\nhint: run `agentbox doctor`\n",
@@ -175,8 +176,9 @@ func codexBridge(args []string) (*codexbridge.Bridge, error) {
 // logSession writes the managed-session record (design 04 §4): full
 // lifecycle fields, exitCode set whenever the docker exec actually ran,
 // errorCategory "provisioning" for agentbox/docker failures and "cli"
-// when the real CLI itself exited non-zero.
-func logSession(name string, argv []string, cwd string, d routing.Decision, root, profile string, c *container.Info, created bool, execID string, start time.Time, code int, err error) {
+// when the real CLI itself exited non-zero. dropped lists the loopback
+// proxy variable names withheld from the container (design 03 §2.2).
+func logSession(name string, argv []string, cwd string, d routing.Decision, root, profile string, c *container.Info, created bool, execID string, start time.Time, code int, err error, dropped []string) {
 	e := logging.Event{
 		Event:            "session",
 		CLI:              name,
@@ -191,6 +193,7 @@ func logSession(name string, argv []string, cwd string, d routing.Decision, root
 		ArgShape:         logging.ArgShape(argv[1:]),
 		Argc:             len(argv) - 1,
 		DurationMs:       time.Since(start).Milliseconds(),
+		DroppedEnv:       dropped,
 	}
 	if c != nil {
 		e.Container = c.Name

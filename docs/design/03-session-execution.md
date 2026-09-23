@@ -53,7 +53,7 @@ keys = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
 prefixes = ["ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_"]
 ```
 
-不转发:`PATH`、`HOME`、`AGENTBOX_*`(容器 create 时已固化)、`NODE_OPTIONS`、`SHELL`、其他未列出的变量。转发的值不进日志。
+不转发:`PATH`、`HOME`、`AGENTBOX_*`(容器 create 时已固化)、`NODE_OPTIONS`、`SHELL`、指向 loopback 的代理变量(见 2.2)、其他未列出的变量。转发的值不进日志。
 
 `CODEX_HOME`、`CODEX_API_KEY`、`CODEX_ACCESS_TOKEN` 即使被 `CODEX_` 前缀命中也必须拒绝转发。前者会把宿主路径错误带入 Linux 容器,后两者会绕过 `02` 第 8 节的单一凭据桥。`AGENTBOX_CODEX_BASE_URL` 是宿主配置桥输入,由 shim 消费;它不作为普通 passthrough 变量进入容器。
 
@@ -74,6 +74,20 @@ prefixes = ["ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_"]
 * 客户端 environment 存在 `NAME=value` 时,`docker exec -e NAME` 会将值正确注入容器;
 * 客户端 environment 不存在 `NAME` 时,容器内该变量不存在,而不是空字符串;
 * 宿主进程列表只显示 `docker exec -e NAME ...`,不显示值。
+
+### 2.2 不转发 loopback 代理
+
+容器位于 Docker 默认 bridge 网络,容器内的 `127.0.0.1` / `localhost` 是容器自身的 loopback,而不是宿主。宿主常见的代理设置(如 `http_proxy=http://127.0.0.1:7890`)原样转发后,容器内 CLI 的所有请求都会被拒绝连接。2026-09 在 WSL2 mirrored 网络 + Docker Engine 上实测:代理实际监听在 Windows loopback,bridge 容器无论用 `127.0.0.1` 还是 `host.docker.internal`(`host-gateway`)都连不上,只有 `--network host` 可达;同一环境下 bridge 容器不经代理可直连 API endpoint。
+
+Agentbox 不做代理地址改写,也不为此改变容器网络模式。规则:
+
+1. 名字以 `_proxy` 结尾(大小写不敏感,`NO_PROXY` / `no_proxy` 除外)且已通过白名单的变量,若值的 host 是 loopback 字面量,则**不转发**,容器内该变量不存在,CLI 直连;
+2. loopback 判定仅看字面量,不做 DNS 解析:`127.0.0.0/8`、`::1`(含 IPv4-mapped)、`localhost`、`*.localhost`、`0.0.0.0` / `::`。无 scheme 的值(`127.0.0.1:7890`)按 `http://` 解析;无法解析的值原样转发;
+3. 逐变量判定:同一环境中非 loopback 的代理变量照常转发;`NO_PROXY` 永远照常转发;
+4. 不以错误结束会话。被丢弃的变量**名**记入执行日志 `droppedEnv` 字段(`04` 第 4 节),`agentbox doctor` 给出 warning;值不进日志、不进 doctor 输出,也不写 stderr(避免在会话正常运行时向 CLI 的 stderr 掺入 Agentbox 提示);
+5. 需要让容器走代理的用户,应把代理变量写成容器可达的非 loopback 地址(宿主局域网 IP 且代理允许 LAN 连接;Docker Desktop / OrbStack 上可用 `host.docker.internal`,Linux Docker Engine 上 Agentbox 不添加 `--add-host`,该名字不可解析)。可达性由用户负责。
+
+同类问题 `ANTHROPIC_BASE_URL` 等 endpoint 变量指向 loopback 时同样不可达,但它们不是代理变量,本节不处理,原样转发。
 
 ## 3. 退出码
 
