@@ -121,7 +121,7 @@ image/
 
 > 没有显式 grant 的 host path 不应自动进入 container。
 
-刻意的取舍:agent 配置卷按 profile 共享(见 `02`),意味着同一 profile 下不同 workspace 的容器可见同一份 CLI 配置与会话状态。
+刻意的取舍:agent 配置卷按 profile 共享(见 `02`),意味着同一 profile 下不同 workspace 的容器可见同一份 CLI 配置与会话状态。宿主 agent 配置只按 `config.toml` 白名单以环境变量、CLI 配置键、附属配置文件三类透传项目进入容器(`02` 第 8 节),不挂载宿主配置目录。
 
 ---
 

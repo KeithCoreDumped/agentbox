@@ -53,9 +53,11 @@ keys = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
 prefixes = ["ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_"]
 ```
 
+环境变量只是三类透传项目之一,CLI 配置键与附属配置文件见 `02` 第 8 节。
+
 不转发:`PATH`、`HOME`、`AGENTBOX_*`(容器 create 时已固化)、`NODE_OPTIONS`、`SHELL`、指向 loopback 的代理变量(见 2.2)、其他未列出的变量。转发的值不进日志。
 
-`CODEX_HOME`、`CODEX_API_KEY`、`CODEX_ACCESS_TOKEN` 即使被 `CODEX_` 前缀命中也必须拒绝转发。前者会把宿主路径错误带入 Linux 容器,后两者会绕过 `02` 第 8 节的单一凭据桥。`AGENTBOX_CODEX_BASE_URL` 是宿主配置桥输入,由 shim 消费;它不作为普通 passthrough 变量进入容器。
+`CODEX_HOME`、`CODEX_API_KEY`、`CODEX_ACCESS_TOKEN` 即使被 `CODEX_` 前缀命中也必须拒绝转发;`CLAUDE_CONFIG_DIR` 即使被 `CLAUDE_` 前缀命中也必须拒绝转发。`CODEX_HOME` 与 `CLAUDE_CONFIG_DIR` 会把宿主路径错误带入 Linux 容器(宿主 Claude settings 由 `02` 第 8.3 节投影,不靠该变量),后两者会绕过 `02` 第 8 节的单一凭据桥。`AGENTBOX_CODEX_BASE_URL` 是宿主配置桥输入,由 shim 消费;它不作为普通 passthrough 变量进入容器。
 
 ### 2.1 值不进 Docker argv
 

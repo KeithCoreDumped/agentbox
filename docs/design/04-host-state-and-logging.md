@@ -17,6 +17,9 @@
         reaper.lock
         exec/<exec-id>.lock
         exec/<exec-id>.pid
+        exec/<exec-id>.claude-settings.json   Claude settings 投影(02 §8.3),会话结束删除
+        exec/<exec-id>.files.json             附属配置文件清单(02 §8.4)
+        files/                                附属配置文件快照
     logs/
         agentbox.jsonl
 
@@ -61,7 +64,7 @@ agentbox logs [...]
 agentbox doctor
 ```
 
-`doctor` 至少检查:docker 可用、镜像存在、镜像 CLI 版本不比宿主新、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需 API key 环境变量是否存在、`AGENTBOX_CODEX_BASE_URL` 是否存在、Codex `auth.json` 是否为可安全读取且受支持的 API-key schema、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)。检查不得输出 key、`auth.json` 原文或任何环境变量值。
+`doctor` 至少检查:docker 可用、镜像存在、镜像 CLI 版本不比宿主新、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需 API key 环境变量是否存在、`AGENTBOX_CODEX_BASE_URL` 是否存在、Codex `auth.json` 是否为可安全读取且受支持的 API-key schema、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被拒绝或丢弃的键(只列键名)、镜像内可解析 `statusLine` 命令、`[[session.files]]` 的宿主文件可读。检查不得输出 key、`auth.json` 原文或任何环境变量值。
 
 第一阶段只实现实际需要的子集。未来可增加 `profile`、`grant`、`prune`。
 
