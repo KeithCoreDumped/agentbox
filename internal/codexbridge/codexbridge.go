@@ -1,10 +1,11 @@
 // Package codexbridge builds the effective Codex configuration for a
-// managed session from a narrow slice of host state: the
-// AGENTBOX_CODEX_BASE_URL endpoint, an allowlisted projection of the host
-// $CODEX_HOME/config.toml, and the API key from $CODEX_HOME/auth.json.
-// The result is a list of `-c key=value` overrides plus a key that is
-// injected under an internal env name. See
-// docs/design/02-workspace-and-container.md §§8.1–8.2.
+// managed session from a narrow slice of host state: an endpoint and API
+// key resolved as one credential pair — either the caller's
+// AGENTBOX_CODEX_BASE_URL/AGENTBOX_CODEX_API_KEY or the host Codex
+// provider endpoint plus $CODEX_HOME/auth.json — and an allowlisted
+// projection of the host $CODEX_HOME/config.toml. The result is a list of
+// `-c key=value` overrides plus a key that is injected under an internal
+// env name. See docs/design/02-workspace-and-container.md §§8.1–8.2.
 package codexbridge
 
 import (
@@ -26,12 +27,20 @@ import (
 )
 
 const (
-	// BaseURLEnv is the host input naming the Responses endpoint. It is
-	// consumed by the shim and never forwarded into the container.
+	// BaseURLEnv optionally names the Responses endpoint for managed
+	// sessions. It is consumed by the shim and never forwarded into the
+	// container.
 	BaseURLEnv = "AGENTBOX_CODEX_BASE_URL"
-	// APIKeyEnv is the internal variable carrying the key into the
-	// container; the provider's env_key points at it.
+	// APIKeyEnv is the variable carrying the key into the container; the
+	// provider's env_key points at it. In the caller's environment it is
+	// the optional key paired with BaseURLEnv — an input to source
+	// resolution, never forwarded as is.
 	APIKeyEnv = "AGENTBOX_CODEX_API_KEY"
+
+	// defaultOpenAIBaseURL is Codex's endpoint for the built-in openai
+	// provider under API-key auth when config.toml sets no
+	// openai_base_url (codex-rs model-provider-info, rust-v0.156.1).
+	defaultOpenAIBaseURL = "https://api.openai.com/v1"
 
 	// maxAuthSize bounds auth.json; a real API-key file is well under 1 KiB.
 	maxAuthSize = 64 << 10
@@ -90,8 +99,43 @@ var builtinProviders = map[string]bool{"openai": true, "oss": true, "ollama": tr
 
 var providerIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
+// Source names where a managed session's endpoint and key come from
+// (design 02 §8.1). It is logged and reported by doctor; the endpoint and
+// key never are.
+type Source string
+
+const (
+	// SourceEnv: both AGENTBOX_CODEX_BASE_URL and AGENTBOX_CODEX_API_KEY
+	// are set in the caller's environment.
+	SourceEnv Source = "env"
+	// SourceHost: neither is set; the host Codex provider endpoint and
+	// auth.json are used, as the host CLI itself would.
+	SourceHost Source = "host"
+)
+
+// ResolveSource picks the credential source. The endpoint and key are
+// resolved as a pair, never field by field, so a key is never sent to an
+// endpoint from another source; setting only one variable is an error
+// naming the missing one.
+func ResolveSource(getenv func(string) string) (Source, error) {
+	hasURL := strings.TrimSpace(getenv(BaseURLEnv)) != ""
+	hasKey := strings.TrimSpace(getenv(APIKeyEnv)) != ""
+	switch {
+	case hasURL && hasKey:
+		return SourceEnv, nil
+	case !hasURL && !hasKey:
+		return SourceHost, nil
+	case hasURL:
+		return "", fmt.Errorf("%s is set but %s is not; set both to give managed Codex sessions their own credentials, or unset both to use the host Codex login", BaseURLEnv, APIKeyEnv)
+	default:
+		return "", fmt.Errorf("%s is set but %s is not; set both to give managed Codex sessions their own credentials, or unset both to use the host Codex login", APIKeyEnv, BaseURLEnv)
+	}
+}
+
 // Bridge is the per-process effective Codex configuration.
 type Bridge struct {
+	// Source is the credential source in effect.
+	Source Source
 	// Args are `-c key=value` pairs to place before the caller's argv so
 	// that explicit user overrides still win (design 02 §8.1).
 	Args []string
@@ -115,38 +159,85 @@ func Home(getenv func(string) string) string {
 	return filepath.Join(h, ".codex")
 }
 
-// Load assembles the bridge from the host environment, projecting the
-// config keys whitelisted in [session.codex_config]. Every error is
-// actionable and never contains the key or auth.json content.
+// Load assembles the bridge from the caller's environment and host Codex
+// state, projecting the config keys whitelisted in
+// [session.codex_config]. Every error is actionable and never contains
+// the endpoint, the key or auth.json content.
 func Load(getenv func(string) string, keys []string) (*Bridge, error) {
-	baseURL, err := BaseURL(getenv)
+	src, err := ResolveSource(getenv)
 	if err != nil {
 		return nil, err
 	}
 	home := Home(getenv)
-	key, warnings, err := ReadAPIKey(filepath.Join(home, "auth.json"))
+	configPath := filepath.Join(home, "config.toml")
+	host, err := ReadConfig(configPath)
 	if err != nil {
 		return nil, err
 	}
-	args, pwarnings, err := Project(filepath.Join(home, "config.toml"), baseURL, keys)
+	p, err := SelectProvider(host, configPath, src)
 	if err != nil {
 		return nil, err
 	}
-	return &Bridge{Args: args, APIKey: key, Warnings: warnings, ConfigWarnings: pwarnings}, nil
+	endpoint, err := Endpoint(getenv, src, host, p, configPath)
+	if err != nil {
+		return nil, err
+	}
+	var key string
+	var warnings []string
+	if src == SourceEnv {
+		key = strings.TrimSpace(getenv(APIKeyEnv))
+	} else if key, warnings, err = ReadAPIKey(filepath.Join(home, "auth.json")); err != nil {
+		return nil, err
+	}
+	args, pwarnings, err := Project(host, configPath, p, endpoint, keys)
+	if err != nil {
+		return nil, err
+	}
+	return &Bridge{Source: src, Args: args, APIKey: key, Warnings: warnings, ConfigWarnings: pwarnings}, nil
 }
 
-// BaseURL returns the validated AGENTBOX_CODEX_BASE_URL.
-func BaseURL(getenv func(string) string) (string, error) {
-	v := strings.TrimSpace(getenv(BaseURLEnv))
+// Endpoint resolves the Responses endpoint for src: AGENTBOX_CODEX_BASE_URL
+// for SourceEnv; for SourceHost, what the host Codex would use — the
+// selected custom provider's base_url (required), or for the built-in
+// openai provider config.toml's openai_base_url, else Codex's default.
+// Both sources get the same validation (design 02 §8.1).
+func Endpoint(getenv func(string) string, src Source, host map[string]any, p Provider, configPath string) (string, error) {
+	if src == SourceEnv {
+		return validateEndpoint(strings.TrimSpace(getenv(BaseURLEnv)), BaseURLEnv)
+	}
+	if p.builtin {
+		v, ok := host["openai_base_url"]
+		if !ok {
+			return defaultOpenAIBaseURL, nil
+		}
+		s, isStr := v.(string)
+		if !isStr {
+			return "", fmt.Errorf("%s: openai_base_url must be a string (got %T)", configPath, v)
+		}
+		if s == "" { // Codex treats an empty value as unset
+			return defaultOpenAIBaseURL, nil
+		}
+		return validateEndpoint(s, configPath+": openai_base_url")
+	}
+	s, _ := p.table["base_url"].(string)
+	if s == "" {
+		return "", fmt.Errorf("%s: [model_providers.%s] has no base_url; set it, or set both %s and %s", configPath, p.ID, BaseURLEnv, APIKeyEnv)
+	}
+	return validateEndpoint(s, fmt.Sprintf("%s: [model_providers.%s] base_url", configPath, p.ID))
+}
+
+// validateEndpoint requires an absolute http(s) URL without userinfo.
+// what names the input in errors; the value itself is never echoed.
+func validateEndpoint(v, what string) (string, error) {
 	if v == "" {
-		return "", fmt.Errorf("%s is not set; configure it as a custom environment variable in AionUI (the OpenAI Responses-compatible endpoint)", BaseURLEnv)
+		return "", fmt.Errorf("%s is empty", what)
 	}
 	u, err := url.Parse(v)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return "", fmt.Errorf("%s must be an absolute http(s) URL", BaseURLEnv)
+		return "", fmt.Errorf("%s must be an absolute http(s) URL", what)
 	}
 	if u.User != nil {
-		return "", fmt.Errorf("%s must not embed credentials", BaseURLEnv)
+		return "", fmt.Errorf("%s must not embed credentials", what)
 	}
 	return v, nil
 }
@@ -258,35 +349,29 @@ func isString(v json.RawMessage) bool {
 	return json.Unmarshal(v, &s) == nil
 }
 
-// Project reads the host config.toml (a missing file means defaults) and
-// returns the `-c` overrides for the whitelisted keys — dotted paths
-// like "tui.status_line" read nested tables and keep their dotted form
-// as the `-c` key — plus the Agentbox-owned provider pointing at
-// baseURL, followed by the shell environment exclusion that keeps the
-// key out of tool subprocesses. Reserved whitelist entries are skipped
-// with a warning (design 02 §8.1).
-func Project(configPath, baseURL string, keys []string) (args []string, warnings []string, err error) {
+// ReadConfig parses the host config.toml; a missing file means defaults.
+func ReadConfig(configPath string) (map[string]any, error) {
 	host := map[string]any{}
 	data, err := os.ReadFile(configPath)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
-		return nil, nil, fmt.Errorf("cannot read %s: %v", configPath, err)
+		return nil, fmt.Errorf("cannot read %s: %v", configPath, err)
 	default:
 		if _, err := toml.Decode(string(data), &host); err != nil {
-			return nil, nil, fmt.Errorf("cannot parse %s: %v", configPath, err)
+			return nil, fmt.Errorf("cannot parse %s: %v", configPath, err)
 		}
 	}
+	return host, nil
+}
 
-	if p, ok := host["profile"]; ok && p != "" {
-		return nil, nil, fmt.Errorf("%s selects profile %v; profile-based provider switching is not supported by the Codex bridge", configPath, p)
-	}
-
-	id, name, err := selectProvider(host, configPath)
-	if err != nil {
-		return nil, nil, err
-	}
-
+// Project returns the `-c` overrides for the whitelisted keys of the
+// parsed host config — dotted paths like "tui.status_line" read nested
+// tables and keep their dotted form as the `-c` key — plus the
+// Agentbox-owned provider p pointing at endpoint, followed by the shell
+// environment exclusion that keeps the key out of tool subprocesses.
+// Reserved whitelist entries are skipped with a warning (design 02 §8.1).
+func Project(host map[string]any, configPath string, p Provider, endpoint string, keys []string) (args []string, warnings []string, err error) {
 	add := func(key string, v any) error {
 		lit, err := tomlLiteral(v)
 		if err != nil {
@@ -311,14 +396,14 @@ func Project(configPath, baseURL string, keys []string) (args []string, warnings
 			continue
 		}
 	}
-	prefix := "model_providers." + id + "."
+	prefix := "model_providers." + p.ID + "."
 	for _, kv := range []struct {
 		k string
 		v any
 	}{
-		{"model_provider", id},
-		{prefix + "name", name},
-		{prefix + "base_url", baseURL},
+		{"model_provider", p.ID},
+		{prefix + "name", p.Name},
+		{prefix + "base_url", endpoint},
 		{prefix + "env_key", APIKeyEnv},
 		{prefix + "wire_api", "responses"},
 		{prefix + "supports_websockets", false},
@@ -353,53 +438,75 @@ func lookupPath(host map[string]any, key string) (any, bool) {
 	return nil, false
 }
 
-// selectProvider resolves the effective provider id and display name.
-// Only name/wire_api (and supports_websockets, which is forced off) are
-// read from the host table; base_url, env_key, auth and headers are
-// deliberately not projected. An auth.command token source is rejected
-// rather than silently replaced (design 02 §8.1).
-func selectProvider(host map[string]any, configPath string) (id, name string, err error) {
+// Provider is the host provider selection the bridge converges onto its
+// own provider table.
+type Provider struct {
+	// ID and Name are the effective provider id and display name.
+	ID, Name string
+	// builtin marks the host's built-in openai provider (mapped to
+	// openAIProviderID); table is the host's custom provider table
+	// otherwise, read only for base_url under SourceHost.
+	builtin bool
+	table   map[string]any
+}
+
+// SelectProvider resolves the effective provider. Only name/wire_api
+// (and supports_websockets, which is forced off) are projected from the
+// host table; env_key, auth and headers are deliberately not, and
+// base_url is only read as the SourceHost endpoint. A profile or
+// transports other than Responses are rejected; an auth.command token
+// source is rejected under SourceHost rather than silently replaced by
+// auth.json, while SourceEnv does not use host auth at all (design 02
+// §8.1).
+func SelectProvider(host map[string]any, configPath string, src Source) (Provider, error) {
+	if p, ok := host["profile"]; ok && p != "" {
+		return Provider{}, fmt.Errorf("%s selects profile %v; profile-based provider switching is not supported by the Codex bridge", configPath, p)
+	}
 	hostID, _ := host["model_provider"].(string)
 	if v, ok := host["model_provider"]; ok && hostID == "" {
-		return "", "", fmt.Errorf("%s: model_provider must be a non-empty string (got %T)", configPath, v)
+		return Provider{}, fmt.Errorf("%s: model_provider must be a non-empty string (got %T)", configPath, v)
 	}
 	if hostID == "" || hostID == "openai" {
-		return openAIProviderID, "OpenAI", nil
+		return Provider{ID: openAIProviderID, Name: "OpenAI", builtin: true}, nil
 	}
 	if builtinProviders[hostID] {
-		return "", "", fmt.Errorf("%s: built-in provider %q is not supported; use an OpenAI Responses-compatible provider", configPath, hostID)
+		return Provider{}, fmt.Errorf("%s: built-in provider %q is not supported; use an OpenAI Responses-compatible provider", configPath, hostID)
 	}
 	if !providerIDRe.MatchString(hostID) {
-		return "", "", fmt.Errorf("%s: provider id %q must match [A-Za-z0-9_-]+", configPath, hostID)
+		return Provider{}, fmt.Errorf("%s: provider id %q must match [A-Za-z0-9_-]+", configPath, hostID)
 	}
 	providers, _ := host["model_providers"].(map[string]any)
 	table, ok := providers[hostID].(map[string]any)
 	if !ok {
-		return "", "", fmt.Errorf("%s: model_provider %q has no [model_providers.%s] table", configPath, hostID, hostID)
+		return Provider{}, fmt.Errorf("%s: model_provider %q has no [model_providers.%s] table", configPath, hostID, hostID)
 	}
 	if wire, _ := table["wire_api"].(string); wire != "responses" {
-		return "", "", fmt.Errorf("%s: [model_providers.%s] must set wire_api = \"responses\"; other wire APIs are not supported", configPath, hostID)
+		return Provider{}, fmt.Errorf("%s: [model_providers.%s] must set wire_api = \"responses\"; other wire APIs are not supported", configPath, hostID)
 	}
-	if auth, ok := table["auth"].(map[string]any); ok {
-		if _, hasCommand := auth["command"]; hasCommand {
-			return "", "", fmt.Errorf("%s: [model_providers.%s] uses auth.command; command-based token acquisition is not supported by the Codex bridge", configPath, hostID)
+	if src == SourceHost {
+		authCommand := false
+		if auth, ok := table["auth"].(map[string]any); ok {
+			_, authCommand = auth["command"]
+		}
+		if _, ok := table["auth.command"]; ok {
+			authCommand = true
+		}
+		if authCommand {
+			return Provider{}, fmt.Errorf("%s: [model_providers.%s] uses auth.command; command-based token acquisition is not supported by the Codex bridge (set both %s and %s to use separate credentials)", configPath, hostID, BaseURLEnv, APIKeyEnv)
 		}
 	}
-	if _, hasCommand := table["auth.command"]; hasCommand {
-		return "", "", fmt.Errorf("%s: [model_providers.%s] uses auth.command; command-based token acquisition is not supported by the Codex bridge", configPath, hostID)
-	}
 	if qp, ok := table["query_params"]; ok && qp != nil {
-		return "", "", fmt.Errorf("%s: [model_providers.%s] uses query_params (Azure-style); not supported by the Codex bridge", configPath, hostID)
+		return Provider{}, fmt.Errorf("%s: [model_providers.%s] uses query_params (Azure-style); not supported by the Codex bridge", configPath, hostID)
 	}
-	name = hostID
+	name := hostID
 	if n, ok := table["name"].(string); ok && n != "" {
 		name = n
 	}
 	if strings.Contains(strings.ToLower(name+" "+hostID), "azure") ||
 		strings.Contains(strings.ToLower(name+" "+hostID), "bedrock") {
-		return "", "", fmt.Errorf("%s: provider %q looks like Azure/Bedrock; not supported by the Codex bridge", configPath, hostID)
+		return Provider{}, fmt.Errorf("%s: provider %q looks like Azure/Bedrock; not supported by the Codex bridge", configPath, hostID)
 	}
-	return hostID, name, nil
+	return Provider{ID: hostID, Name: name, table: table}, nil
 }
 
 // tomlLiteral renders a scalar or string array as a TOML value for a

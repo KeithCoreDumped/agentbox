@@ -453,75 +453,135 @@ func TestUnreadableWorkspaceStateFailsClosed(t *testing.T) {
 }
 
 // TestManagedCodexBridge: a managed codex session gets the config-bridge
-// overrides ahead of the caller's args and the auth.json key via the
-// docker client env, never argv (design 02 §8, 03 §2.1).
+// overrides ahead of the caller's args and the key via the docker client
+// env, never argv, from either credential source (design 02 §8, 03 §2.1).
 func TestManagedCodexBridge(t *testing.T) {
-	h := setupHelper(t, fakeCLI)
-	ws, _, _, _, stubDir := setupManaged(t, &h)
-	codexHome := t.TempDir()
 	const key = "sk-bridge-SECRET"
-	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"),
-		[]byte(`{"OPENAI_API_KEY":"`+key+`","tokens":null}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(codexHome, "config.toml"),
-		[]byte("model = \"gpt-5\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	env := []string{
-		"AGENTBOX_TEST_ROLE=codex",
-		"CODEX_HOME=" + codexHome,
-		"AGENTBOX_CODEX_BASE_URL=https://gw.example/v1",
-	}
-	stdout, stderr, code := h.runCwd(t, ws, []string{"codex", "-c", "model=\"o3\"", "app-server"}, env...)
-	if code != 0 || !strings.Contains(stdout, "in-container") {
-		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
-	}
-	execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := string(execArgs)
-	if strings.Contains(got, key) || strings.Contains(stderr, key) {
-		t.Fatalf("key leaked into docker argv or stderr:\n%s\n%s", got, stderr)
-	}
-	for _, want := range []string{
-		"-e AGENTBOX_CODEX_API_KEY ",
-		`-- /usr/local/bin/codex -c model="gpt-5" -c model_provider="OpenAI"`,
-		`-c model_providers.OpenAI.base_url="https://gw.example/v1"`,
-		`-c shell_environment_policy.exclude=["AGENTBOX_CODEX_API_KEY"] -c model="o3" app-server`,
+	for _, tc := range []struct {
+		name, config, auth, source string
+		env                        []string
+	}{
+		{
+			// host: the host provider's base_url and auth.json, as the host
+			// Codex itself would use them.
+			name:   "host",
+			config: "model = \"gpt-5\"\nmodel_provider = \"gw\"\n[model_providers.gw]\nbase_url = \"https://gw.example/v1\"\nwire_api = \"responses\"\n",
+			auth:   `{"OPENAI_API_KEY":"` + key + `","tokens":null}`,
+			source: "host",
+		},
+		{
+			// env: both variables set; auth.json is neither needed nor read
+			// (an OAuth login there would otherwise be refused).
+			name:   "env",
+			config: "model = \"gpt-5\"\nmodel_provider = \"gw\"\n[model_providers.gw]\nbase_url = \"https://host-only.example\"\nwire_api = \"responses\"\n",
+			auth:   `{"tokens":{"access_token":"oauth"}}`,
+			source: "env",
+			env: []string{
+				"AGENTBOX_CODEX_BASE_URL=https://gw.example/v1",
+				"AGENTBOX_CODEX_API_KEY=" + key,
+			},
+		},
 	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("docker exec args missing %q:\n%s", want, got)
-		}
-	}
-	for _, banned := range []string{"CODEX_HOME", "AGENTBOX_CODEX_BASE_URL"} {
-		if strings.Contains(got, "-e "+banned) {
-			t.Errorf("docker exec forwarded %s:\n%s", banned, got)
-		}
-	}
-	keyOut, err := os.ReadFile(filepath.Join(stubDir, "execkey"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.TrimSpace(string(keyOut)) != "key:"+key {
-		t.Errorf("docker client did not receive the bridge key")
+		t.Run(tc.name, func(t *testing.T) {
+			h := setupHelper(t, fakeCLI)
+			ws, _, _, _, stubDir := setupManaged(t, &h)
+			codexHome := t.TempDir()
+			if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(tc.auth), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(tc.config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			env := append([]string{"AGENTBOX_TEST_ROLE=codex", "CODEX_HOME=" + codexHome}, tc.env...)
+			stdout, stderr, code := h.runCwd(t, ws, []string{"codex", "-c", "model=\"o3\"", "app-server"}, env...)
+			if code != 0 || !strings.Contains(stdout, "in-container") {
+				t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+			}
+			execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := string(execArgs)
+			if strings.Contains(got, key) || strings.Contains(stderr, key) {
+				t.Fatalf("key leaked into docker argv or stderr:\n%s\n%s", got, stderr)
+			}
+			for _, want := range []string{
+				"-e AGENTBOX_CODEX_API_KEY ",
+				`-- /usr/local/bin/codex -c model="gpt-5" -c model_provider="gw"`,
+				`-c model_providers.gw.base_url="https://gw.example/v1"`,
+				`-c shell_environment_policy.exclude=["AGENTBOX_CODEX_API_KEY"] -c model="o3" app-server`,
+			} {
+				if !strings.Contains(got, want) {
+					t.Errorf("docker exec args missing %q:\n%s", want, got)
+				}
+			}
+			if strings.Contains(got, "host-only") {
+				t.Errorf("env source used the host endpoint:\n%s", got)
+			}
+			for _, banned := range []string{"CODEX_HOME", "AGENTBOX_CODEX_BASE_URL"} {
+				if strings.Contains(got, "-e "+banned) {
+					t.Errorf("docker exec forwarded %s:\n%s", banned, got)
+				}
+			}
+			if strings.Count(got, "-e AGENTBOX_CODEX_API_KEY") != 1 {
+				t.Errorf("want exactly one AGENTBOX_CODEX_API_KEY injection:\n%s", got)
+			}
+			keyOut, err := os.ReadFile(filepath.Join(stubDir, "execkey"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.TrimSpace(string(keyOut)) != "key:"+key {
+				t.Errorf("docker client did not receive the bridge key")
+			}
+			data, err := os.ReadFile(h.logFile())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data), `"codexCredentialSource":"`+tc.source+`"`) {
+				t.Errorf("log missing codexCredentialSource %s:\n%s", tc.source, data)
+			}
+			if strings.Contains(string(data), key) || strings.Contains(string(data), "gw.example") {
+				t.Errorf("log leaked the key or endpoint:\n%s", data)
+			}
+		})
 	}
 }
 
-// TestManagedCodexBridgeFailsBeforeStart: without the endpoint env the
-// session is refused before any container work, with no host fallback.
+// TestManagedCodexBridgeFailsBeforeStart: an unusable credential source
+// refuses the session before any container work, with no host fallback
+// and no codexCredentialSource in the reject record.
 func TestManagedCodexBridgeFailsBeforeStart(t *testing.T) {
-	h := setupHelper(t, fakeCLI)
-	ws, _, _, _, stubDir := setupManaged(t, &h)
-	stdout, stderr, code := h.runCwd(t, ws, []string{"codex", "app-server"},
-		"AGENTBOX_TEST_ROLE=codex", "CODEX_HOME="+t.TempDir())
-	if code != 92 || stdout != "" || !strings.Contains(stderr, "AGENTBOX_CODEX_BASE_URL") {
-		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
-	}
-	if _, err := os.Stat(filepath.Join(stubDir, "created")); !os.IsNotExist(err) {
-		t.Fatal("container was provisioned despite the bridge failing")
+	for _, tc := range []struct {
+		name, want string
+		env        []string
+	}{
+		{"url only", "AGENTBOX_CODEX_API_KEY is not", []string{"AGENTBOX_CODEX_BASE_URL=https://gw.example/v1"}},
+		{"key only", "AGENTBOX_CODEX_BASE_URL is not", []string{"AGENTBOX_CODEX_API_KEY=sk-x"}},
+		{"host without auth.json", "auth.json not found", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := setupHelper(t, fakeCLI)
+			ws, _, _, _, stubDir := setupManaged(t, &h)
+			env := append([]string{"AGENTBOX_TEST_ROLE=codex", "CODEX_HOME=" + t.TempDir()}, tc.env...)
+			stdout, stderr, code := h.runCwd(t, ws, []string{"codex", "app-server"}, env...)
+			if code != 92 || stdout != "" || !strings.Contains(stderr, tc.want) {
+				t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+			}
+			if strings.Contains(stderr, "sk-x") {
+				t.Errorf("stderr leaked the key: %s", stderr)
+			}
+			if _, err := os.Stat(filepath.Join(stubDir, "created")); !os.IsNotExist(err) {
+				t.Fatal("container was provisioned despite the bridge failing")
+			}
+			data, err := os.ReadFile(h.logFile())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data), `"event":"reject"`) || strings.Contains(string(data), "codexCredentialSource") {
+				t.Errorf("want a reject record without codexCredentialSource:\n%s", data)
+			}
+		})
 	}
 }
 

@@ -180,37 +180,60 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// codexBridge checks the Codex bridge inputs. Absent inputs only warn —
-// a Claude-only setup never needs them — but present-yet-unusable ones
-// fail, since every managed Codex session would be refused.
+// codexBridge checks the Codex bridge inputs for the credential source
+// the current environment selects (design 02 §8.1). Only the source name
+// is printed, never the endpoint or key. Under the host source a missing
+// auth.json only warns — a Claude-only setup never needs it — but
+// present-yet-unusable inputs fail, since every managed Codex session
+// would be refused.
 func (d *doctor) codexBridge(cfg config.Config) {
-	baseURL, err := codexbridge.BaseURL(os.Getenv)
-	switch {
-	case os.Getenv(codexbridge.BaseURLEnv) == "":
-		d.warn("%s not set; managed Codex sessions need it", codexbridge.BaseURLEnv)
-	case err != nil:
-		d.fail("%v", err)
+	src, err := codexbridge.ResolveSource(os.Getenv)
+	if err != nil {
+		d.fail("codex credentials: %v", err)
+		return
+	}
+	switch src {
+	case codexbridge.SourceEnv:
+		d.ok("codex credential source: env (%s, %s)", codexbridge.BaseURLEnv, codexbridge.APIKeyEnv)
 	default:
-		d.ok("%s set", codexbridge.BaseURLEnv)
+		d.ok("codex credential source: host (host Codex provider endpoint and auth.json)")
 	}
 
 	home := codexbridge.Home(os.Getenv)
-	authPath := filepath.Join(home, "auth.json")
-	if _, statErr := os.Lstat(authPath); os.IsNotExist(statErr) {
-		d.warn("%s not found; managed Codex sessions need `codex login --with-api-key` on the host", authPath)
-	} else if _, warnings, err := codexbridge.ReadAPIKey(authPath); err != nil {
-		d.fail("codex auth: %v", err)
-	} else {
-		for _, w := range warnings {
-			d.warn("%s", w)
+	configPath := filepath.Join(home, "config.toml")
+	host, err := codexbridge.ReadConfig(configPath)
+	if err != nil {
+		d.fail("codex config: %v", err)
+		return
+	}
+	p, err := codexbridge.SelectProvider(host, configPath, src)
+	if err != nil {
+		d.fail("codex config: %v", err)
+		return
+	}
+	endpoint, err := codexbridge.Endpoint(os.Getenv, src, host, p, configPath)
+	if err != nil {
+		d.fail("codex endpoint: %v", err)
+		return
+	}
+	d.ok("codex endpoint resolves to a valid http(s) URL")
+
+	if src == codexbridge.SourceHost {
+		authPath := filepath.Join(home, "auth.json")
+		if _, statErr := os.Lstat(authPath); os.IsNotExist(statErr) {
+			d.warn("%s not found; managed Codex sessions need `codex login --with-api-key` on the host, or both %s and %s set",
+				authPath, codexbridge.BaseURLEnv, codexbridge.APIKeyEnv)
+		} else if _, warnings, err := codexbridge.ReadAPIKey(authPath); err != nil {
+			d.fail("codex auth: %v", err)
+		} else {
+			for _, w := range warnings {
+				d.warn("%s", w)
+			}
+			d.ok("%s holds a supported API-key login", authPath)
 		}
-		d.ok("%s holds a supported API-key login", authPath)
 	}
 
-	if baseURL == "" {
-		baseURL = "https://placeholder.invalid" // still validate config.toml
-	}
-	if _, warnings, err := codexbridge.Project(filepath.Join(home, "config.toml"), baseURL, cfg.Session.CodexConfig.Keys); err != nil {
+	if _, warnings, err := codexbridge.Project(host, configPath, p, endpoint, cfg.Session.CodexConfig.Keys); err != nil {
 		d.fail("codex config: %v", err)
 	} else {
 		for _, w := range warnings {

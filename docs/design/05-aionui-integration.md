@@ -54,7 +54,7 @@ AionCore 的取消顺序:协议内 `control_request{subtype:"interrupt"}` → �
 * probe 不带 cwd,天然不会为临时目录创建容器;
 * `docker exec` 必须白名单转发 AionCore 注入的环境变量;
 * 环境变量值必须放在 Docker 客户端进程的 environment 中,argv 只使用 `docker exec -e NAME`;已在 OrbStack 实测值可正确传入且不出现在进程参数中;
-* AionUI 通过自定义环境变量提供 `AGENTBOX_CODEX_BASE_URL`;Codex API key 来自宿主 `$CODEX_HOME/auth.json`,不要求 AionUI 持有或复制 key;
+* Codex 凭据按 `02` 第 8.1 节解析:默认沿用宿主 Codex 的 endpoint 与 `$CODEX_HOME/auth.json`,AionUI 无需任何配置;需要 managed 会话使用独立凭据时,在 AionUI 自定义环境变量(或 shell 环境)中同时提供 `AGENTBOX_CODEX_BASE_URL` 与 `AGENTBOX_CODEX_API_KEY`;
 * AionCore 为 Codex 追加的 legacy `shell_environment_policy.include_only=[]` 必须与 Agentbox 对 `AGENTBOX_CODEX_API_KEY` 的 legacy `exclude` 兼容;两者迁移到 filters map 时需同步迁移;
 * Grok 移出 MVP;
 * host 与容器两套 `$HOME`,`--session-id/--resume` 在 managed/unmanaged 间切换时会失效,记为已知限制。

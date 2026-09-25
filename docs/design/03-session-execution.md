@@ -57,7 +57,7 @@ prefixes = ["ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_"]
 
 不转发:`PATH`、`HOME`、`AGENTBOX_*`(容器 create 时已固化)、`NODE_OPTIONS`、`SHELL`、指向 loopback 的代理变量(见 2.2)、其他未列出的变量。转发的值不进日志。
 
-`CODEX_HOME`、`CODEX_API_KEY`、`CODEX_ACCESS_TOKEN` 即使被 `CODEX_` 前缀命中也必须拒绝转发;`CLAUDE_CONFIG_DIR` 即使被 `CLAUDE_` 前缀命中也必须拒绝转发。`CODEX_HOME` 与 `CLAUDE_CONFIG_DIR` 会把宿主路径错误带入 Linux 容器(宿主 Claude settings 由 `02` 第 8.3 节投影,不靠该变量),后两者会绕过 `02` 第 8 节的单一凭据桥。`AGENTBOX_CODEX_BASE_URL` 是宿主配置桥输入,由 shim 消费;它不作为普通 passthrough 变量进入容器。
+`CODEX_HOME`、`CODEX_API_KEY`、`CODEX_ACCESS_TOKEN` 即使被 `CODEX_` 前缀命中也必须拒绝转发;`CLAUDE_CONFIG_DIR` 即使被 `CLAUDE_` 前缀命中也必须拒绝转发。`CODEX_HOME` 与 `CLAUDE_CONFIG_DIR` 会把宿主路径错误带入 Linux 容器(宿主 Claude settings 由 `02` 第 8.3 节投影,不靠该变量),后两者会绕过 `02` 第 8 节的单一凭据桥。`AGENTBOX_CODEX_BASE_URL` 与 `AGENTBOX_CODEX_API_KEY` 是 Codex 配置桥的可选输入(`02` 第 8.1 节凭据来源),由 shim 消费;它们不作为普通 passthrough 变量进入容器。
 
 ### 2.1 值不进 Docker argv
 
@@ -67,7 +67,7 @@ prefixes = ["ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_"]
 
 1. 对白名单做完整过滤后,用按名字覆盖的方式构造 `docker` 客户端进程的 `Cmd.Env`;
 2. Docker argv 仅追加 `-e NAME`,不携带值;
-3. Agentbox 生成的 `AGENTBOX_CODEX_API_KEY` 也遵循同一路径,但它不来自调用者白名单;
+3. Codex 配置桥解析出的 `AGENTBOX_CODEX_API_KEY` 也遵循同一路径,但它不来自调用者白名单:值由凭据来源解析决定(`02` 第 8.1 节),按名覆盖写入 `Cmd.Env`;
 4. 必填值在执行 Docker 前检查;对未设置的可选变量不生成 `-e NAME`;
 5. 日志不记录 `Cmd.Env` 或任何环境变量值。
 

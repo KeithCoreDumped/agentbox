@@ -30,27 +30,28 @@ const (
 // Event is one invocation record. Lines stay under 4 KB so concurrent
 // appends are atomic.
 type Event struct {
-	Time             string   `json:"time"`
-	Event            string   `json:"event"` // "session" | "passthrough" | ...
-	CLI              string   `json:"cli"`
-	Mode             string   `json:"mode,omitempty"` // "host" | "managed"; empty for pre-routing rejects
-	Reason           string   `json:"reason"`
-	Cwd              string   `json:"cwd,omitempty"`
-	Workspace        string   `json:"workspace,omitempty"`
-	WorkspaceID      string   `json:"workspaceId,omitempty"`
-	Container        string   `json:"container,omitempty"`
-	Profile          string   `json:"profile,omitempty"`
-	ContainerCreated bool     `json:"containerCreated,omitempty"`
-	ExecID           string   `json:"execId,omitempty"`
-	ArgShape         []string `json:"argShape,omitempty"` // redacted argv, whitelist only
-	Argc             int      `json:"argc,omitempty"`
-	ChildPID         int      `json:"childPid,omitempty"`
-	DurationMs       int64    `json:"durationMs,omitempty"`
-	ExitCode         *int     `json:"exitCode,omitempty"`
-	ErrorCategory    *string  `json:"errorCategory"`            // agentbox|docker|provisioning|cli|null
-	DroppedEnv       []string `json:"droppedEnv,omitempty"`     // names of loopback proxy vars withheld; never values
-	ConfigSkipped    []string `json:"configSkipped,omitempty"`  // Claude settings keys not applied (caller --settings won); names only
-	ConfigWarnings   []string `json:"configWarnings,omitempty"` // reserved/dropped/unusable config keys; names and reasons, never values
+	Time                  string   `json:"time"`
+	Event                 string   `json:"event"` // "session" | "passthrough" | ...
+	CLI                   string   `json:"cli"`
+	Mode                  string   `json:"mode,omitempty"` // "host" | "managed"; empty for pre-routing rejects
+	Reason                string   `json:"reason"`
+	Cwd                   string   `json:"cwd,omitempty"`
+	Workspace             string   `json:"workspace,omitempty"`
+	WorkspaceID           string   `json:"workspaceId,omitempty"`
+	Container             string   `json:"container,omitempty"`
+	Profile               string   `json:"profile,omitempty"`
+	ContainerCreated      bool     `json:"containerCreated,omitempty"`
+	ExecID                string   `json:"execId,omitempty"`
+	ArgShape              []string `json:"argShape,omitempty"` // redacted argv, whitelist only
+	Argc                  int      `json:"argc,omitempty"`
+	ChildPID              int      `json:"childPid,omitempty"`
+	DurationMs            int64    `json:"durationMs,omitempty"`
+	ExitCode              *int     `json:"exitCode,omitempty"`
+	ErrorCategory         *string  `json:"errorCategory"`                   // agentbox|docker|provisioning|cli|null
+	DroppedEnv            []string `json:"droppedEnv,omitempty"`            // names of loopback proxy vars withheld; never values
+	CodexCredentialSource string   `json:"codexCredentialSource,omitempty"` // env|host; never the endpoint or key
+	ConfigSkipped         []string `json:"configSkipped,omitempty"`         // Claude settings keys not applied (caller --settings won); names only
+	ConfigWarnings        []string `json:"configWarnings,omitempty"`        // reserved/dropped/unusable config keys; names and reasons, never values
 }
 
 // safeValueFlags are the only flags whose values may be recorded in

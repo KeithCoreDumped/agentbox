@@ -99,21 +99,119 @@ func TestReadAPIKeyFileChecks(t *testing.T) {
 	}
 }
 
-func TestBaseURL(t *testing.T) {
-	env := func(v string) func(string) string {
-		return func(k string) string {
-			if k == BaseURLEnv {
-				return v
+func envOf(m map[string]string) func(string) string {
+	return func(k string) string { return m[k] }
+}
+
+func TestResolveSource(t *testing.T) {
+	for _, tc := range []struct {
+		url, key string
+		want     Source
+		missing  string
+	}{
+		{"https://gw.example/v1", testKey, SourceEnv, ""},
+		{"", "", SourceHost, ""},
+		{"  ", "\t", SourceHost, ""},
+		{"https://gw.example/v1", "", "", APIKeyEnv + " is not"},
+		{"https://gw.example/v1", "  ", "", APIKeyEnv + " is not"},
+		{"", testKey, "", BaseURLEnv + " is not"},
+	} {
+		got, err := ResolveSource(envOf(map[string]string{BaseURLEnv: tc.url, APIKeyEnv: tc.key}))
+		if tc.missing != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.missing) {
+				t.Errorf("(%q, key set=%v): err = %v, want mention of %q", tc.url, tc.key != "", err, tc.missing)
 			}
-			return ""
+			if err != nil && strings.Contains(err.Error(), testKey) {
+				t.Errorf("error leaks the key: %v", err)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("(%q, key set=%v) = %q, %v; want %q", tc.url, tc.key != "", got, err, tc.want)
 		}
 	}
-	if u, err := BaseURL(env("https://gw.example/v1")); err != nil || u != "https://gw.example/v1" {
-		t.Errorf("BaseURL = %q, %v", u, err)
+}
+
+func endpoint(t *testing.T, src Source, env map[string]string, config string) (string, error) {
+	t.Helper()
+	host := map[string]any{}
+	if config != "" {
+		p := filepath.Join(t.TempDir(), "config.toml")
+		writeFile(t, p, config, 0o600)
+		var err error
+		if host, err = ReadConfig(p); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for _, bad := range []string{"", "gw.example/v1", "ftp://gw.example", "https://user:pw@gw.example"} {
-		if _, err := BaseURL(env(bad)); err == nil {
-			t.Errorf("BaseURL(%q) accepted", bad)
+	p, err := SelectProvider(host, "config.toml", src)
+	if err != nil {
+		return "", err
+	}
+	return Endpoint(envOf(env), src, host, p, "config.toml")
+}
+
+func TestEndpoint(t *testing.T) {
+	const custom = "model_provider = \"gw\"\n[model_providers.gw]\nwire_api = \"responses\"\n"
+	for _, tc := range []struct {
+		name   string
+		src    Source
+		env    map[string]string
+		config string
+		want   string
+	}{
+		{"env", SourceEnv, map[string]string{BaseURLEnv: " https://gw.example/v1 "}, custom + "base_url = \"https://host.example\"\n", "https://gw.example/v1"},
+		{"env ignores missing host base_url", SourceEnv, map[string]string{BaseURLEnv: "https://gw.example/v1"}, custom, "https://gw.example/v1"},
+		{"host custom", SourceHost, nil, custom + "base_url = \"https://host.example/v1\"\n", "https://host.example/v1"},
+		{"host openai default", SourceHost, nil, "", defaultOpenAIBaseURL},
+		{"host openai empty override", SourceHost, nil, `openai_base_url = ""`, defaultOpenAIBaseURL},
+		{"host openai override", SourceHost, nil, "model_provider = \"openai\"\nopenai_base_url = \"https://proxy.example/v1\"\n", "https://proxy.example/v1"},
+		{"host ignores OPENAI_BASE_URL", SourceHost, map[string]string{"OPENAI_BASE_URL": "https://env.example"}, "", defaultOpenAIBaseURL},
+	} {
+		got, err := endpoint(t, tc.src, tc.env, tc.config)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: Endpoint = %q, %v; want %q", tc.name, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"gw.example/v1", "ftp://gw.example", "https://user:pw@gw.example"} {
+		if _, err := endpoint(t, SourceEnv, map[string]string{BaseURLEnv: bad}, ""); err == nil {
+			t.Errorf("env %q accepted", bad)
+		}
+		if _, err := endpoint(t, SourceHost, nil, "openai_base_url = \""+bad+"\"\n"); err == nil {
+			t.Errorf("openai_base_url %q accepted", bad)
+		} else if strings.Contains(err.Error(), "pw@") {
+			t.Errorf("error echoes the endpoint: %v", err)
+		}
+		if _, err := endpoint(t, SourceHost, nil, custom+"base_url = \""+bad+"\"\n"); err == nil {
+			t.Errorf("host base_url %q accepted", bad)
+		}
+	}
+	if _, err := endpoint(t, SourceHost, nil, custom); err == nil || !strings.Contains(err.Error(), "no base_url") {
+		t.Errorf("host custom provider without base_url: err = %v", err)
+	}
+	if _, err := endpoint(t, SourceHost, nil, "openai_base_url = 1\n"); err == nil {
+		t.Errorf("non-string openai_base_url accepted")
+	}
+}
+
+// TestSelectProviderAuthCommand: auth.command blocks the host source,
+// whose key would otherwise silently replace it, but not the env source,
+// which does not use host auth (design 02 §8.1).
+func TestSelectProviderAuthCommand(t *testing.T) {
+	for _, cfg := range []string{
+		"model_provider = \"x\"\n[model_providers.x]\nwire_api = \"responses\"\nauth.command = [\"get-token\"]\n",
+		"model_provider = \"x\"\n[model_providers.x]\nwire_api = \"responses\"\n\"auth.command\" = \"get-token\"\n",
+	} {
+		p := filepath.Join(t.TempDir(), "config.toml")
+		writeFile(t, p, cfg, 0o600)
+		host, err := ReadConfig(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SelectProvider(host, p, SourceHost); err == nil || !strings.Contains(err.Error(), "auth.command") {
+			t.Errorf("host source accepted auth.command: %v\n%s", err, cfg)
+		}
+		if _, err := SelectProvider(host, p, SourceEnv); err != nil {
+			t.Errorf("env source rejected auth.command: %v\n%s", err, cfg)
 		}
 	}
 }
@@ -126,13 +224,23 @@ func project(t *testing.T, config string) ([]string, error) {
 	return args, err
 }
 
+// projectKeys runs the host-source pipeline short of the key: parse,
+// select the provider, project onto a fixed endpoint.
 func projectKeys(t *testing.T, config string, keys []string) ([]string, []string, error) {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "config.toml")
 	if config != "" {
 		writeFile(t, p, config, 0o600)
 	}
-	return Project(p, "https://gw.example/v1", keys)
+	host, err := ReadConfig(p)
+	if err != nil {
+		return nil, nil, err
+	}
+	prov, err := SelectProvider(host, p, SourceHost)
+	if err != nil {
+		return nil, nil, err
+	}
+	return Project(host, p, prov, "https://gw.example/v1", keys)
 }
 
 func TestProjectCustomProvider(t *testing.T) {
@@ -314,16 +422,49 @@ status_line = ["model"]
 func TestLoadEndToEnd(t *testing.T) {
 	home := t.TempDir()
 	writeFile(t, filepath.Join(home, "auth.json"), `{"OPENAI_API_KEY":"`+testKey+`"}`, 0o600)
-	env := map[string]string{"CODEX_HOME": home, BaseURLEnv: "https://gw.example/v1"}
-	b, err := Load(func(k string) string { return env[k] }, testKeys())
+	writeFile(t, filepath.Join(home, "config.toml"),
+		"model_provider = \"gw\"\n[model_providers.gw]\nbase_url = \"https://host.example/v1\"\nwire_api = \"responses\"\n", 0o600)
+	b, err := Load(envOf(map[string]string{"CODEX_HOME": home}), testKeys())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.APIKey != testKey {
-		t.Errorf("APIKey not loaded")
+	joined := strings.Join(b.Args, " ")
+	if b.Source != SourceHost || b.APIKey != testKey || !strings.Contains(joined, `base_url="https://host.example/v1"`) {
+		t.Errorf("host source: source %q, key loaded %v, args %s", b.Source, b.APIKey == testKey, joined)
 	}
-	if strings.Contains(strings.Join(b.Args, " "), testKey) {
+	if strings.Contains(joined, testKey) {
 		t.Errorf("key leaked into args: %v", b.Args)
+	}
+}
+
+// TestLoadEnvSource: the env pair wins wholesale — auth.json is not read
+// (here it would be rejected) and the host endpoint is not used.
+func TestLoadEnvSource(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, "auth.json"), `{"tokens":{"access_token":"oauth"}}`, 0o600)
+	writeFile(t, filepath.Join(home, "config.toml"),
+		"model_provider = \"gw\"\n[model_providers.gw]\nbase_url = \"https://host.example/v1\"\nwire_api = \"responses\"\n", 0o600)
+	b, err := Load(envOf(map[string]string{
+		"CODEX_HOME": home, BaseURLEnv: "https://gw.example/v1", APIKeyEnv: " " + testKey + "\n",
+	}), testKeys())
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(b.Args, " ")
+	if b.Source != SourceEnv || b.APIKey != testKey {
+		t.Errorf("env source: source %q, key loaded %v", b.Source, b.APIKey == testKey)
+	}
+	if !strings.Contains(joined, `-c model_providers.gw.base_url="https://gw.example/v1"`) || strings.Contains(joined, "host.example") {
+		t.Errorf("env source must use the env endpoint only:\n%s", joined)
+	}
+	if strings.Contains(joined, testKey) {
+		t.Errorf("key leaked into args: %v", b.Args)
+	}
+
+	// A half-set pair is refused, not completed from the host.
+	if _, err := Load(envOf(map[string]string{"CODEX_HOME": home, APIKeyEnv: testKey}), testKeys()); err == nil ||
+		!strings.Contains(err.Error(), BaseURLEnv) || strings.Contains(err.Error(), testKey) {
+		t.Errorf("key-only: err = %v", err)
 	}
 }
 

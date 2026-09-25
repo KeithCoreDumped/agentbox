@@ -154,7 +154,7 @@ AionUI 不需要知道 container、Docker、Agentbox 的存在。未 managed 的
 agentbox image pull          # 预热镜像,避免首个会话超时
 ```
 
-并在环境或配置中提供 API key(见 `02` 凭据一节)。
+并在环境或配置中提供 API key(见 `02` 凭据一节)。Codex 默认沿用宿主 `codex login --with-api-key` 的登录与 endpoint;也可在调用环境中同时设置 `AGENTBOX_CODEX_BASE_URL` 与 `AGENTBOX_CODEX_API_KEY`,让 managed 会话使用独立凭据。
 
 ---
 

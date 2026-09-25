@@ -115,6 +115,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	// missing endpoint or unsupported auth.json fails with an actionable
 	// message instead of a half-configured session (design 02 §8).
 	var bridgeArgs, extraEnv, configWarnings []string
+	var credSource codexbridge.Source
 	if name == "codex" {
 		b, err := codexBridge(argv[1:], cfg)
 		if err != nil {
@@ -127,6 +128,9 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		}
 		configWarnings = append(configWarnings, b.ConfigWarnings...)
 		bridgeArgs = b.Args
+		credSource = b.Source
+		// Overrides the caller's AGENTBOX_CODEX_API_KEY by name; that one
+		// was only an input to source resolution (design 02 §8.2).
 		extraEnv = []string{codexbridge.APIKeyEnv + "=" + b.APIKey}
 	}
 
@@ -159,7 +163,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		logSession(sessionLog{
 			name: name, argv: argv, cwd: cwd, decision: d,
 			root: root, profile: profile, start: start, err: err,
-			warnings: configWarnings, skipped: skippedKeys,
+			warnings: configWarnings, skipped: skippedKeys, credSource: credSource,
 		})
 		fmt.Fprintf(os.Stderr,
 			"Agentbox: failed to start managed workspace container\nworkspace: %s\ncontainer: %s\ncause: %v\nhint: run `agentbox doctor`\n",
@@ -228,7 +232,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 				name: name, argv: argv, cwd: cwd, decision: d,
 				root: root, profile: profile, container: c, created: created,
 				execID: execID, start: start, err: err,
-				warnings: configWarnings, skipped: skippedKeys,
+				warnings: configWarnings, skipped: skippedKeys, credSource: credSource,
 			})
 			fmt.Fprintf(os.Stderr, "Agentbox: cannot stage auxiliary config files: %v\n", err)
 			return exitProvisioning
@@ -254,7 +258,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 				name: name, argv: argv, cwd: cwd, decision: d,
 				root: root, profile: profile, container: c, created: created,
 				execID: execID, start: start, err: err,
-				warnings: configWarnings, skipped: skippedKeys,
+				warnings: configWarnings, skipped: skippedKeys, credSource: credSource,
 			})
 			fmt.Fprintf(os.Stderr, "Agentbox: cannot write Claude settings projection: %v\n", err)
 			return exitProvisioning
@@ -284,6 +288,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		root: root, profile: profile, container: c, created: created,
 		execID: execID, start: start, code: code, err: err,
 		dropped: dropped, skipped: skippedKeys, warnings: configWarnings,
+		credSource: credSource,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr,
@@ -316,26 +321,28 @@ type sessionLog struct {
 	code                             int
 	err                              error
 	dropped, skipped, warnings       []string
+	credSource                       codexbridge.Source
 }
 
 func logSession(s sessionLog) {
 	e := logging.Event{
-		Event:            "session",
-		CLI:              s.name,
-		Mode:             routing.ModeManaged.String(),
-		Reason:           string(s.decision.Reason),
-		Cwd:              s.cwd,
-		Workspace:        s.root,
-		WorkspaceID:      workspace.ID(s.root, s.profile),
-		Profile:          s.profile,
-		ContainerCreated: s.created,
-		ExecID:           s.execID,
-		ArgShape:         logging.ArgShape(s.argv[1:]),
-		Argc:             len(s.argv) - 1,
-		DurationMs:       time.Since(s.start).Milliseconds(),
-		DroppedEnv:       s.dropped,
-		ConfigSkipped:    s.skipped,
-		ConfigWarnings:   s.warnings,
+		Event:                 "session",
+		CLI:                   s.name,
+		Mode:                  routing.ModeManaged.String(),
+		Reason:                string(s.decision.Reason),
+		Cwd:                   s.cwd,
+		Workspace:             s.root,
+		WorkspaceID:           workspace.ID(s.root, s.profile),
+		Profile:               s.profile,
+		ContainerCreated:      s.created,
+		ExecID:                s.execID,
+		ArgShape:              logging.ArgShape(s.argv[1:]),
+		Argc:                  len(s.argv) - 1,
+		DurationMs:            time.Since(s.start).Milliseconds(),
+		DroppedEnv:            s.dropped,
+		CodexCredentialSource: string(s.credSource),
+		ConfigSkipped:         s.skipped,
+		ConfigWarnings:        s.warnings,
 	}
 	if s.container != nil {
 		e.Container = s.container.Name
