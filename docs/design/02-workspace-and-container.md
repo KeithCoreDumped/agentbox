@@ -47,6 +47,7 @@ agentbox.project=<project>
 agentbox.profile=<profile>
 agentbox.image=<image tag>
 agentbox.image-digest=<sha256>
+agentbox.grants-digest=<sha256>
 agentbox.created-by=agentbox
 ```
 
@@ -63,7 +64,8 @@ docker ps -a --filter label=agentbox.workspace-id=<id> --format '{{json .}}'
 ## 5. Managed image
 
 * **所有 workspace 共用一个镜像**;
-* 镜像由仓库内 `image/Dockerfile` 定义,包含 Claude Code、Codex CLI、statusLine 工具 `ccstatusline`(版本钉死)、`agentbox-exec` wrapper、`tini`(经 `--init` 使用)以及基础开发工具;
+* 镜像由仓库内 `image/Dockerfile` 定义,包含 Claude Code、Codex CLI、statusLine 工具 `ccstatusline`(版本钉死)、`agentbox-exec` wrapper、`tini`(经 `--init` 使用)、`sudo` 以及基础开发工具;
+* 镜像与宿主 CPU 架构一致:多架构 manifest 按宿主平台自动选取 amd64 或 arm64,不支持跨架构模拟运行;
 * 镜像由 CI 构建(linux/amd64 + linux/arm64)并发布到 GHCR 公开包 `ghcr.io/<owner>/agentbox-base`;`make image` 可本地构建同 tag 产物;
 * 当前镜像 tag 与 digest 记录在 `config.toml`,创建容器时写入 label;
 * 镜像内 CLI 版本冻结,不存在容器内单独升级;变更只能通过 `agentbox image update` 整体更换镜像,并把现有容器标记为 stale(`agentbox list` 显示,`agentbox rm` 后下次调用重建);
@@ -89,6 +91,9 @@ docker create
   -v <canonical>:<canonical>
   -v <host-run-dir>:/run/agentbox
   -v agentbox-home-<profile>:/home/agent
+  -v <mount>:<mount>[:ro]       每个 workspace grant 挂载(第 15 节)
+  --device <dev>                每个 workspace grant 设备,仅 Linux 宿主
+  --group-add <gid>             设备属组,仅 Linux 宿主
   <image> sleep infinity
 ```
 
@@ -97,11 +102,17 @@ docker create
 * **PID 1**:`--init` 提供 tini 收割孤儿;主进程 `sleep infinity` 保持容器 running 以供 exec;
 * **运行用户**:镜像默认用户必须非 root(`USER node`,uid/gid 1000)——Claude Code 在 euid=0 下拒绝 `--dangerously-skip-permissions`/`--allow-dangerously-skip-permissions` 并 exit 1,而 AionCore 固定会传后者。macOS 上 OrbStack 做 UID 映射,用镜像默认用户即可;Linux Docker Engine 上必须 `--user $(id -u):$(id -g)`,否则 workspace 内产生 root 文件。镜像需保证 `/home/agent` 对任意 uid 可写,并通过 `HOME` 显式指定,避免 `getpwuid` 失败;
 * **`/run/agentbox`** 是宿主目录 `~/.local/state/agentbox/run/<container>/` 的 bind mount,不是 tmpfs,内容随容器 stop/start 保留;`container.json` 在每次 create 与 start 前由宿主写入;
-* env 只在 create 时固化,profile 或 metadata 变更需要 recreate。
+* **容器内 root**:镜像安装 `sudo`,`/etc/sudoers.d/agentbox` 为 `ALL ALL=(ALL:ALL) NOPASSWD: ALL`,默认开启、不提供开关。主进程仍是非 root 用户,只有经 `sudo` 调起的子命令是 root,不触发 Claude Code 的 euid=0 限制。安全含义见 `00` 第 5 节;
+* **passwd 条目**:sudo 要求当前 uid 存在于 `/etc/passwd`。Linux 宿主的 `--user <uid>:<gid>` 未必存在于镜像中,因此每次 create 后、首个会话前,以 `docker exec -u 0 <container> agentbox-exec --ensure-user <uid> <gid>` 幂等补齐 passwd/group 条目(用户名 `agent`,重名时取 `agent-<uid>`;home `/home/agent`;uid 或 gid 已存在则不动)。条目位于容器可写层,stop/start 保留,recreate 后重新补齐。macOS 宿主使用镜像默认用户,无需补齐。镜像内旧版 `agentbox-exec` 不认识该参数、以用法错误(退出码 90)返回时,保留容器并在 stderr 警告 sudo 不可用、提示 `agentbox image update` 后 `agentbox recreate`;其他失败删除刚创建的容器并报错,下次调用重试;
+* env、挂载、设备只在 create 时固化,profile、metadata 或 workspace grant 变更需要 recreate。
 
 ## 7. 文件系统模型
 
-只 bind mount workspace root 与 `/run/agentbox`。**不**自动挂载 `$HOME`、SSH 目录、cloud credentials、browser profile、keychain。容器自身的 Linux root filesystem 正常可见。
+默认只 bind mount workspace root 与 `/run/agentbox`。**不**自动挂载 `$HOME`、SSH 目录、cloud credentials、browser profile、keychain。容器自身的 Linux root filesystem 正常可见。
+
+额外的宿主路径与设备只能经 workspace grant(第 15 节)显式授予。
+
+容器自身的 root filesystem(可写层)可由 agent 经 `sudo` 修改,例如 `sudo apt-get install` 补齐工具链所需的动态库。这些修改随容器 stop/start 保留,recreate(镜像更新、grant 变更、`agentbox rm` / `recreate`)后丢失,不做持久化,也不提前在 create 时声明。
 
 ## 8. Agent config 与凭据
 
@@ -230,7 +241,8 @@ resolve cwd → canonicalize → 匹配 managed root → resolve profile
 acquire flock ~/.local/state/agentbox/locks/<workspace-id>.lock
 ↓
 docker ps -a --filter label=agentbox.workspace-id=<id>
-    不存在 → 写 container.json → docker create → docker start
+    不存在 → 读取并校验 workspace grant(第 15 节) → 写 container.json
+             → docker create → docker start → ensure-user(第 6 节)
     已停止 → 写 container.json → docker start
     运行中 → reuse
 ↓
@@ -261,7 +273,8 @@ docker exec
   "profile": "default",
   "image": "ghcr.io/keithcoredumped/agentbox-base:2026.09",
   "hostPlatform": "darwin",
-  "guestPlatform": "linux"
+  "guestPlatform": "linux",
+  "sudo": true
 }
 ```
 
@@ -271,6 +284,7 @@ docker exec
 
 * 容器长期存在,会话退出不删除,idle 时保持 running;
 * 暂无自动 GC,用户手动 `agentbox stop/rm`;
+* `agentbox recreate [PATH]` 在 provisioning 锁内删除并按当前镜像、profile 与 workspace grant 重建容器;存在活动会话(`run/<container>/exec/` 下仍被持有的 exec lock)时拒绝执行。删除旧容器前先校验 grant 文件并确保镜像就绪,任一失败即保留旧容器并报错;执行前提示容器内经 `sudo` 安装的内容将丢失;尚无容器时直接按当前配置创建;
 * workspace 改名或移动后 hash 变化,新路径生成新容器,旧容器 label 中的路径不再存在,`agentbox list` 标记为 `orphan`,由 `agentbox rm` 清理;
 * 后续可加 idle stop、prune。
 
@@ -278,7 +292,9 @@ docker exec
 
 第一版只有 `default`。profile **名**参与 identity hash;profile 内容摘要记录在 label `agentbox.profile-digest`,变更时 `list` 标记 stale,不自动 recreate。
 
-未来 profile 可决定镜像、network(`offline` = `--network none`)、GPU、设备、extra mounts、env、资源限制。不实现 profile DSL。
+未来 profile 可决定镜像、network(`offline` = `--network none`)、GPU、env、资源限制。不实现 profile DSL。
+
+extra mounts 与设备改为 per-workspace grant(第 15 节):profile 同时决定 identity hash 与共享 home volume,仅为一个额外挂载新建 profile 会分裂 home volume。多个 workspace 复用同一组 grant 暂不支持,grant 的结构保持可平移进 profile。
 
 ## 13. 并发
 
@@ -287,3 +303,79 @@ docker exec
 ## 14. Docker / OrbStack
 
 第一版直接调用 `docker` CLI,不引入 Docker SDK。兼容 OrbStack、Docker Desktop、Linux Docker Engine、rootless Docker。未来需要 event subscription 或高频 inspect 时再考虑 API。
+
+## 15. Workspace grants
+
+workspace grant 是对单个 workspace 显式授予的额外宿主资源:bind mount 与设备。它是 `00` 第 5 节"没有显式 grant 的 host path 不应自动进入 container"中的 grant。只包含 create 时固化的 Docker 原语;每次 exec 动态计算的透传(env、CLI 配置键、附属文件)仍只由全局 `config.toml` 控制(第 8 节)。
+
+### 15.1 文件位置与形状
+
+```text
+~/.config/agentbox/workspaces/<project>-<short-hash>.toml
+```
+
+`<project>` 与 `<short-hash>` 与容器名(第 3 节)取值相同,避免同名 workspace 冲突。文件可选,不存在即无 grant;`manage` 不自动生成,`agentbox inspect` 显示该 workspace 对应的文件路径。不在项目目录写任何 grant 文件(`01` 第 6 节)。
+
+```toml
+workspace = "/home/alice/src/fpga-proj"   # 必填,canonical path
+
+[[mount]]
+path = "/opt/Xilinx"      # 宿主与容器同路径
+mode = "ro"               # "ro"(默认) | "rw"
+
+[[device]]
+path = "/dev/ttyUSB0"     # 仅 Linux 宿主
+```
+
+* `workspace` 必须等于该 workspace 的 canonical path。hash 单向,文件内路径用于校验以及人和 `doctor` 反查归属;不一致时拒绝创建容器;
+* workspace 改名或移动后 hash 变化,旧文件成为 orphan,与旧容器同样处理(第 11 节),由 `doctor` 报告,不自动迁移;
+* `unmanage`、`rm`、`recreate` 均不删除 grant 文件;
+* 不支持 env、`/etc` 等宿主配置透传,也不处理 license、hostname、MAC 绑定。工具链所需的环境变量与配置由 agent 在容器内自行设置。
+
+### 15.2 挂载规则
+
+* 目标路径恒等于源路径(第 1 节路径一致),不支持重映射;
+* `path` 必须是绝对路径且已等于其 canonical 形式(第 2 节规则)。经 symlink 或非 canonical 时报错,并给出 canonical 路径,不静默替换,也不额外挂载原路径;
+* `path` 不得含 `:`(`-v` 与 `--device` 以 `:` 分隔参数),设备同样适用;
+* 源必须存在,且是目录或 regular file;socket、设备节点等其他类型拒绝(设备走 `[[device]]`);
+* macOS 上源须位于 Docker 可共享目录,与 workspace 同一检查;
+* **拒绝的源**:`/`;`$HOME` 本身;`~/.ssh`、`~/.claude`、`~/.codex`、`~/.config`、`~/.aws`、`~/.gnupg`、`~/.docker`、`~/.kube` 及其子路径;`/etc`、`/proc`、`/sys`、`/dev`、`/run`、`/var/run`、`/boot` 及其子路径;任意 `docker.sock`;深度不足 2 的路径(`/opt`、`/usr` 等整个顶层目录)。`$HOME` 下的其他子目录允许;
+* **拒绝的目标关系**:与 workspace root 相同、是其祖先或位于其内;是 `/home/agent`、`/run/agentbox` 的祖先或位于其内;与同一文件中其他 `[[mount]]` 互为祖先;
+* 覆盖镜像中已存在的路径(例如 `/usr/local/lib/foo`)不拒绝,由 `doctor` 警告;
+* 默认 `ro`。容器内 root(第 6 节)仍无法写 `ro` 挂载;`rw` 挂载在 Linux rootful Docker 下会被 root 写入 root 属主文件,与 workspace 相同。
+
+### 15.3 设备规则
+
+* 仅 Linux 宿主;macOS 宿主上 Docker 运行在虚拟机内,宿主设备节点无法传入,存在 `[[device]]` 时拒绝创建并说明原因;
+* `path` 须为 canonical 的字符或块设备节点,以 `--device <path>` 同路径传入(默认 `rwm`);
+* 容器以 `--user <uid>:<gid>` 运行,只带主组。Agentbox 对每个设备节点的宿主属组追加 `--group-add <gid>`,使容器内用户拥有与宿主用户同组的访问权;宿主用户本身无权访问的设备,容器内同样无权(除非经 `sudo`);
+* GPU 不经 `[[device]]` 授予。GPU(`--gpus` / CDI)与 CUDA 用户态随专用镜像另行设计,本版本不实现。
+
+### 15.4 变更与 stale
+
+* grant 只在 docker create 时读取。规范化后的 grant(挂载按 `path` 排序,含 `mode`;设备按 `path` 排序,含宿主属组 gid)计算 sha256,写入 label `agentbox.grants-digest`;无 grant 文件时为空集合的摘要。缺少该 label 的旧容器视为空集合,不因升级而整体变为 stale;
+* grant 摘要与当前文件不一致(含设备属组变化)时 `agentbox list` 标记 `stale-grant`(区别于镜像的 `stale`),grant 文件不可读或校验失败时标记 `grant-error`;不自动 recreate,由用户执行 `agentbox recreate`(第 11 节);
+* grant 文件读取或校验失败时:容器不存在则拒绝创建并报错;容器已存在则照常复用,`list` 与 `doctor` 报告错误;
+* Docker 不支持对已存在容器增删挂载,因此修改挂载列表只能 recreate。经宿主 root 的 mount propagation 或 `nsenter` 热挂载只适用于 Linux、需要宿主 root,且须借 symlink 维持路径一致而破坏 realpath 一致性,不采用;
+* 挂载源**目录内容**的变化实时可见,无需 recreate。例外是源目录本身被替换(删除后重建、重命名、升级时换新目录):bind mount 绑定的是 create 时的目录,容器会继续看到旧目录。create 时把每个挂载源的 `(dev, inode)` 记入 `run/<container>/grants.json`,`doctor` 与当前宿主 stat 比较,不一致时提示 recreate。
+
+### 15.5 宿主二进制兼容性
+
+挂载工具链中的宿主二进制能否在容器内运行,取决于架构与 C 库:
+
+* 架构:镜像与宿主一致(第 5 节),无需检查;
+* glibc:镜像基于 Debian bookworm(glibc 2.36)。宿主 glibc 更新时,宿主上构建或链接的二进制可能因 `GLIBC_x.y not found` 无法运行,且无法经 apt 补齐。存在 `[[mount]]` 的 Linux 宿主上,`doctor` 比较宿主与镜像的 `getconf GNU_LIBC_VERSION`,宿主更新时警告。面向低版本 glibc 的兼容镜像留待后续;
+* macOS 宿主:原生二进制是 Mach-O,挂载后只能使用其中的 Linux ELF 二进制与平台无关内容,`doctor` 对存在 `[[mount]]` 的 workspace 提示这一点;
+* 缺失的普通动态库由 agent 在容器内经 `sudo apt-get install` 补齐(第 7 节)。
+
+### 15.6 doctor 检查
+
+对每个存在 grant 文件或 grant 摘要不一致的 managed workspace:
+
+* grant 文件可解析、`workspace` 字段匹配、全部挂载与设备通过 15.2/15.3 校验;
+* 挂载源 `(dev, inode)` 与 `grants.json` 记录一致(15.4);
+* 挂载目标已存在于镜像中时警告(镜像内容被覆盖);
+* 挂载目录内指向挂载范围之外的 symlink(绝对路径,或相对路径经 `..` 逃逸)给出警告,列出前若干条。扫描限制深度与条目数,只在 `doctor` 中执行,不在会话路径上执行;
+* glibc 比较与 macOS 提示(15.5);镜像 glibc 版本每次 `doctor` 只取一次;
+* `~/.config/agentbox/workspaces/` 下未对应任何 managed workspace 的 orphan 文件。
+

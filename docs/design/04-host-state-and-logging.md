@@ -7,6 +7,7 @@
 ```text
 ~/.config/agentbox/
     config.toml                 镜像 tag/digest、白名单、日志开关
+    workspaces/<project>-<short-hash>.toml   workspace grant(02 §15),用户手写,可选
     profiles/                   预留
 
 ~/.local/state/agentbox/
@@ -14,6 +15,7 @@
     locks/<workspace-id>.lock   provisioning 锁
     run/<container>/            bind mount 到容器 /run/agentbox
         container.json
+        grants.json                           create 时的 grant 与挂载源 (dev, inode),供 doctor 比对(02 §15.4)
         reaper.lock
         exec/<exec-id>.lock
         exec/<exec-id>.pid
@@ -59,15 +61,16 @@ agentbox inspect [PATH]
 agentbox start [PATH]
 agentbox stop [PATH]
 agentbox rm [PATH]
+agentbox recreate [PATH]
 agentbox exec [PATH] -- <command>
 agentbox image pull | update
 agentbox logs [...]
 agentbox doctor
 ```
 
-`doctor` 至少检查:docker 可用、镜像存在、镜像 CLI 版本不比宿主新、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需 API key 环境变量是否存在、当前环境下的 Codex 凭据来源(`02` 第 8.1 节:报告 `env` 或 `host`;只设置 `AGENTBOX_CODEX_BASE_URL` / `AGENTBOX_CODEX_API_KEY` 其中之一时 fail 并指出缺失的变量名;`host` 来源下检查所选 provider 可解析出合法 endpoint、`auth.json` 为可安全读取且受支持的 API-key schema;`env` 来源下不因 `auth.json` 缺失或不受支持而 fail)、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被拒绝或丢弃的键(只列键名)、镜像内可解析 `statusLine` 命令、`[[session.files]]` 的宿主文件可读、镜像内 `agentbox-exec --aux-protocol` 与宿主清单协议一致。检查不得输出 key、`auth.json` 原文或任何环境变量值。
+`doctor` 至少检查:docker 可用、镜像存在、镜像 CLI 版本不比宿主新、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需 API key 环境变量是否存在、当前环境下的 Codex 凭据来源(`02` 第 8.1 节:报告 `env` 或 `host`;只设置 `AGENTBOX_CODEX_BASE_URL` / `AGENTBOX_CODEX_API_KEY` 其中之一时 fail 并指出缺失的变量名;`host` 来源下检查所选 provider 可解析出合法 endpoint、`auth.json` 为可安全读取且受支持的 API-key schema;`env` 来源下不因 `auth.json` 缺失或不受支持而 fail)、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被拒绝或丢弃的键(只列键名)、镜像内可解析 `statusLine` 命令、`[[session.files]]` 的宿主文件可读、镜像内 `agentbox-exec --aux-protocol` 与宿主清单协议一致、workspace grant 各项(`02` 第 15.6 节)。检查不得输出 key、`auth.json` 原文或任何环境变量值。
 
-第一阶段只实现实际需要的子集。未来可增加 `profile`、`grant`、`prune`。
+第一阶段只实现实际需要的子集。未来可增加 `profile`、`prune`。grant 以手写文件维护(`02` 第 15 节),不提供编辑子命令;`inspect` 显示 grant 文件路径与生效摘要,`list` 的 stale 原因包含 image、profile 与 grant(grant 显示为 `stale-grant` / `grant-error`,见 `02` 第 15.4 节)。
 
 ## 4. 执行日志
 

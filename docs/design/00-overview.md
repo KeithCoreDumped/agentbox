@@ -44,7 +44,7 @@ Agentbox 负责:
 
 * workspace → managed container 映射;
 * managed container 的创建、启动、停止、检查;
-* bind mount 与 runtime/profile 配置;
+* bind mount 与 runtime/profile 配置、per-workspace grant(额外挂载与设备);
 * CLI invocation routing,host CLI 与 container CLI 的透明切换;
 * 会话取消时容器内进程的清理;
 * execution logging 与 container metadata;
@@ -120,6 +120,14 @@ image/
 不为理论安全等级牺牲 bind mount、GPU、设备访问和正常开发体验。但坚持:
 
 > 没有显式 grant 的 host path 不应自动进入 container。
+
+grant 以 per-workspace 文件形式存放在宿主 `~/.config/agentbox/workspaces/`(`02` 第 15 节),不存在于项目目录,仓库内容无法给自己授予宿主访问。
+
+**容器内 root**:agent 可经免密 `sudo` 获得容器内 root,用于安装工具链依赖等,默认开启、不提供开关。不把 sudo 限制为 `apt-get`/`dpkg`:apt hook、自制 deb 都能取得完整 root,这类限制只是假象。容器内 root 能触及的宿主资源仍只有 workspace、grant 挂载(`ro` 仍只读)、grant 设备与 `/run/agentbox`;不加 `--privileged`、不追加 capability,因此不能重新 mount 或访问其他设备。代价:
+
+* Linux rootful Docker 下,容器内 root 写入 workspace 或 `rw` 挂载的文件在宿主上属于 root;
+* 容器内 root 可无视宿主权限位读写上述已挂载路径中的文件;
+* 容器内 root 可修改镜像内容(包括 `agentbox-exec`),影响持续到 recreate。这属于上文"不重点防御"的范围。
 
 刻意的取舍:agent 配置卷按 profile 共享(见 `02`),意味着同一 profile 下不同 workspace 的容器可见同一份 CLI 配置与会话状态。宿主 agent 配置只按 `config.toml` 白名单以环境变量、CLI 配置键、附属配置文件三类透传项目进入容器(`02` 第 8 节),不挂载宿主配置目录。
 
@@ -211,7 +219,7 @@ agentbox image pull          # 预热镜像,避免首个会话超时
 
 ## 9. 第一阶段不实现
 
-GUI、AionUI fork、ACP proxy、remote nodes、workspace sync、multi-host migration、filesystem filtering、FUSE、network proxy、permission approval UI、image builder UI、credential vault、OAuth 登录流程、profile DSL、automatic image upgrade、idle GC、mobile client、Tailscale、Web API、Kubernetes、container snapshot migration、Grok Build。
+GUI、AionUI fork、ACP proxy、remote nodes、workspace sync、multi-host migration、filesystem filtering、FUSE、network proxy、permission approval UI、image builder UI、credential vault、OAuth 登录流程、profile DSL、grant 复用、GPU/CUDA 透传、glibc 兼容镜像、容器内安装内容的持久化、automatic image upgrade、idle GC、mobile client、Tailscale、Web API、Kubernetes、container snapshot migration、Grok Build。
 
 ---
 
@@ -222,3 +230,6 @@ GUI、AionUI fork、ACP proxy、remote nodes、workspace sync、multi-host migra
 * **会话 resume**:host 与容器是两套 `$HOME`,同一 workspace 在 managed/unmanaged 之间切换后,`--resume` 找不到另一侧的会话。
 * **host 降级**:若用户手动把宿主 CLI 降到比镜像更旧的版本,AionUI 可能向宿主会话传入其不支持的 flag。
 * **首次 pull**:镜像未预热时首个会话可能超过 AionUI 的启动超时,需先 `agentbox image pull`。
+* **挂载宿主二进制**:镜像 glibc(bookworm 2.36)低于宿主时,grant 挂载的宿主二进制可能无法运行;macOS 宿主的原生二进制无法在容器内运行(`02` 第 15.5 节)。
+* **容器内安装不持久**:经 `sudo` 安装的依赖在 recreate 后丢失;修改 grant 挂载列表必须 recreate(`02` 第 15.4 节)。
+* **设备仅限 Linux**:macOS 上 Docker 运行在虚拟机内,宿主设备无法经 grant 传入。
