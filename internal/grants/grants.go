@@ -1,0 +1,282 @@
+// Package grants loads per-workspace extra mounts and devices
+// (design 02 §15). Grant files live under ~/.config/agentbox/workspaces/,
+// never in the project directory.
+package grants
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/workspace"
+)
+
+// MountModeRO is the default bind-mount mode (design 02 §15.2).
+const (
+	MountModeRO = "ro"
+	MountModeRW = "rw"
+)
+
+// SnapshotName is the create-time record under run/<container>/.
+const SnapshotName = "grants.json"
+
+// FileError wraps a grant-file path with the underlying parse or
+// validation failure so list/doctor can name the file.
+type FileError struct {
+	Path string
+	Err  error
+}
+
+func (e *FileError) Error() string {
+	if e.Path == "" {
+		return e.Err.Error()
+	}
+	return e.Path + ": " + e.Err.Error()
+}
+
+func (e *FileError) Unwrap() error { return e.Err }
+
+// Mount is one [[mount]] entry after validation and defaulting.
+type Mount struct {
+	Path string
+	Mode string
+}
+
+// Device is one [[device]] entry after validation. GID is the host
+// group of the node, used for docker --group-add.
+type Device struct {
+	Path string
+	GID  int
+}
+
+// Grant is the normalized extra-resource set for one workspace.
+type Grant struct {
+	Workspace string
+	Mounts    []Mount
+	Devices   []Device
+}
+
+// Empty reports whether g has no mounts and no devices.
+func (g Grant) Empty() bool {
+	return len(g.Mounts) == 0 && len(g.Devices) == 0
+}
+
+// FilePath is ~/.config/agentbox/workspaces/<project>-<short-hash>.toml
+// (design 02 §15.1). project and short-hash match the container name.
+func FilePath(canonical, profile string) string {
+	if profile == "" {
+		profile = workspace.DefaultProfile
+	}
+	name := workspace.Project(canonical) + "-" + workspace.ShortID(canonical, profile) + ".toml"
+	return filepath.Join(paths.WorkspacesConfigDir(), name)
+}
+
+// Load reads and validates the grant file for (canonical, profile).
+// A missing file is an empty grant, not an error.
+func Load(canonical, profile string) (Grant, error) {
+	path := FilePath(canonical, profile)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Grant{}, nil
+	}
+	if err != nil {
+		return Grant{}, &FileError{Path: path, Err: err}
+	}
+	g, err := Parse(data, canonical)
+	if err != nil {
+		return Grant{}, &FileError{Path: path, Err: err}
+	}
+	return g, nil
+}
+
+type fileTOML struct {
+	Workspace string       `toml:"workspace"`
+	Mounts    []mountTOML  `toml:"mount"`
+	Devices   []deviceTOML `toml:"device"`
+}
+
+type mountTOML struct {
+	Path string `toml:"path"`
+	Mode string `toml:"mode"`
+}
+
+type deviceTOML struct {
+	Path string `toml:"path"`
+}
+
+// Parse decodes a grant TOML document and applies §15.2/§15.3 rules.
+// canonical is the workspace path the file must name.
+func Parse(data []byte, canonical string) (Grant, error) {
+	var f fileTOML
+	if err := toml.Unmarshal(data, &f); err != nil {
+		return Grant{}, fmt.Errorf("parsing grant file: %w", err)
+	}
+	if f.Workspace != canonical {
+		return Grant{}, fmt.Errorf("workspace field %q does not match %s", f.Workspace, canonical)
+	}
+	g := Grant{Workspace: canonical}
+	seen := make([]string, 0, len(f.Mounts))
+	for _, m := range f.Mounts {
+		norm, err := validateMount(m, canonical, seen)
+		if err != nil {
+			return Grant{}, err
+		}
+		g.Mounts = append(g.Mounts, norm)
+		seen = append(seen, norm.Path)
+	}
+	if len(f.Devices) > 0 && runtime.GOOS != "linux" {
+		return Grant{}, fmt.Errorf("[[device]] is only supported on Linux hosts; Docker on this platform cannot pass through host device nodes")
+	}
+	seenDev := map[string]bool{}
+	for _, d := range f.Devices {
+		norm, err := validateDevice(d)
+		if err != nil {
+			return Grant{}, err
+		}
+		if seenDev[norm.Path] {
+			return Grant{}, fmt.Errorf("grant device %q is listed more than once", norm.Path)
+		}
+		seenDev[norm.Path] = true
+		g.Devices = append(g.Devices, norm)
+	}
+	return g, nil
+}
+
+func validateMount(m mountTOML, workspaceRoot string, others []string) (Mount, error) {
+	if m.Path == "" {
+		return Mount{}, errors.New("[[mount]] path is empty")
+	}
+	mode := m.Mode
+	if mode == "" {
+		mode = MountModeRO
+	}
+	if mode != MountModeRO && mode != MountModeRW {
+		return Mount{}, fmt.Errorf("grant mount %q: mode must be %q or %q", m.Path, MountModeRO, MountModeRW)
+	}
+	if err := checkAbsoluteCanonical(m.Path, "grant mount"); err != nil {
+		return Mount{}, err
+	}
+	fi, err := os.Lstat(m.Path)
+	if err != nil {
+		return Mount{}, fmt.Errorf("grant mount %q: %w", m.Path, err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return Mount{}, fmt.Errorf("grant mount %q is a symlink; rewrite the grant file with the canonical path", m.Path)
+	}
+	if !fi.IsDir() && !fi.Mode().IsRegular() {
+		return Mount{}, fmt.Errorf("grant mount %q must be a directory or regular file", m.Path)
+	}
+	if reason := rejectedSource(m.Path); reason != "" {
+		return Mount{}, fmt.Errorf("grant mount %q is not allowed (%s)", m.Path, reason)
+	}
+	if dirs := platform.DockerShareableDirs(); len(dirs) > 0 && !underAny(m.Path, dirs) {
+		return Mount{}, fmt.Errorf("grant mount %q is outside Docker-shareable directories (%s)",
+			m.Path, strings.Join(dirs, ", "))
+	}
+	if overlap(m.Path, workspaceRoot) {
+		return Mount{}, fmt.Errorf("grant mount %q overlaps the workspace root %s", m.Path, workspaceRoot)
+	}
+	for _, reserved := range []string{"/home/agent", paths.GuestRunDir} {
+		if overlap(m.Path, reserved) {
+			return Mount{}, fmt.Errorf("grant mount %q overlaps reserved path %s", m.Path, reserved)
+		}
+	}
+	for _, other := range others {
+		if overlap(m.Path, other) {
+			return Mount{}, fmt.Errorf("grant mounts %q and %q overlap (one is an ancestor of the other)", other, m.Path)
+		}
+	}
+	return Mount{Path: m.Path, Mode: mode}, nil
+}
+
+func validateDevice(d deviceTOML) (Device, error) {
+	if d.Path == "" {
+		return Device{}, errors.New("[[device]] path is empty")
+	}
+	if err := checkAbsoluteCanonical(d.Path, "grant device"); err != nil {
+		return Device{}, err
+	}
+	fi, err := os.Lstat(d.Path)
+	if err != nil {
+		return Device{}, fmt.Errorf("grant device %q: %w", d.Path, err)
+	}
+	if !isCharOrBlock(fi) {
+		return Device{}, fmt.Errorf("grant device %q is not a character or block device", d.Path)
+	}
+	gid, err := fileGID(fi)
+	if err != nil {
+		return Device{}, fmt.Errorf("grant device %q: %w", d.Path, err)
+	}
+	return Device{Path: d.Path, GID: gid}, nil
+}
+
+func checkAbsoluteCanonical(path, kind string) error {
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("%s %q must be an absolute path", kind, path)
+	}
+	// docker -v and --device split their specs on ':'.
+	if strings.Contains(path, ":") {
+		return fmt.Errorf("%s %q must not contain ':'", kind, path)
+	}
+	canon, err := workspace.Canonicalize(path)
+	if err != nil {
+		return fmt.Errorf("%s %q: %w", kind, path, err)
+	}
+	if canon != path {
+		return fmt.Errorf("%s %q is not canonical (resolves to %s)", kind, path, canon)
+	}
+	return nil
+}
+
+func isCharOrBlock(fi os.FileInfo) bool {
+	mode := fi.Mode()
+	if mode&os.ModeDevice == 0 {
+		return false
+	}
+	return true
+}
+
+// Digest is a sha256 of the normalized grant: mounts sorted by path
+// (with mode), then devices sorted by path (with the owning gid that
+// create passes to --group-add). Order in the file does not matter
+// (design 02 §15.4).
+func Digest(g Grant) string {
+	var b strings.Builder
+	b.WriteString("v1\n")
+	mounts := append([]Mount(nil), g.Mounts...)
+	sort.Slice(mounts, func(i, j int) bool { return mounts[i].Path < mounts[j].Path })
+	for _, m := range mounts {
+		b.WriteString("mount ")
+		b.WriteString(m.Path)
+		b.WriteByte(' ')
+		b.WriteString(m.Mode)
+		b.WriteByte('\n')
+	}
+	devices := append([]Device(nil), g.Devices...)
+	sort.Slice(devices, func(i, j int) bool { return devices[i].Path < devices[j].Path })
+	for _, d := range devices {
+		b.WriteString("device ")
+		b.WriteString(d.Path)
+		b.WriteByte(' ')
+		b.WriteString(strconv.Itoa(d.GID))
+		b.WriteByte('\n')
+	}
+	sum := sha256.Sum256([]byte(b.String()))
+	return hex.EncodeToString(sum[:])
+}
+
+// EmptyDigest is Digest of an empty grant — also the value used when a
+// container has no agentbox.grants-digest label (design 02 §15.4).
+func EmptyDigest() string { return Digest(Grant{}) }

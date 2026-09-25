@@ -4,14 +4,18 @@ package container
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/fslock"
+	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
@@ -131,6 +135,10 @@ case "$1" in
     echo "$@" >> "$dir/calls"; touch "$dir/created"; echo "cid123" ;;
   start)
     echo "$@" >> "$dir/calls" ;;
+  exec)
+    echo "$@" >> "$dir/calls" ;;
+  rm)
+    echo "$@" >> "$dir/calls"; rm -f "$dir/created" ;;
 esac
 exit 0
 `
@@ -143,6 +151,7 @@ func ensureInspectJSON(name, id, root string) string {
 
 func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	fakeReaper(t)
 	root := "/Users/alice/src/demo-app"
 	id := workspace.ID(root, "default")
@@ -190,6 +199,19 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 	}
 	if !strings.Contains(string(meta), `"workspaceId": "`+id+`"`) {
 		t.Fatalf("container.json = %s", meta)
+	}
+	if !strings.Contains(string(meta), `"sudo": true`) {
+		t.Fatalf("container.json missing sudo: %s", meta)
+	}
+	if _, err := os.Stat(filepath.Join(paths.RunDir(name), grants.SnapshotName)); err != nil {
+		t.Fatalf("grants.json: %v", err)
+	}
+	if runtime.GOOS == "linux" {
+		if !strings.Contains(string(calls), "exec -u 0") || !strings.Contains(string(calls), "--ensure-user") {
+			t.Errorf("linux create must run ensure-user:\n%s", calls)
+		}
+	} else if strings.Contains(string(calls), "--ensure-user") {
+		t.Errorf("ensure-user is linux-only:\n%s", calls)
 	}
 
 	// Second call must reuse the running container — no second create.
@@ -339,6 +361,7 @@ exit 1
 // one docker create, serialized by the provisioning flock.
 func TestEnsureConcurrentCreatesOnce(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	fakeReaper(t)
 	root := "/Users/alice/src/demo-app"
 	id := workspace.ID(root, "default")
@@ -370,13 +393,14 @@ func TestEnsureConcurrentCreatesOnce(t *testing.T) {
 
 func TestCreateArgsLayout(t *testing.T) {
 	args := createArgs("proj-managed-abc", "/Users/alice/src/proj", "default",
-		"id123", "img:tag", "sha256:x", "/host/run/proj-managed-abc")
+		"id123", "img:tag", "sha256:x", "/host/run/proj-managed-abc", grants.Grant{})
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"create --name proj-managed-abc --init",
 		"--label agentbox.managed=true",
 		"--label agentbox.workspace-id=id123",
 		"--label agentbox.image-digest=sha256:x",
+		"--label agentbox.grants-digest=" + grants.EmptyDigest(),
 		"-e HOME=/home/agent",
 		"-e AGENTBOX_MANAGED=1",
 		"-e AGENTBOX_WORKSPACE=/Users/alice/src/proj",
@@ -388,5 +412,264 @@ func TestCreateArgsLayout(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("createArgs missing %q:\n%s", want, joined)
 		}
+	}
+}
+
+func TestCreateArgsGrantMountsAndDevices(t *testing.T) {
+	g := grants.Grant{
+		Mounts: []grants.Mount{
+			{Path: "/opt/Xilinx", Mode: grants.MountModeRO},
+			{Path: "/opt/tools", Mode: grants.MountModeRW},
+		},
+		Devices: []grants.Device{
+			{Path: "/dev/ttyUSB0", GID: 20},
+			{Path: "/dev/ttyUSB1", GID: 20},
+		},
+	}
+	args := createArgs("n", "/ws", "default", "id", "img", "dig", "/run", g)
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"-v /opt/Xilinx:/opt/Xilinx:ro",
+		"-v /opt/tools:/opt/tools",
+		"--device /dev/ttyUSB0",
+		"--device /dev/ttyUSB1",
+		"--label agentbox.grants-digest=" + grants.Digest(g),
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("createArgs missing %q:\n%s", want, joined)
+		}
+	}
+	if os.Getgid() == 20 {
+		if strings.Contains(joined, "--group-add 20") {
+			t.Errorf("group-add must skip the primary gid:\n%s", joined)
+		}
+	} else if strings.Count(joined, "--group-add 20") != 1 {
+		t.Errorf("group-add should be deduped:\n%s", joined)
+	}
+}
+
+func TestEnsureCreateIncludesGrantMount(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	fakeReaper(t)
+	root := "/home/alice/src/fpga-proj"
+	id := workspace.ID(root, "default")
+	name := workspace.ContainerName(root, "default")
+	mount := grantMountFixture(t)
+	path := grants.FilePath(root, "default")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	doc := "workspace = \"" + root + "\"\n\n[[mount]]\npath = \"" + mount + "\"\n"
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeDocker(t, ensureStub(ensureInspectJSON(name, id, root)))
+	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	calls, err := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "-v " + mount + ":" + mount + ":ro"
+	if !strings.Contains(string(calls), want) {
+		t.Fatalf("create missing %q:\n%s", want, calls)
+	}
+	if !strings.Contains(string(calls), "--label agentbox.grants-digest=") {
+		t.Fatalf("create missing grants-digest:\n%s", calls)
+	}
+}
+
+func grantMountFixture(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	if dirs := platform.DockerShareableDirs(); len(dirs) > 0 {
+		base = filepath.Join("/tmp", "agentbox-grant-ctr-test")
+		if err := os.MkdirAll(base, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(base) })
+		dir, err := os.MkdirTemp(base, "m")
+		if err != nil {
+			t.Fatal(err)
+		}
+		base = dir
+	}
+	canon, err := workspace.Canonicalize(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return canon
+}
+
+func TestEnsureRejectsInvalidGrant(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	fakeReaper(t)
+	root := "/home/alice/src/fpga-proj"
+	path := grants.FilePath(root, "default")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("workspace = \"/other\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeDocker(t, ensureStub(ensureInspectJSON("x", "y", root)))
+	_, _, err := Ensure(root, "default", "img:tag", io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "workspace grant") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRecreateRemovesThenCreates(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	fakeReaper(t)
+	root := "/Users/alice/src/demo-app"
+	id := workspace.ID(root, "default")
+	name := workspace.ContainerName(root, "default")
+	fakeDocker(t, ensureStub(ensureInspectJSON(name, id, root)))
+
+	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var progress bytes.Buffer
+	c, err := Recreate(root, "default", "img:tag", &progress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Name != name {
+		t.Fatalf("name = %s", c.Name)
+	}
+	if !strings.Contains(progress.String(), "sudo will be lost") {
+		t.Fatalf("progress = %q", progress.String())
+	}
+	calls, err := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(calls), "create ") != 2 {
+		t.Fatalf("want 2 creates:\n%s", calls)
+	}
+	if !strings.Contains(string(calls), "rm -f") {
+		t.Fatalf("want rm:\n%s", calls)
+	}
+}
+
+func TestRecreateRefusesActiveExec(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	fakeReaper(t)
+	root := "/Users/alice/src/demo-app"
+	id := workspace.ID(root, "default")
+	name := workspace.ContainerName(root, "default")
+	fakeDocker(t, ensureStub(ensureInspectJSON(name, id, root)))
+	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(paths.RunExecDir(name), "sess.lock")
+	unlock, err := fslock.Lock(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	_, err = Recreate(root, "default", "img:tag", io.Discard)
+	if !errors.Is(err, ErrActiveExec) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// ensureUserStub makes the stub's `docker exec` exit with code, as an
+// old or broken in-container agentbox-exec would.
+func ensureUserStub(inspectJSON string, code int) string {
+	return strings.Replace(ensureStub(inspectJSON),
+		"  exec)\n    echo \"$@\" >> \"$dir/calls\" ;;",
+		fmt.Sprintf("  exec)\n    echo \"$@\" >> \"$dir/calls\"; exit %d ;;", code), 1)
+}
+
+func TestEnsureOldWrapperKeepsContainer(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("ensure-user is linux-only")
+	}
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	fakeReaper(t)
+	root := "/home/alice/src/demo-app"
+	id := workspace.ID(root, "default")
+	name := workspace.ContainerName(root, "default")
+	fakeDocker(t, ensureUserStub(ensureInspectJSON(name, id, root), wrapperUsageExit))
+
+	var progress bytes.Buffer
+	c, created, err := Ensure(root, "default", "img:tag", &progress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created || c.Name != name {
+		t.Fatalf("Ensure = %v, created=%v", c, created)
+	}
+	if !strings.Contains(progress.String(), "agentbox image update") {
+		t.Fatalf("progress = %q", progress.String())
+	}
+	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
+	if strings.Contains(string(calls), "rm ") {
+		t.Fatalf("old wrapper must not remove the container:\n%s", calls)
+	}
+}
+
+func TestEnsureUserFailureRemovesContainer(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("ensure-user is linux-only")
+	}
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	fakeReaper(t)
+	root := "/home/alice/src/demo-app"
+	id := workspace.ID(root, "default")
+	name := workspace.ContainerName(root, "default")
+	fakeDocker(t, ensureUserStub(ensureInspectJSON(name, id, root), 1))
+
+	_, _, err := Ensure(root, "default", "img:tag", io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "ensure-user") {
+		t.Fatalf("err = %v", err)
+	}
+	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
+	if !strings.Contains(string(calls), "rm -f") {
+		t.Fatalf("failed ensure-user must remove the container:\n%s", calls)
+	}
+}
+
+func TestRecreateInvalidGrantKeepsContainer(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	fakeReaper(t)
+	root := "/Users/alice/src/demo-app"
+	id := workspace.ID(root, "default")
+	name := workspace.ContainerName(root, "default")
+	fakeDocker(t, ensureStub(ensureInspectJSON(name, id, root)))
+	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	path := grants.FilePath(root, "default")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("workspace = \"/other\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := Recreate(root, "default", "img:tag", io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "workspace grant") {
+		t.Fatalf("err = %v", err)
+	}
+	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
+	if strings.Contains(string(calls), "rm ") {
+		t.Fatalf("invalid grant must not remove the container:\n%s", calls)
+	}
+	if _, err := os.Stat(filepath.Join(paths.RunDir(name), "container.json")); err != nil {
+		t.Fatalf("run dir must survive: %v", err)
 	}
 }

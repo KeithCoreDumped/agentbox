@@ -16,4 +16,5 @@ type Container struct {
 	Image         string `json:"image"`
 	HostPlatform  string `json:"hostPlatform"`
 	GuestPlatform string `json:"guestPlatform"`
+	Sudo          bool   `json:"sudo"`
 }

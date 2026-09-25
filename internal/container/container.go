@@ -18,10 +18,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
+	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/metadata"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
@@ -31,16 +33,21 @@ import (
 // Labels applied at docker create; agentbox.workspace-id is the discovery
 // key (design 02 §4).
 const (
-	LabelManaged     = "agentbox.managed"
-	LabelSchema      = "agentbox.schema"
-	LabelWorkspace   = "agentbox.workspace"
-	LabelWorkspaceID = "agentbox.workspace-id"
-	LabelProject     = "agentbox.project"
-	LabelProfile     = "agentbox.profile"
-	LabelImage       = "agentbox.image"
-	LabelImageDigest = "agentbox.image-digest"
-	LabelCreatedBy   = "agentbox.created-by"
+	LabelManaged      = "agentbox.managed"
+	LabelSchema       = "agentbox.schema"
+	LabelWorkspace    = "agentbox.workspace"
+	LabelWorkspaceID  = "agentbox.workspace-id"
+	LabelProject      = "agentbox.project"
+	LabelProfile      = "agentbox.profile"
+	LabelImage        = "agentbox.image"
+	LabelImageDigest  = "agentbox.image-digest"
+	LabelGrantsDigest = "agentbox.grants-digest"
+	LabelCreatedBy    = "agentbox.created-by"
 )
+
+// ErrActiveExec is returned by Recreate when an exec-id flock is still
+// held — a live session is using the container (design 02 §11).
+var ErrActiveExec = errors.New("workspace has an active session; stop it before recreating")
 
 // dockerBin names the docker CLI; tests point it at a stub.
 var dockerBin = "docker"
@@ -71,6 +78,16 @@ func (i Info) Profile() string { return i.Labels[LabelProfile] }
 
 // Running reports whether the container is in the running state.
 func (i Info) Running() bool { return i.State == "running" }
+
+// GrantsDigest is the grant snapshot recorded at create. A missing
+// label is the empty-grant digest so pre-grant containers do not go
+// stale on upgrade (design 02 §15.4).
+func (i Info) GrantsDigest() string {
+	if d, ok := i.Labels[LabelGrantsDigest]; ok {
+		return d
+	}
+	return grants.EmptyDigest()
+}
 
 // Find returns the container carrying label agentbox.workspace-id=id,
 // or nil when none exists. Discovery is by label, not name, so a user's
@@ -204,12 +221,23 @@ func Ensure(root, profile, imageTag string, progress io.Writer) (*Info, bool, er
 	id := workspace.ID(root, profile)
 	name := workspace.ContainerName(root, profile)
 
-	unlock, err := fslock.Lock(filepath.Join(paths.LocksDir(), id+".lock"))
+	unlock, err := lockProvision(id)
 	if err != nil {
-		return nil, false, fmt.Errorf("acquiring provisioning lock: %w", err)
+		return nil, false, err
 	}
 	defer unlock()
+	return ensureLocked(root, profile, id, name, imageTag, progress)
+}
 
+func lockProvision(workspaceID string) (func() error, error) {
+	unlock, err := fslock.Lock(filepath.Join(paths.LocksDir(), workspaceID+".lock"))
+	if err != nil {
+		return nil, fmt.Errorf("acquiring provisioning lock: %w", err)
+	}
+	return unlock, nil
+}
+
+func ensureLocked(root, profile, id, name, imageTag string, progress io.Writer) (*Info, bool, error) {
 	c, err := Find(id)
 	if err != nil {
 		return nil, false, err
@@ -232,13 +260,37 @@ func Ensure(root, profile, imageTag string, progress io.Writer) (*Info, bool, er
 		return c, false, nil
 	}
 
+	g, err := prepareCreate(root, profile, imageTag, progress)
+	if err != nil {
+		return nil, false, err
+	}
+	return createLocked(root, profile, id, name, imageTag, g, progress)
+}
+
+// prepareCreate loads the grant and makes sure the image is present —
+// everything create needs that can fail before docker is touched.
+// Grants are read only when creating; an existing container is reused
+// even if the grant file is now invalid (design 02 §15.4).
+func prepareCreate(root, profile, imageTag string, progress io.Writer) (grants.Grant, error) {
+	g, err := grants.Load(root, profile)
+	if err != nil {
+		return grants.Grant{}, fmt.Errorf("workspace grant: %w", err)
+	}
 	if err := ensureImage(imageTag, progress); err != nil {
+		return grants.Grant{}, err
+	}
+	return g, nil
+}
+
+func createLocked(root, profile, id, name, imageTag string, g grants.Grant, progress io.Writer) (*Info, bool, error) {
+	runDir := paths.RunDir(name)
+	if err := writeRunMetadata(runDir, root, profile, id, imageTag); err != nil {
 		return nil, false, err
 	}
-	if err := writeRunMetadata(paths.RunDir(name), root, profile, id, imageTag); err != nil {
+	if err := grants.WriteSnapshot(runDir, g); err != nil {
 		return nil, false, err
 	}
-	args := createArgs(name, root, profile, id, imageTag, ImageDigest(imageTag), paths.RunDir(name))
+	args := createArgs(name, root, profile, id, imageTag, ImageDigest(imageTag), runDir, g)
 	if _, err := runDocker(args...); err != nil {
 		// `docker create --name` is atomic; a name conflict means a
 		// racing agentbox won — re-query by label as the fallback
@@ -258,14 +310,95 @@ func Ensure(root, profile, imageTag string, progress io.Writer) (*Info, bool, er
 	if err := Start(name); err != nil {
 		return nil, false, err
 	}
-	c, err = Find(id)
+	if err := ensureContainerUser(name, progress); err != nil {
+		_ = Remove(name)
+		return nil, false, err
+	}
+	c, err := Find(id)
 	if err != nil {
 		return nil, false, err
 	}
-	if c != nil {
-		startReaper(c.Name, progress)
+	if c == nil {
+		return nil, false, fmt.Errorf("container %s was created but could not be found", name)
 	}
+	startReaper(c.Name, progress)
 	return c, true, nil
+}
+
+// Recreate deletes the workspace container (if any) and creates it
+// again under the current image, profile, and grant file (design 02 §11).
+// It refuses to run while an exec lock is held.
+func Recreate(root, profile, imageTag string, progress io.Writer) (*Info, error) {
+	if profile == "" {
+		profile = workspace.DefaultProfile
+	}
+	id := workspace.ID(root, profile)
+	name := workspace.ContainerName(root, profile)
+
+	unlock, err := lockProvision(id)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	c, err := Find(id)
+	if err != nil {
+		return nil, err
+	}
+	if c != nil {
+		held, err := heldExecLocks(c.Name)
+		if err != nil {
+			return nil, err
+		}
+		if len(held) > 0 {
+			return nil, ErrActiveExec
+		}
+		// Validate the grant and ready the image before removing, so a
+		// bad grant file or a failed pull leaves the old container.
+		g, err := prepareCreate(root, profile, imageTag, progress)
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(progress, "agentbox: recreating %s; packages installed inside the container with sudo will be lost\n", c.Name)
+		if err := Remove(c.ID); err != nil {
+			return nil, err
+		}
+		_ = os.RemoveAll(paths.RunDir(c.Name))
+		info, _, err := createLocked(root, profile, id, name, imageTag, g, progress)
+		return info, err
+	}
+	info, _, err := ensureLocked(root, profile, id, name, imageTag, progress)
+	return info, err
+}
+
+// heldExecLocks returns exec-id lock files under run/<container>/exec/
+// that are currently held by a live session.
+func heldExecLocks(containerName string) ([]string, error) {
+	dir := paths.RunExecDir(containerName)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var held []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".lock") {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		unlock, acquired, err := fslock.TryLock(path)
+		if err != nil {
+			return nil, err
+		}
+		if !acquired {
+			held = append(held, e.Name())
+			continue
+		}
+		_ = unlock()
+	}
+	return held, nil
 }
 
 // createArgs builds the `docker create` invocation of design 02 §6:
@@ -273,7 +406,7 @@ func Ensure(root, profile, imageTag string, progress io.Writer) (*Info, bool, er
 // workspace + run-dir bind mounts, the per-profile home volume, and
 // `sleep infinity` as the long-lived main process. --user is set only
 // where the platform requires it (Linux).
-func createArgs(name, root, profile, id, imageTag, digest, runDir string) []string {
+func createArgs(name, root, profile, id, imageTag, digest, runDir string, g grants.Grant) []string {
 	project := workspace.Project(root)
 	args := []string{"create", "--name", name, "--init"}
 	for _, l := range [][2]string{
@@ -285,6 +418,7 @@ func createArgs(name, root, profile, id, imageTag, digest, runDir string) []stri
 		{LabelProfile, profile},
 		{LabelImage, imageTag},
 		{LabelImageDigest, digest},
+		{LabelGrantsDigest, grants.Digest(g)},
 		{LabelCreatedBy, "agentbox"},
 	} {
 		args = append(args, "--label", l[0]+"="+l[1])
@@ -309,9 +443,52 @@ func createArgs(name, root, profile, id, imageTag, digest, runDir string) []stri
 		// path, never /workspace (design 02 §1).
 		"-v", root+":"+root,
 		"-v", runDir+":"+paths.GuestRunDir,
-		"-v", "agentbox-home-"+profile+":/home/agent",
-		imageTag, "sleep", "infinity")
+		"-v", "agentbox-home-"+profile+":/home/agent")
+	for _, m := range g.Mounts {
+		spec := m.Path + ":" + m.Path
+		if m.Mode == grants.MountModeRO {
+			spec += ":ro"
+		}
+		args = append(args, "-v", spec)
+	}
+	primaryGID := os.Getgid()
+	seenGID := map[int]bool{}
+	for _, d := range g.Devices {
+		args = append(args, "--device", d.Path)
+		if d.GID == primaryGID || seenGID[d.GID] {
+			continue
+		}
+		seenGID[d.GID] = true
+		args = append(args, "--group-add", strconv.Itoa(d.GID))
+	}
+	args = append(args, imageTag, "sleep", "infinity")
 	return args
+}
+
+// ensureContainerUser runs agentbox-exec --ensure-user as root so sudo
+// can resolve the Linux --user uid (design 02 §6). macOS uses the image
+// default user and skips this. A wrapper that predates the flag (an old
+// local image: the rolling tag is only pulled when absent) answers with
+// its usage exit; the container is kept without sudo and a warning
+// points at `agentbox image update`. Any other failure is an error.
+func ensureContainerUser(nameOrID string, progress io.Writer) error {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	uid := strconv.Itoa(os.Getuid())
+	gid := strconv.Itoa(os.Getgid())
+	var stderr bytes.Buffer
+	cmd := exec.Command(dockerBin, "exec", "-u", "0", nameOrID, GuestExecBin, "--ensure-user", uid, gid)
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == wrapperUsageExit {
+			fmt.Fprintf(progress, "agentbox: warning: image agentbox-exec does not support --ensure-user; sudo is unavailable in %s until `agentbox image update` and `agentbox recreate`\n", nameOrID)
+			return nil
+		}
+		return fmt.Errorf("ensure-user: %w", dockerError(err, stderr.String()))
+	}
+	return nil
 }
 
 // writeRunMetadata writes container.json into the host run dir that is
@@ -335,6 +512,7 @@ func writeRunMetadata(runDir, root, profile, id, imageTag string) error {
 		Image:         imageTag,
 		HostPlatform:  runtime.GOOS,
 		GuestPlatform: "linux",
+		Sudo:          true,
 	}
 	data, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
@@ -459,6 +637,36 @@ func auxProtocol(cmd *exec.Cmd) (int, error) {
 		return 0, fmt.Errorf("unexpected agentbox-exec %s output", auxfiles.ProtocolFlag)
 	}
 	return v, nil
+}
+
+// ImagePathExists reports whether guestPath exists in image
+// (`test -e`, agentbox doctor, design 02 §15.6). In-container non-zero
+// is "absent"; only docker-level failures are errors.
+func ImagePathExists(image, guestPath string) (bool, error) {
+	var stderr bytes.Buffer
+	cmd := exec.Command(dockerBin, "run", "--rm", image, "sh", "-c", `test -e "$1"`, "sh", guestPath)
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if cause := DockerExitCause(exitErr.ExitCode(), stderr.String(), ""); cause != "" {
+				return false, errors.New("docker: " + cause)
+			}
+			return false, nil
+		}
+		return false, dockerError(err, stderr.String())
+	}
+	return true, nil
+}
+
+// ImageGlibc returns `getconf GNU_LIBC_VERSION` from image (doctor,
+// design 02 §15.5).
+func ImageGlibc(image string) (string, error) {
+	out, err := runDocker("run", "--rm", image, "getconf", "GNU_LIBC_VERSION")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // ImageHasCommand reports whether command resolves on the image's PATH

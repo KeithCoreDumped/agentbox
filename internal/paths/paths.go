@@ -28,6 +28,12 @@ func ConfigDir() string {
 	return filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "agentbox")
 }
 
+// WorkspacesConfigDir is ConfigDir()/workspaces, the per-workspace grant
+// files (design 02 §15, 04 §1).
+func WorkspacesConfigDir() string {
+	return filepath.Join(ConfigDir(), "workspaces")
+}
+
 // StateDir is ~/.local/state/agentbox ($XDG_STATE_HOME/agentbox).
 func StateDir() string {
 	return filepath.Join(xdg("XDG_STATE_HOME", filepath.Join(".local", "state")), "agentbox")

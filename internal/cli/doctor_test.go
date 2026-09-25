@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -442,5 +444,168 @@ esac
 	}
 	if !strings.Contains(out.String(), "stale") {
 		t.Fatalf("same-tag digest change must mark stale:\n%s", out.String())
+	}
+}
+
+func TestDoctorGrantFileError(t *testing.T) {
+	setupDoctor(t, "2.0.5 (Claude Code)", "2.0.5 (Claude Code)", false)
+	root := t.TempDir()
+	canonical, err := workspace.Canonicalize(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Manage(canonical, workspace.DefaultProfile); err != nil {
+		t.Fatal(err)
+	}
+	path := grants.FilePath(canonical, workspace.DefaultProfile)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("workspace = \"/nope\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if code := Run([]string{"doctor"}, &out, &out); code != 1 {
+		t.Fatalf("doctor exit = %d, want 1:\n%s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "grant ") || !strings.Contains(out.String(), "[fail]") {
+		t.Fatalf("want grant failure:\n%s", out.String())
+	}
+}
+
+func TestDoctorOrphanGrantFile(t *testing.T) {
+	setupDoctor(t, "2.0.5 (Claude Code)", "2.0.5 (Claude Code)", false)
+	dir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "agentbox", "workspaces")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	orphan := filepath.Join(dir, "oldproj-deadbeef.toml")
+	if err := os.WriteFile(orphan, []byte("workspace = \"/old\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if code := Run([]string{"doctor"}, &out, &out); code != 0 {
+		t.Fatalf("orphan is a warning, exit = %d:\n%s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "orphan grant file") {
+		t.Fatalf("want orphan warning:\n%s", out.String())
+	}
+}
+
+func TestDoctorGrantParses(t *testing.T) {
+	setupDoctor(t, "2.0.5 (Claude Code)", "2.0.5 (Claude Code)", false)
+	root := t.TempDir()
+	canonical, err := workspace.Canonicalize(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Manage(canonical, workspace.DefaultProfile); err != nil {
+		t.Fatal(err)
+	}
+	mount := doctorMountFixture(t)
+	path := grants.FilePath(canonical, workspace.DefaultProfile)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	doc := "workspace = \"" + canonical + "\"\n\n[[mount]]\npath = \"" + mount + "\"\n"
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	_ = Run([]string{"doctor"}, &out, &out)
+	if !strings.Contains(out.String(), "grant "+path+" parses") {
+		t.Fatalf("want grant parse ok:\n%s", out.String())
+	}
+}
+
+func doctorMountFixture(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	if dirs := platform.DockerShareableDirs(); len(dirs) > 0 {
+		base = filepath.Join("/tmp", "agentbox-grant-doctor-test")
+		if err := os.MkdirAll(base, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(base) })
+		dir, err := os.MkdirTemp(base, "m")
+		if err != nil {
+			t.Fatal(err)
+		}
+		base = dir
+	}
+	canon, err := workspace.Canonicalize(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return canon
+}
+
+func TestReplacedMounts(t *testing.T) {
+	parent := t.TempDir()
+	src := filepath.Join(parent, "toolchain")
+	if err := os.Mkdir(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runDir := t.TempDir()
+	g := grants.Grant{Mounts: []grants.Mount{{Path: src, Mode: grants.MountModeRO}}}
+	if err := grants.WriteSnapshot(runDir, g); err != nil {
+		t.Fatal(err)
+	}
+	if got := replacedMounts(runDir); len(got) != 0 {
+		t.Fatalf("unchanged source reported replaced: %v", got)
+	}
+	// Swap the directory for a new one at the same path, as an unpacked
+	// toolchain upgrade would.
+	if err := os.Rename(src, src+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := replacedMounts(runDir); len(got) != 1 || got[0] != src {
+		t.Fatalf("replacedMounts = %v, want [%s]", got, src)
+	}
+	if got := replacedMounts(t.TempDir()); got != nil {
+		t.Fatalf("missing snapshot must report none: %v", got)
+	}
+}
+
+func TestParseGlibc(t *testing.T) {
+	for _, tc := range []struct {
+		in           string
+		major, minor int
+		ok           bool
+	}{
+		{"glibc 2.36", 2, 36, true},
+		{"glibc 2.39\n", 2, 39, true},
+		{"2.28", 2, 28, true},
+		{"glibc 2.35-0ubuntu3", 2, 35, true},
+		{"glibc", 0, 0, false},
+		{"musl", 0, 0, false},
+	} {
+		major, minor, ok := parseGlibc(tc.in)
+		if ok != tc.ok || (ok && (major != tc.major || minor != tc.minor)) {
+			t.Errorf("parseGlibc(%q) = %d, %d, %v", tc.in, major, minor, ok)
+		}
+	}
+}
+
+func TestGlibcNewer(t *testing.T) {
+	for _, tc := range []struct {
+		host, image string
+		want        bool
+	}{
+		{"glibc 2.39", "glibc 2.36", true},
+		{"glibc 2.36", "glibc 2.36", false},
+		{"glibc 2.31", "glibc 2.36", false},
+		{"glibc 3.0", "glibc 2.36", true},
+		{"garbage", "glibc 2.36", false},
+	} {
+		if got := glibcNewer(tc.host, tc.image); got != tc.want {
+			t.Errorf("glibcNewer(%q, %q) = %v, want %v", tc.host, tc.image, got, tc.want)
+		}
 	}
 }

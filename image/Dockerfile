@@ -4,13 +4,18 @@
 # only via `agentbox image update`.
 FROM node:22-bookworm-slim
 
+# sudo is the in-container root path for installing toolchain libs
+# (design 02 §6); NOPASSWD is unconditional and has no off switch.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         git \
         openssh-client \
         tini \
-    && rm -rf /var/lib/apt/lists/*
+        sudo \
+    && rm -rf /var/lib/apt/lists/* \
+    && printf 'ALL ALL=(ALL:ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/agentbox \
+    && chmod 0440 /etc/sudoers.d/agentbox
 
 # Real CLIs plus the statusLine tool; the image must never contain
 # agentbox shims (design 01 §4). ccstatusline is version-pinned like the

@@ -1,0 +1,75 @@
+package grants
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
+)
+
+// SnapshotMount is one mount as recorded at docker create, including the
+// source (dev, inode) doctor compares against the live host (design 02 §15.4).
+type SnapshotMount struct {
+	Path  string `json:"path"`
+	Mode  string `json:"mode"`
+	Dev   uint64 `json:"dev"`
+	Inode uint64 `json:"inode"`
+}
+
+// SnapshotDevice is one device as recorded at docker create.
+type SnapshotDevice struct {
+	Path string `json:"path"`
+	GID  int    `json:"gid"`
+}
+
+// Snapshot is run/<container>/grants.json.
+type Snapshot struct {
+	Digest  string           `json:"digest"`
+	Mounts  []SnapshotMount  `json:"mounts"`
+	Devices []SnapshotDevice `json:"devices,omitempty"`
+}
+
+// SnapshotOf records g plus live (dev, inode) of each mount source.
+func SnapshotOf(g Grant) (Snapshot, error) {
+	s := Snapshot{Digest: Digest(g)}
+	for _, m := range g.Mounts {
+		dev, ino, err := FileIdent(m.Path)
+		if err != nil {
+			return Snapshot{}, fmt.Errorf("stat mount %q: %w", m.Path, err)
+		}
+		s.Mounts = append(s.Mounts, SnapshotMount{Path: m.Path, Mode: m.Mode, Dev: dev, Inode: ino})
+	}
+	for _, d := range g.Devices {
+		s.Devices = append(s.Devices, SnapshotDevice{Path: d.Path, GID: d.GID})
+	}
+	return s, nil
+}
+
+// WriteSnapshot writes grants.json into the container run dir.
+func WriteSnapshot(runDir string, g Grant) error {
+	s, err := SnapshotOf(g)
+	if err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return atomicfile.Write(filepath.Join(runDir, SnapshotName), data, 0o600)
+}
+
+// ReadSnapshot loads grants.json from a container run dir.
+func ReadSnapshot(runDir string) (Snapshot, error) {
+	data, err := os.ReadFile(filepath.Join(runDir, SnapshotName))
+	if err != nil {
+		return Snapshot{}, err
+	}
+	var s Snapshot
+	if err := json.Unmarshal(data, &s); err != nil {
+		return Snapshot{}, fmt.Errorf("parsing %s: %w", SnapshotName, err)
+	}
+	return s, nil
+}

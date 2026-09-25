@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -150,4 +152,185 @@ esac
 	if want := "exec -i -w " + canonicalSubdir; !strings.Contains(string(got), want) {
 		t.Fatalf("docker args = %q, want %q", got, want)
 	}
+}
+
+func TestListMarksGrantDigestStale(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	root := t.TempDir()
+	canonical, err := workspace.Canonicalize(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Manage(canonical, workspace.DefaultProfile); err != nil {
+		t.Fatal(err)
+	}
+	mount := cliMountFixture(t)
+	path := grants.FilePath(canonical, workspace.DefaultProfile)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	doc := "workspace = \"" + canonical + "\"\n\n[[mount]]\npath = \"" + mount + "\"\n"
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	id := workspace.ID(canonical, workspace.DefaultProfile)
+	name := workspace.ContainerName(canonical, workspace.DefaultProfile)
+	dockerDir := t.TempDir()
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.image":"ghcr.io/keithcoredumped/agentbox-base:dev"}}}]`,
+		name, id, canonical)
+	stub := fmt.Sprintf(`#!/bin/sh
+case "$1" in
+  ps) printf 'cid123\n' ;;
+  inspect) printf '%%s\n' '%s' ;;
+esac
+`, inspect)
+	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dockerDir)
+
+	var out, errb bytes.Buffer
+	if code := Run([]string{"list"}, &out, &errb); code != 0 {
+		t.Fatalf("list exit = %d, stderr = %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "stale-grant") {
+		t.Fatalf("grant digest mismatch must mark stale-grant:\n%s", out.String())
+	}
+}
+
+func TestListMarksGrantFileError(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+
+	root := t.TempDir()
+	canonical, err := workspace.Canonicalize(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Manage(canonical, workspace.DefaultProfile); err != nil {
+		t.Fatal(err)
+	}
+	path := grants.FilePath(canonical, workspace.DefaultProfile)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("workspace = \"/other\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errb bytes.Buffer
+	if code := Run([]string{"list"}, &out, &errb); code != 0 {
+		t.Fatalf("list exit = %d, stderr = %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "grant-error") {
+		t.Fatalf("want grant-error:\n%s", out.String())
+	}
+}
+
+func TestInspectShowsGrant(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+
+	root := t.TempDir()
+	canonical, err := workspace.Canonicalize(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Manage(canonical, workspace.DefaultProfile); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errb bytes.Buffer
+	if code := Run([]string{"inspect", root}, &out, &errb); code != 0 {
+		t.Fatalf("inspect exit = %d, stderr = %s", code, errb.String())
+	}
+	grantPath := grants.FilePath(canonical, workspace.DefaultProfile)
+	for _, want := range []string{
+		"grant file:", grantPath,
+		"grant present:", "no",
+		"current digest:", grants.EmptyDigest(),
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("inspect output missing %q:\n%s", want, out.String())
+		}
+	}
+}
+
+func TestRecreateCLI(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+
+	root := t.TempDir()
+	canonical, err := workspace.Canonicalize(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Manage(canonical, workspace.DefaultProfile); err != nil {
+		t.Fatal(err)
+	}
+	id := workspace.ID(canonical, workspace.DefaultProfile)
+	name := workspace.ContainerName(canonical, workspace.DefaultProfile)
+	dockerDir := t.TempDir()
+	created := filepath.Join(t.TempDir(), "created")
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}}}]`,
+		name, id, canonical)
+	stub := fmt.Sprintf(`#!/bin/sh
+case "$1" in
+  ps) [ -f '%[1]s' ] && echo cid123 ;;
+  inspect)
+    if [ -f '%[1]s' ]; then printf '%%s\n' '%[2]s'; else exit 1; fi ;;
+  image) [ "$3" = "--format" ] && echo sha256:x ;;
+  create) : > '%[1]s' ;;
+  start|exec) ;;
+  rm) rm -f '%[1]s' ;;
+esac
+exit 0
+`, created, inspect)
+	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dockerDir)
+
+	var out, errb bytes.Buffer
+	if code := Run([]string{"start", root}, &out, &errb); code != 0 {
+		t.Fatalf("start exit = %d, stderr = %s", code, errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := Run([]string{"recreate", root}, &out, &errb); code != 0 {
+		t.Fatalf("recreate exit = %d, stderr = %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "recreated") {
+		t.Fatalf("stdout = %q", out.String())
+	}
+	if !strings.Contains(errb.String(), "sudo will be lost") {
+		t.Fatalf("stderr = %q", errb.String())
+	}
+}
+
+func cliMountFixture(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	if dirs := platform.DockerShareableDirs(); len(dirs) > 0 {
+		base = filepath.Join("/tmp", "agentbox-grant-cli-test")
+		if err := os.MkdirAll(base, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(base) })
+		dir, err := os.MkdirTemp(base, "m")
+		if err != nil {
+			t.Fatal(err)
+		}
+		base = dir
+	}
+	canon, err := workspace.Canonicalize(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return canon
 }

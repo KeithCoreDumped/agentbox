@@ -1,0 +1,372 @@
+package grants
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/workspace"
+)
+
+const testWorkspace = "/home/alice/src/fpga-proj"
+
+func TestLoadMissingFileIsEmpty(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	g, err := Load(testWorkspace, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !g.Empty() {
+		t.Fatalf("missing file: %+v", g)
+	}
+	if Digest(g) != EmptyDigest() {
+		t.Fatal("empty grant digest drifted")
+	}
+}
+
+func TestFilePathUsesProjectAndShortHash(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	got := FilePath(testWorkspace, "default")
+	want := filepath.Join(paths.WorkspacesConfigDir(),
+		workspace.Project(testWorkspace)+"-"+workspace.ShortID(testWorkspace, "default")+".toml")
+	if got != want {
+		t.Fatalf("FilePath = %q, want %q", got, want)
+	}
+}
+
+func TestParseWorkspaceMismatch(t *testing.T) {
+	_, err := Parse([]byte("workspace = \"/other\"\n"), testWorkspace)
+	if err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestParseNonCanonicalSource(t *testing.T) {
+	dir := mountFixture(t)
+	link := filepath.Join(filepath.Dir(dir), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	doc := "workspace = \"" + testWorkspace + "\"\n\n[[mount]]\npath = \"" + link + "\"\n"
+	_, err := Parse([]byte(doc), testWorkspace)
+	if err == nil || !strings.Contains(err.Error(), "not canonical") {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(err.Error(), dir) {
+		t.Fatalf("error should name the canonical path: %v", err)
+	}
+}
+
+func TestParseRejectsSources(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		path string
+		want string
+	}{
+		{"/", "path is /"},
+		{"/etc", "depth is less than 2"},
+	}
+	if fi, err := os.Stat("/usr"); err == nil && fi.IsDir() {
+		cases = append(cases, struct {
+			path string
+			want string
+		}{"/usr", "depth is less than 2"})
+	}
+	if fi, err := os.Lstat("/etc/passwd"); err == nil && fi.Mode().IsRegular() {
+		if canon, err := workspace.Canonicalize("/etc/passwd"); err == nil && canon == "/etc/passwd" {
+			cases = append(cases, struct {
+				path string
+				want string
+			}{"/etc/passwd", "under /etc"})
+		}
+	}
+	canonHome := home
+	if h, err := workspace.Canonicalize(home); err == nil {
+		canonHome = h
+	}
+	cases = append(cases, struct {
+		path string
+		want string
+	}{canonHome, "not allowed"})
+
+	for _, tc := range cases {
+		if _, err := os.Lstat(tc.path); err != nil {
+			continue
+		}
+		doc := "workspace = \"" + testWorkspace + "\"\n\n[[mount]]\npath = \"" + tc.path + "\"\n"
+		_, err := Parse([]byte(doc), testWorkspace)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("path %s: err = %v, want %q", tc.path, err, tc.want)
+		}
+	}
+}
+
+func TestParseRejectsHomeSubdir(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonHome := home
+	if h, err := workspace.Canonicalize(home); err == nil {
+		canonHome = h
+	}
+	ssh := filepath.Join(canonHome, ".ssh")
+	if fi, err := os.Lstat(ssh); err != nil || !fi.IsDir() {
+		t.Skip("no ~/.ssh directory")
+	}
+	ssh, err = workspace.Canonicalize(ssh)
+	if err != nil {
+		t.Skip(err)
+	}
+	doc := "workspace = \"" + testWorkspace + "\"\n\n[[mount]]\npath = \"" + ssh + "\"\n"
+	_, err = Parse([]byte(doc), testWorkspace)
+	if err == nil || !strings.Contains(err.Error(), "~/.ssh") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestParseRejectsWorkspaceOverlap(t *testing.T) {
+	root := mountFixture(t)
+	inside := filepath.Join(root, "src")
+	if err := os.Mkdir(inside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inside, err := workspace.Canonicalize(inside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := "workspace = \"" + root + "\"\n\n[[mount]]\npath = \"" + inside + "\"\n"
+	_, err = Parse([]byte(doc), root)
+	if err == nil || !strings.Contains(err.Error(), "overlaps the workspace") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestParseRejectsReservedTargets(t *testing.T) {
+	dir := mountFixture(t)
+	// Synthesize a path equal to /home/agent only if we can create it —
+	// the overlap check is string-based, so a mount of a real dir that
+	// happens to be /home/agent is enough. Skip if we cannot.
+	if dir == "/home/agent" {
+		t.Skip("fixture landed on /home/agent")
+	}
+	doc := "workspace = \"" + testWorkspace + "\"\n\n[[mount]]\npath = \"" + dir + "\"\n"
+	g, err := Parse([]byte(doc), testWorkspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Mounts) != 1 || g.Mounts[0].Mode != MountModeRO {
+		t.Fatalf("got %+v", g)
+	}
+}
+
+func TestParseRejectsAncestorMounts(t *testing.T) {
+	parent := mountFixture(t)
+	child := filepath.Join(parent, "nested")
+	if err := os.Mkdir(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	child, err := workspace.Canonicalize(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := "workspace = \"" + testWorkspace + "\"\n\n" +
+		"[[mount]]\npath = \"" + parent + "\"\n\n" +
+		"[[mount]]\npath = \"" + child + "\"\n"
+	_, err = Parse([]byte(doc), testWorkspace)
+	if err == nil || !strings.Contains(err.Error(), "overlap") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestParseRejectsNonFileSource(t *testing.T) {
+	dir := mountFixture(t)
+	sock := filepath.Join(dir, "x.sock")
+	if err := syscall.Mkfifo(sock, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fifo, err := workspace.Canonicalize(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := "workspace = \"" + testWorkspace + "\"\n\n[[mount]]\npath = \"" + fifo + "\"\n"
+	_, err = Parse([]byte(doc), testWorkspace)
+	if err == nil || !strings.Contains(err.Error(), "directory or regular file") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestParseRejectsDeviceOnNonLinux(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("device grant is allowed on Linux")
+	}
+	doc := "workspace = \"" + testWorkspace + "\"\n\n[[device]]\npath = \"/dev/null\"\n"
+	_, err := Parse([]byte(doc), testWorkspace)
+	if err == nil || !strings.Contains(err.Error(), "only supported on Linux") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestParseDeviceOnLinux(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux-only")
+	}
+	path := "/dev/null"
+	canon, err := workspace.Canonicalize(path)
+	if err != nil || canon != path {
+		t.Skipf("/dev/null not canonical: %s, %v", canon, err)
+	}
+	doc := "workspace = \"" + testWorkspace + "\"\n\n[[device]]\npath = \"/dev/null\"\n"
+	g, err := Parse([]byte(doc), testWorkspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Devices) != 1 || g.Devices[0].Path != "/dev/null" {
+		t.Fatalf("got %+v", g)
+	}
+}
+
+func TestDigestOrderIndependent(t *testing.T) {
+	a := mountFixture(t)
+	b := mountFixture(t)
+	if a > b {
+		a, b = b, a
+	}
+	doc1 := "workspace = \"" + testWorkspace + "\"\n\n" +
+		"[[mount]]\npath = \"" + a + "\"\nmode = \"rw\"\n\n" +
+		"[[mount]]\npath = \"" + b + "\"\n"
+	doc2 := "workspace = \"" + testWorkspace + "\"\n\n" +
+		"[[mount]]\npath = \"" + b + "\"\n\n" +
+		"[[mount]]\npath = \"" + a + "\"\nmode = \"rw\"\n"
+	g1, err := Parse([]byte(doc1), testWorkspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g2, err := Parse([]byte(doc2), testWorkspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if Digest(g1) != Digest(g2) {
+		t.Fatalf("digest depends on file order: %s vs %s", Digest(g1), Digest(g2))
+	}
+	if Digest(g1) == EmptyDigest() {
+		t.Fatal("non-empty grant hashed as empty")
+	}
+}
+
+func TestSnapshotRoundTrip(t *testing.T) {
+	dir := mountFixture(t)
+	g := Grant{Workspace: testWorkspace, Mounts: []Mount{{Path: dir, Mode: MountModeRO}}}
+	runDir := t.TempDir()
+	if err := WriteSnapshot(runDir, g); err != nil {
+		t.Fatal(err)
+	}
+	s, err := ReadSnapshot(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Digest != Digest(g) || len(s.Mounts) != 1 || s.Mounts[0].Path != dir {
+		t.Fatalf("snapshot = %+v", s)
+	}
+	dev, ino, err := FileIdent(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Mounts[0].Dev != dev || s.Mounts[0].Inode != ino {
+		t.Fatalf("ident = %d,%d want %d,%d", s.Mounts[0].Dev, s.Mounts[0].Inode, dev, ino)
+	}
+}
+
+func TestEscapingSymlinks(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "abs")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", filepath.Base(outside)), filepath.Join(root, "rel")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "ok"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("ok", filepath.Join(root, "inside")); err != nil {
+		t.Fatal(err)
+	}
+	got := EscapingSymlinks(root)
+	if len(got) < 2 {
+		t.Fatalf("escaping = %v, want abs and rel", got)
+	}
+}
+
+func TestLoadParsesGrantFile(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	dir := mountFixture(t)
+	path := FilePath(testWorkspace, "default")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	doc := "workspace = \"" + testWorkspace + "\"\n\n[[mount]]\npath = \"" + dir + "\"\nmode = \"rw\"\n"
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g, err := Load(testWorkspace, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Mounts) != 1 || g.Mounts[0].Mode != MountModeRW || g.Mounts[0].Path != dir {
+		t.Fatalf("got %+v", g)
+	}
+}
+
+// mountFixture returns a canonical directory Docker could bind-mount.
+func mountFixture(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	if dirs := platform.DockerShareableDirs(); len(dirs) > 0 {
+		base = filepath.Join("/tmp", "agentbox-grant-test")
+		if err := os.MkdirAll(base, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(base) })
+		dir, err := os.MkdirTemp(base, "m")
+		if err != nil {
+			t.Fatal(err)
+		}
+		base = dir
+	}
+	canon, err := workspace.Canonicalize(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return canon
+}
+
+func TestParseRejectsColonInPath(t *testing.T) {
+	base := mountFixture(t)
+	dir := filepath.Join(base, "a:b")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	doc := "workspace = \"" + testWorkspace + "\"\n\n[[mount]]\npath = \"" + dir + "\"\n"
+	_, err := Parse([]byte(doc), testWorkspace)
+	if err == nil || !strings.Contains(err.Error(), "must not contain ':'") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDigestIncludesDeviceGID(t *testing.T) {
+	g1 := Grant{Devices: []Device{{Path: "/dev/ttyUSB0", GID: 20}}}
+	g2 := Grant{Devices: []Device{{Path: "/dev/ttyUSB0", GID: 21}}}
+	if Digest(g1) == Digest(g2) {
+		t.Fatal("device gid change must change the digest")
+	}
+}

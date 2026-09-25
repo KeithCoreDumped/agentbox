@@ -13,6 +13,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
+	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
@@ -32,6 +33,7 @@ Usage:
   agentbox start [PATH]       create or start the workspace container
   agentbox stop [PATH]        stop the workspace container
   agentbox rm [PATH]          remove the workspace container
+  agentbox recreate [PATH]    rebuild the workspace container from current grants
   agentbox exec [PATH] -- CMD run a command inside the workspace container
   agentbox image pull|update  pull or update the managed image
   agentbox logs               show execution logs
@@ -66,6 +68,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdStop(args[1:], stdout, stderr)
 	case "rm":
 		return cmdRm(args[1:], stdout, stderr)
+	case "recreate":
+		return cmdRecreate(args[1:], stdout, stderr)
 	case "exec":
 		return cmdExec(args[1:], stdout, stderr)
 	case "image":
@@ -227,7 +231,10 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 		if c, ok := byID[workspace.ID(root, e.Profile)]; ok {
 			name, state = c.Name, c.State
 			notes = append(notes, staleNote(c, cfg, currentDigest)...)
+			notes = append(notes, grantNotes(c)...)
 			delete(byID, c.WorkspaceID())
+		} else {
+			notes = append(notes, grantFileNotes(root, e.Profile)...)
 		}
 		notes = append(notes, pathNote(root))
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", root, e.Profile, name, state, joinNotes(notes))
@@ -240,6 +247,7 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 	sort.Slice(leftover, func(i, j int) bool { return leftover[i].Name < leftover[j].Name })
 	for _, c := range leftover {
 		notes := append([]string{"unmanaged"}, staleNote(c, cfg, currentDigest)...)
+		notes = append(notes, grantNotes(c)...)
 		notes = append(notes, pathNote(c.Workspace()))
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", c.Workspace(), c.Profile(), c.Name, c.State, joinNotes(notes))
 	}
@@ -269,13 +277,38 @@ func staleNote(c container.Info, cfg config.Config, currentDigest string) []stri
 	return nil
 }
 
+// grantNotes compares the container's recorded grant digest with the
+// current file (design 02 §15.4). A missing label is the empty digest.
+// "stale-grant" stays distinct from the image "stale" so the user knows
+// `agentbox recreate` (not `image update`) is the fix.
+func grantNotes(c container.Info) []string {
+	g, err := grants.Load(c.Workspace(), c.Profile())
+	if err != nil {
+		return []string{"grant-error"}
+	}
+	if grants.Digest(g) != c.GrantsDigest() {
+		return []string{"stale-grant"}
+	}
+	return nil
+}
+
+// grantFileNotes reports a grant-file error when no container exists yet.
+func grantFileNotes(root, profile string) []string {
+	if _, err := grants.Load(root, profile); err != nil {
+		return []string{"grant-error"}
+	}
+	return nil
+}
+
 // joinNotes renders the NOTE column: non-empty notes comma-joined.
 func joinNotes(notes []string) string {
 	out := ""
+	seen := map[string]bool{}
 	for _, n := range notes {
-		if n == "" {
+		if n == "" || seen[n] {
 			continue
 		}
+		seen[n] = true
 		if out != "" {
 			out += ","
 		}
@@ -324,6 +357,20 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(tw, "run dir:\t%s\n", paths.RunDir(name))
 	fmt.Fprintf(tw, "configured image:\t%s\n", cfg.Image.Tag)
 
+	grantPath := grants.FilePath(root, entry.Profile)
+	fmt.Fprintf(tw, "grant file:\t%s\n", grantPath)
+	if _, err := os.Stat(grantPath); err == nil {
+		fmt.Fprintf(tw, "grant present:\tyes\n")
+	} else {
+		fmt.Fprintf(tw, "grant present:\tno\n")
+	}
+	g, gerr := grants.Load(root, entry.Profile)
+	if gerr != nil {
+		fmt.Fprintf(tw, "current digest:\terror: %v\n", gerr)
+	} else {
+		fmt.Fprintf(tw, "current digest:\t%s\n", grants.Digest(g))
+	}
+
 	c, err := container.Find(id)
 	switch {
 	case err != nil:
@@ -337,7 +384,8 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 		if digest := c.Labels[container.LabelImageDigest]; digest != "" {
 			fmt.Fprintf(tw, "image digest:\t%s\n", digest)
 		}
-		if notes := joinNotes(append(staleNote(*c, cfg, container.ImageDigest(cfg.Image.Tag)), pathNote(root))); notes != "" {
+		fmt.Fprintf(tw, "effective digest:\t%s\n", c.GrantsDigest())
+		if notes := joinNotes(append(append(staleNote(*c, cfg, container.ImageDigest(cfg.Image.Tag)), grantNotes(*c)...), pathNote(root))); notes != "" {
 			fmt.Fprintf(tw, "notes:\t%s\n", notes)
 		}
 	}
@@ -395,6 +443,10 @@ func cmdStart(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Agentbox: failed to start container: %v\n", err)
 		return 1
 	}
+	if c == nil {
+		fmt.Fprintf(stderr, "Agentbox: failed to start container\n")
+		return 1
+	}
 	if created {
 		fmt.Fprintf(stdout, "created and started %s\n", c.Name)
 	} else {
@@ -450,6 +502,36 @@ func cmdRm(args []string, stdout, stderr io.Writer) int {
 	}
 	_ = os.RemoveAll(paths.RunDir(c.Name))
 	fmt.Fprintf(stdout, "removed %s\n", c.Name)
+	return 0
+}
+
+// cmdRecreate implements `agentbox recreate [PATH]` (design 02 §11):
+// refuse while a session holds an exec lock, warn that sudo-installed
+// packages will be lost, then rm and create under the current grant.
+func cmdRecreate(args []string, stdout, stderr io.Writer) int {
+	root, _, entry, err := resolveManaged(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
+		return 1
+	}
+	cfg, cfgErr := config.Load()
+	if cfgErr != nil {
+		fmt.Fprintf(stderr, "Agentbox: cannot read config, using defaults: %v\n", cfgErr)
+	}
+	c, err := container.Recreate(root, entry.Profile, cfg.Image.Tag, stderr)
+	if err != nil {
+		if errors.Is(err, container.ErrActiveExec) {
+			fmt.Fprintf(stderr, "Agentbox: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stderr, "Agentbox: failed to recreate container: %v\n", err)
+		return 1
+	}
+	if c == nil {
+		fmt.Fprintf(stderr, "Agentbox: failed to recreate container\n")
+		return 1
+	}
+	fmt.Fprintf(stdout, "recreated %s\n", c.Name)
 	return 0
 }
 

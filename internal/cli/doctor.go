@@ -6,7 +6,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
@@ -14,10 +17,12 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/codexbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
+	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
 	"github.com/KeithCoreDumped/agentbox/internal/shim"
 	versionpkg "github.com/KeithCoreDumped/agentbox/internal/version"
+	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
 // managedCLIs are the CLIs agentbox can shim (design 00 §1).
@@ -166,7 +171,10 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 		d.auxProtocol(cfg)
 	}
 
-	// 10. Loopback proxies are withheld from managed sessions (design 03
+	// 10. Workspace grants (design 02 §15.6).
+	d.workspaceGrants(cfg, imagePresent)
+
+	// 11. Loopback proxies are withheld from managed sessions (design 03
 	// §2.2): the container would reach its own loopback, not the host
 	// proxy. Names only; values are never printed.
 	if dropped := session.DroppedLoopbackProxies(os.Environ(), cfg.Session.EnvPassthrough); len(dropped) > 0 {
@@ -329,6 +337,200 @@ func (d *doctor) auxFiles(cfg config.Config) {
 			d.ok("%s -> ~/%s will be snapshotted into sessions", host, f.Guest)
 		}
 	}
+}
+
+// workspaceGrants checks grant files, container digest drift, replaced
+// mount sources, image-path coverage, escaping symlinks, glibc, and
+// orphan grant files (design 02 §15.6).
+func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool) {
+	entries, err := workspace.Entries()
+	if err != nil {
+		d.warn("cannot read workspace state: %v", err)
+		entries = map[string]workspace.Entry{}
+	}
+	infos, _ := container.List()
+	byID := map[string]container.Info{}
+	for _, info := range infos {
+		byID[info.WorkspaceID()] = info
+	}
+
+	glibc := &glibcCheck{}
+	if runtime.GOOS == "linux" {
+		glibc.host, _ = hostGlibcVersion()
+	}
+
+	for root, e := range entries {
+		path := grants.FilePath(root, e.Profile)
+		_, statErr := os.Stat(path)
+		fileExists := statErr == nil
+		g, gerr := grants.Load(root, e.Profile)
+		c, hasContainer := byID[workspace.ID(root, e.Profile)]
+		digestMismatch := hasContainer && (gerr != nil || grants.Digest(g) != c.GrantsDigest())
+		if !fileExists && !digestMismatch {
+			continue
+		}
+		d.grantWorkspace(cfg, root, path, g, gerr, c, hasContainer, imagePresent, glibc)
+	}
+
+	listing, err := os.ReadDir(paths.WorkspacesConfigDir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		d.warn("cannot read %s: %v", paths.WorkspacesConfigDir(), err)
+		return
+	}
+	expected := map[string]bool{}
+	for root, e := range entries {
+		expected[filepath.Base(grants.FilePath(root, e.Profile))] = true
+	}
+	for _, f := range listing {
+		if f.IsDir() || !strings.HasSuffix(f.Name(), ".toml") {
+			continue
+		}
+		if expected[f.Name()] {
+			continue
+		}
+		d.warn("orphan grant file %s (no matching managed workspace)", filepath.Join(paths.WorkspacesConfigDir(), f.Name()))
+	}
+}
+
+func (d *doctor) grantWorkspace(cfg config.Config, root, path string, g grants.Grant, gerr error, c container.Info, hasContainer, imagePresent bool, glibc *glibcCheck) {
+	if gerr != nil {
+		d.fail("grant %s: %v", path, gerr)
+		return
+	}
+	d.ok("grant %s parses", path)
+	if hasContainer && grants.Digest(g) != c.GrantsDigest() {
+		d.warn("grant digest for %s does not match the container; run `agentbox recreate`", root)
+	}
+	if hasContainer {
+		for _, p := range replacedMounts(paths.RunDir(c.Name)) {
+			d.warn("grant mount %s source was replaced; run `agentbox recreate`", p)
+		}
+	}
+	if imagePresent {
+		for _, m := range g.Mounts {
+			exists, err := container.ImagePathExists(cfg.Image.Tag, m.Path)
+			if err != nil {
+				d.warn("cannot check whether grant mount %s exists in the image: %v", m.Path, err)
+				continue
+			}
+			if exists {
+				d.warn("grant mount %s covers a path that already exists in the image", m.Path)
+			}
+		}
+	}
+	for _, m := range g.Mounts {
+		fi, err := os.Lstat(m.Path)
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		if escaped := grants.EscapingSymlinks(m.Path); len(escaped) > 0 {
+			d.warn("grant mount %s contains symlink(s) pointing outside the mount: %s",
+				m.Path, strings.Join(escaped, ", "))
+		}
+	}
+	if len(g.Mounts) == 0 {
+		return
+	}
+	if runtime.GOOS == "darwin" {
+		d.warn("%s: macOS native binaries in grant mounts are Mach-O and will not run in the Linux container", root)
+	}
+	if runtime.GOOS != "linux" || !imagePresent {
+		return
+	}
+	hostGlibc := glibc.host
+	if hostGlibc == "" {
+		d.warn("cannot read host glibc version via getconf")
+		return
+	}
+	imgGlibc, err := glibc.image(cfg.Image.Tag)
+	if err != nil {
+		d.warn("cannot read image glibc version: %v", err)
+		return
+	}
+	if _, _, ok := parseGlibc(hostGlibc); !ok {
+		d.warn("cannot parse host glibc version %q", hostGlibc)
+		return
+	}
+	if _, _, ok := parseGlibc(imgGlibc); !ok {
+		d.warn("cannot parse image glibc version %q", imgGlibc)
+		return
+	}
+	if glibcNewer(hostGlibc, imgGlibc) {
+		d.warn("host %s is newer than image %s; binaries from grant mounts may fail with GLIBC_x.y not found", hostGlibc, imgGlibc)
+	} else {
+		d.ok("host glibc %s is compatible with image %s", hostGlibc, imgGlibc)
+	}
+}
+
+// replacedMounts lists grant mount sources whose (dev, inode) no longer
+// match the create-time snapshot in runDir: the bind mount still points
+// at the old directory (design 02 §15.4). A missing snapshot reports none.
+func replacedMounts(runDir string) []string {
+	snap, err := grants.ReadSnapshot(runDir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, m := range snap.Mounts {
+		dev, ino, err := grants.FileIdent(m.Path)
+		if err != nil || dev != m.Dev || ino != m.Inode {
+			out = append(out, m.Path)
+		}
+	}
+	return out
+}
+
+// glibcCheck holds the host glibc version and memoizes the image's, so
+// one doctor run starts at most one container for it however many
+// workspaces have grant mounts.
+type glibcCheck struct {
+	host     string
+	img      string
+	imgErr   error
+	imgFetch bool
+}
+
+func (g *glibcCheck) image(tag string) (string, error) {
+	if !g.imgFetch {
+		g.img, g.imgErr = container.ImageGlibc(tag)
+		g.imgFetch = true
+	}
+	return g.img, g.imgErr
+}
+
+func hostGlibcVersion() (string, error) {
+	out, err := exec.Command("getconf", "GNU_LIBC_VERSION").Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func glibcNewer(host, image string) bool {
+	hm, hn, hok := parseGlibc(host)
+	im, in, iok := parseGlibc(image)
+	if !hok || !iok {
+		return false
+	}
+	return hm > im || (hm == im && hn > in)
+}
+
+func parseGlibc(s string) (major, minor int, ok bool) {
+	s = strings.TrimPrefix(strings.TrimSpace(s), "glibc ")
+	parts := strings.SplitN(s, ".", 2)
+	if len(parts) < 2 {
+		return 0, 0, false
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minorStr := parts[1]
+	if i := strings.IndexFunc(minorStr, func(r rune) bool { return r < '0' || r > '9' }); i >= 0 {
+		minorStr = minorStr[:i]
+	}
+	minor, err2 := strconv.Atoi(minorStr)
+	return major, minor, err1 == nil && err2 == nil
 }
 
 // dirIndex returns the position of dir in a PATH-style list, comparing
