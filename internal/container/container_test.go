@@ -171,7 +171,7 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 		"--init",
 		"--label agentbox.workspace-id=" + id,
 		"-v " + root + ":" + root,
-		"-v " + paths.RunDir(name) + ":/run/agentbox",
+		"-v " + paths.RunDir(name) + ":" + paths.GuestRunDir,
 		"-v agentbox-home-default:/home/agent",
 		"ghcr.io/keithcoredumped/agentbox-base:dev sleep infinity",
 	} {
@@ -277,6 +277,63 @@ exit 0
 	}
 }
 
+func TestImageAuxProtocol(t *testing.T) {
+	fakeDocker(t, `#!/bin/sh
+if [ "$1" = "run" ]; then
+  echo 2
+  exit 0
+fi
+exit 0
+`)
+	v, err := ImageAuxProtocol("img:tag")
+	if err != nil || v != 2 {
+		t.Fatalf("ImageAuxProtocol = %d, %v", v, err)
+	}
+}
+
+func TestImageAuxProtocolUnsupported(t *testing.T) {
+	fakeDocker(t, `#!/bin/sh
+if [ "$1" = "run" ]; then
+  echo "agentbox-exec: usage: ..." >&2
+  exit 90
+fi
+exit 0
+`)
+	v, err := ImageAuxProtocol("img:tag")
+	if err != nil || v != 0 {
+		t.Fatalf("unsupported wrapper: %d, %v", v, err)
+	}
+}
+
+// TestExecAuxProtocol probes the running container, not the image tag:
+// a stale container keeps its old wrapper after an image retag.
+func TestExecAuxProtocol(t *testing.T) {
+	fakeDocker(t, `#!/bin/sh
+if [ "$1" = "exec" ] && [ "$2" = "c1" ] && [ "$4" = "--aux-protocol" ]; then
+  echo 2
+  exit 0
+fi
+exit 1
+`)
+	v, err := ExecAuxProtocol("c1")
+	if err != nil || v != 2 {
+		t.Fatalf("ExecAuxProtocol = %d, %v", v, err)
+	}
+}
+
+// TestExecAuxProtocolDockerFailure: only the wrapper's usage exit means
+// "old wrapper"; a docker failure (e.g. container not running) is an
+// error, never mistaken for protocol 0.
+func TestExecAuxProtocolDockerFailure(t *testing.T) {
+	fakeDocker(t, `#!/bin/sh
+echo "Error response from daemon: container c1 is not running" >&2
+exit 1
+`)
+	if v, err := ExecAuxProtocol("c1"); err == nil {
+		t.Fatalf("ExecAuxProtocol = %d, nil; want error", v)
+	}
+}
+
 // TestEnsureConcurrentCreatesOnce is the dev-order-7 concurrency check:
 // parallel first-time sessions for one workspace must produce exactly
 // one docker create, serialized by the provisioning flock.
@@ -325,7 +382,7 @@ func TestCreateArgsLayout(t *testing.T) {
 		"-e AGENTBOX_WORKSPACE=/Users/alice/src/proj",
 		"-e AGENTBOX_GUEST_PLATFORM=linux",
 		"-v /Users/alice/src/proj:/Users/alice/src/proj",
-		"-v /host/run/proj-managed-abc:/run/agentbox",
+		"-v /host/run/proj-managed-abc:" + paths.GuestRunDir,
 		"img:tag sleep infinity",
 	} {
 		if !strings.Contains(joined, want) {

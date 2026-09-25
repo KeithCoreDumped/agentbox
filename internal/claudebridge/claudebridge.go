@@ -1,0 +1,185 @@
+// Package claudebridge projects a whitelist of keys from the host Claude
+// settings.json into each managed session as an ephemeral --settings
+// file under the container's /run/agentbox mount (design 02 §8.3).
+// Credentials and hook/permission configuration never travel this path:
+// they sit in a hard-deny table that beats the whitelist.
+package claudebridge
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
+)
+
+// maxSettingsSize bounds the host settings.json read; a real file is far
+// under this.
+const maxSettingsSize = 1 << 20
+
+// deniedKeys are never projected even when listed in
+// [session.claude_settings] (design 02 §8.3): env and apiKeyHelper carry
+// credentials, hooks execute host paths, and the permissions layer is
+// reserved for a future in-container approval mode.
+var deniedKeys = map[string]bool{
+	"env":                    true,
+	"hooks":                  true,
+	"disableAllHooks":        true,
+	"allowManagedHooksOnly":  true,
+	"allowedHttpHookUrls":    true,
+	"httpHookAllowedEnvVars": true,
+	"permissions":            true,
+	"apiKeyHelper":           true,
+	"awsAuthRefresh":         true,
+	"awsCredentialExport":    true,
+	"otelHeadersHelper":      true,
+}
+
+// SettingsPath resolves the host settings file: $CLAUDE_CONFIG_DIR/
+// settings.json, else ~/.claude/settings.json. CLAUDE_CONFIG_DIR is read
+// here on the host only — it is never forwarded into the container
+// (design 03 §2).
+func SettingsPath(getenv func(string) string) string {
+	if v := getenv("CLAUDE_CONFIG_DIR"); v != "" {
+		return filepath.Join(v, "settings.json")
+	}
+	h, _ := os.UserHomeDir()
+	return filepath.Join(h, ".claude", "settings.json")
+}
+
+// CallerSettings reports whether the caller's own argv already carries
+// --settings (space-separated or = form), scanning only up to a `--`
+// separator. When it does, Agentbox does not inject its projection at
+// all: relying on undocumented double---settings semantics or rewriting
+// caller argv is worse than yielding wholesale (design 02 §8.3).
+func CallerSettings(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if a == "--settings" || strings.HasPrefix(a, "--settings=") {
+			return true
+		}
+	}
+	return false
+}
+
+// ProjectableKeys returns the whitelist entries that Agentbox would
+// attempt to project, in sorted order: reserved keys are omitted so a
+// caller-yield warning can name keys without reading the host file.
+func ProjectableKeys(keys []string) []string {
+	var out []string
+	for _, k := range keys {
+		if !deniedKeys[k] {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Project reads the host settings file (a missing one means an empty
+// projection) and returns the whitelisted top-level keys. Denied
+// whitelist entries and an unusable statusLine produce warnings — key
+// names only, never values. A parse
+// error is actionable and never echoes file content; callers that must
+// not fail the session demote it to a warning and an empty projection.
+func Project(path string, keys []string) (projection map[string]any, warnings []string, err error) {
+	data, err := os.ReadFile(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return map[string]any{}, nil, nil
+	case err != nil:
+		return nil, nil, fmt.Errorf("cannot read %s: %v", path, err)
+	}
+	if len(data) > maxSettingsSize {
+		return nil, nil, fmt.Errorf("%s is larger than %d bytes", path, maxSettingsSize)
+	}
+	var host map[string]any
+	if err := json.Unmarshal(data, &host); err != nil || host == nil {
+		return nil, nil, fmt.Errorf("cannot parse %s as a JSON object", path)
+	}
+	projection = map[string]any{}
+	for _, k := range keys {
+		if deniedKeys[k] {
+			warnings = append(warnings, fmt.Sprintf("session.claude_settings key %q is reserved by Agentbox and is not projected", k))
+			continue
+		}
+		v, ok := host[k]
+		if !ok {
+			continue
+		}
+		if k == "statusLine" {
+			if w := checkStatusLine(v); w != "" {
+				warnings = append(warnings, w)
+				continue
+			}
+		}
+		projection[k] = v
+	}
+	return projection, warnings, nil
+}
+
+// checkStatusLine rejects a statusLine whose command's first token names
+// a host path (containing /, ~ or $): it could never resolve inside the
+// container (design 02 §8.3). Other shapes pass through — Claude
+// validates them itself.
+func checkStatusLine(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	cmd, _ := m["command"].(string)
+	f := strings.Fields(cmd)
+	if len(f) == 0 {
+		return ""
+	}
+	if strings.ContainsAny(f[0], "/~$") {
+		return "statusLine command names a host path that cannot run inside the container; statusLine is not projected"
+	}
+	return ""
+}
+
+// KeyNames returns the sorted key names of a projection, for warning
+// text that must list keys without values.
+func KeyNames(projection map[string]any) []string {
+	names := make([]string, 0, len(projection))
+	for k := range projection {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// FileName is the per-session projection file name under the run dir's
+// exec/ directory (and, in-container, under GuestExecDir).
+func FileName(execID string) string {
+	return execID + ".claude-settings.json"
+}
+
+// GuestFile is the in-container path of the projection file, always
+// slash-separated (Linux guest).
+func GuestFile(execID string) string {
+	return paths.GuestExecDir + "/" + FileName(execID)
+}
+
+// WriteFile atomically writes the projection JSON (mode 0600) to
+// runDir/exec/<execID>.claude-settings.json and returns the host path;
+// the caller removes it when the session ends.
+func WriteFile(runDir, execID string, projection map[string]any) (string, error) {
+	data, err := json.Marshal(projection)
+	if err != nil {
+		return "", fmt.Errorf("cannot encode Claude settings projection: %v", err)
+	}
+	dst := filepath.Join(runDir, paths.GuestExecDirName, FileName(execID))
+	if err := atomicfile.Write(dst, data, 0o600); err != nil {
+		return "", err
+	}
+	return dst, nil
+}

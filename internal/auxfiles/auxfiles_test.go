@@ -1,0 +1,305 @@
+//go:build darwin || linux
+
+package auxfiles
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
+)
+
+func TestValidGuestPath(t *testing.T) {
+	for _, ok := range []string{".config/ccstatusline/settings.json", "a", ".claude.json"} {
+		if !ValidGuestPath(ok) {
+			t.Errorf("ValidGuestPath(%q) = false", ok)
+		}
+	}
+	for _, bad := range []string{"", ".", "..", "../x", "a/../../b", "/abs", "a//../.."} {
+		if ValidGuestPath(bad) {
+			t.Errorf("ValidGuestPath(%q) = true", bad)
+		}
+	}
+}
+
+func TestExpandHome(t *testing.T) {
+	home, _ := os.UserHomeDir()
+	if got, err := ExpandHome("~/x/y"); err != nil || got != filepath.Join(home, "x", "y") {
+		t.Errorf("ExpandHome = %q, %v", got, err)
+	}
+	if got, err := ExpandHome("/abs/x"); err != nil || got != "/abs/x" {
+		t.Errorf("ExpandHome = %q, %v", got, err)
+	}
+	if _, err := ExpandHome("relative/x"); err == nil {
+		t.Error("relative host path accepted")
+	}
+}
+
+func TestSnapshotStagesFile(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "s.json")
+	if err := os.WriteFile(src, []byte(`{"a":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runDir := t.TempDir()
+	action, _, warn := Snapshot(src, ".config/x/s.json", runDir, "e1")
+	if action != ActionInstall || warn != "" {
+		t.Fatalf("Snapshot = %v, %q", action, warn)
+	}
+	data, err := os.ReadFile(filepath.Join(SnapshotDir(runDir, "e1"), ".config", "x", "s.json"))
+	if err != nil || string(data) != `{"a":1}` {
+		t.Fatalf("staged content = %q, %v", data, err)
+	}
+}
+
+func TestSnapshotSkipsAndWarns(t *testing.T) {
+	runDir := t.TempDir()
+	// Missing host file with no prior snapshot: silent skip.
+	if action, _, warn := Snapshot("/nonexistent-auxfile-x", "a", runDir, "e1"); action != ActionNone || warn != "" {
+		t.Errorf("missing file: action=%v warn=%q", action, warn)
+	}
+	// Directory: warned skip.
+	if action, _, warn := Snapshot(t.TempDir(), "a", runDir, "e1"); action != ActionNone || !strings.Contains(warn, "regular file") {
+		t.Errorf("directory: action=%v warn=%q", action, warn)
+	}
+	// Bad guest: warned skip.
+	if action, _, warn := Snapshot("/x", "../escape", runDir, "e1"); action != ActionNone || warn == "" {
+		t.Errorf("bad guest: action=%v warn=%q", action, warn)
+	}
+	// Oversized: warned skip.
+	big := filepath.Join(t.TempDir(), "big")
+	if err := os.WriteFile(big, make([]byte, MaxFileSize+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if action, _, warn := Snapshot(big, "a", runDir, "e1"); action != ActionNone || !strings.Contains(warn, "larger") {
+		t.Errorf("oversized: action=%v warn=%q", action, warn)
+	}
+	// Relative host spec: warned skip.
+	if action, _, warn := Snapshot("rel/x", "a", runDir, "e1"); action != ActionNone || warn == "" {
+		t.Errorf("relative host: action=%v warn=%q", action, warn)
+	}
+}
+
+func TestSnapshotHostDeleteRemovesStaged(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "s.json")
+	if err := os.WriteFile(src, []byte("v"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runDir := t.TempDir()
+	if action, _, warn := Snapshot(src, "a.json", runDir, "e1"); action != ActionInstall || warn != "" {
+		t.Fatalf("first Snapshot = %v, %q", action, warn)
+	}
+	if err := os.Remove(src); err != nil {
+		t.Fatal(err)
+	}
+	action, marker, warn := Snapshot(src, "a.json", runDir, "e2")
+	if action != ActionRemove || warn != "" {
+		t.Fatalf("deleted host: action=%v warn=%q", action, warn)
+	}
+	// Until ConfirmRemove confirms delivery,
+	// every session re-emits the remove.
+	if action, _, _ := Snapshot(src, "a.json", runDir, "e3"); action != ActionRemove {
+		t.Fatalf("remove not retried before ConfirmRemove: action=%v", action)
+	}
+	if err := ConfirmRemove(runDir, "a.json", marker); err != nil {
+		t.Fatal(err)
+	}
+	if action, _, _ := Snapshot(src, "a.json", runDir, "e4"); action != ActionNone {
+		t.Fatalf("after ConfirmRemove: action=%v", action)
+	}
+}
+
+func TestSnapshotsStayIsolatedAcrossExecs(t *testing.T) {
+	runDir := t.TempDir()
+	src := filepath.Join(t.TempDir(), "source.json")
+	home1, home2 := t.TempDir(), t.TempDir()
+	for _, step := range []struct{ id, value string }{{"e1", "first"}, {"e2", "second"}} {
+		if err := os.WriteFile(src, []byte(step.value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if action, _, warn := Snapshot(src, "config.json", runDir, step.id); action != ActionInstall || warn != "" {
+			t.Fatalf("%s: action=%v warning=%q", step.id, action, warn)
+		}
+	}
+	for _, step := range []struct{ id, value, home string }{{"e1", "first", home1}, {"e2", "second", home2}} {
+		manifest, err := WriteManifest(runDir, step.id, []string{"config.json"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		Install(manifest, SnapshotDir(runDir, step.id), step.home, func(w string) { t.Error(w) })
+		got, err := os.ReadFile(filepath.Join(step.home, "config.json"))
+		if err != nil || string(got) != step.value {
+			t.Fatalf("%s installed %q, %v; want %q", step.id, got, err, step.value)
+		}
+	}
+}
+
+func TestOldRemoveDoesNotClearNewDeliveryMarker(t *testing.T) {
+	runDir := t.TempDir()
+	src := filepath.Join(t.TempDir(), "source.json")
+	if err := os.WriteFile(src, []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if action, _, warn := Snapshot(src, "config.json", runDir, "e1"); action != ActionInstall || warn != "" {
+		t.Fatalf("first snapshot: %v %s", action, warn)
+	}
+	if err := os.Remove(src); err != nil {
+		t.Fatal(err)
+	}
+	if action, marker, _ := Snapshot(src, "config.json", runDir, "e2"); action != ActionRemove {
+		t.Fatalf("remove action=%v", action)
+	} else {
+		if err := os.WriteFile(src, []byte("new"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if action, _, warn := Snapshot(src, "config.json", runDir, "e3"); action != ActionInstall || warn != "" {
+			t.Fatalf("new snapshot: %v %s", action, warn)
+		}
+		if err := ConfirmRemove(runDir, "config.json", marker); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(src); err != nil {
+			t.Fatal(err)
+		}
+		if action, marker, _ := Snapshot(src, "config.json", runDir, "e4"); action != ActionRemove || marker != "e3" {
+			t.Fatalf("new delivery marker lost: action=%v marker=%q", action, marker)
+		}
+	}
+}
+
+func TestInstallFollowsHomeDirectorySymlink(t *testing.T) {
+	runDir := t.TempDir()
+	outside := t.TempDir()
+	home := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(home, ".config")); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "source.json")
+	if err := os.WriteFile(src, []byte("expected"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if action, _, warn := Snapshot(src, ".config/config.json", runDir, "e1"); action != ActionInstall || warn != "" {
+		t.Fatalf("snapshot: %v %s", action, warn)
+	}
+	manifest, err := WriteManifest(runDir, "e1", []string{".config/config.json"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Install(manifest, SnapshotDir(runDir, "e1"), home, func(w string) { t.Error(w) })
+	if got, err := os.ReadFile(filepath.Join(outside, "config.json")); err != nil || string(got) != "expected" {
+		t.Fatalf("symlink target = %q, %v", got, err)
+	}
+}
+
+func TestManifestRoundTripAndInstall(t *testing.T) {
+	runDir := t.TempDir()
+	srcDir := SnapshotDir(runDir, "e1")
+	if err := os.MkdirAll(filepath.Join(srcDir, ".config", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, ".config", "x", "s.json"), []byte("staged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := WriteManifest(runDir, "e1", []string{".config/x/s.json"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(manifest) != "e1.files.json" {
+		t.Fatalf("manifest = %q", manifest)
+	}
+	var m Manifest
+	data, _ := os.ReadFile(manifest)
+	if err := json.Unmarshal(data, &m); err != nil || m.Version != ProtocolVersion {
+		t.Fatalf("manifest body = %s, %v", data, err)
+	}
+
+	home := t.TempDir()
+	var warns []string
+	Install(manifest, srcDir, home, func(w string) { warns = append(warns, w) })
+	if len(warns) != 0 {
+		t.Fatalf("warnings = %v", warns)
+	}
+	got, err := os.ReadFile(filepath.Join(home, ".config", "x", "s.json"))
+	if err != nil || string(got) != "staged" {
+		t.Fatalf("installed content = %q, %v", got, err)
+	}
+}
+
+func TestWriteManifestEmptyIsNoop(t *testing.T) {
+	p, err := WriteManifest(t.TempDir(), "e1", nil, nil)
+	if err != nil || p != "" {
+		t.Fatalf("empty manifest = %q, %v", p, err)
+	}
+}
+
+func TestInstallNoManifestIsNoop(t *testing.T) {
+	var warns []string
+	Install(filepath.Join(t.TempDir(), "none.files.json"), t.TempDir(), t.TempDir(),
+		func(w string) { warns = append(warns, w) })
+	if len(warns) != 0 {
+		t.Fatalf("warnings = %v", warns)
+	}
+}
+
+func TestInstallSkipsUnsafeGuest(t *testing.T) {
+	runDir := t.TempDir()
+	manifest, err := WriteManifest(runDir, "e1", []string{"../escape"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var warns []string
+	Install(manifest, filepath.Join(runDir, paths.GuestFilesDirName), t.TempDir(),
+		func(w string) { warns = append(warns, w) })
+	if len(warns) != 1 || !strings.Contains(warns[0], "unsafe") {
+		t.Fatalf("warnings = %v", warns)
+	}
+}
+
+func TestInstallRemovesDeleted(t *testing.T) {
+	runDir := t.TempDir()
+	home := t.TempDir()
+	target := filepath.Join(home, "gone.json")
+	if err := os.WriteFile(target, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := WriteManifest(runDir, "e1", nil, []string{"gone.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var warns []string
+	Install(manifest, filepath.Join(runDir, paths.GuestFilesDirName), home,
+		func(w string) { warns = append(warns, w) })
+	if len(warns) != 0 {
+		t.Fatalf("warnings = %v", warns)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatal("container copy not removed")
+	}
+}
+
+func TestInstallRejectsUnknownVersion(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "e1.files.json")
+	if err := os.WriteFile(p, []byte(`{"version":99,"install":["a"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var warns []string
+	Install(p, dir, t.TempDir(), func(w string) { warns = append(warns, w) })
+	if len(warns) != 1 || !strings.Contains(warns[0], "protocol 99") {
+		t.Fatalf("warnings = %v", warns)
+	}
+}
+
+func TestProtocolCache(t *testing.T) {
+	dir := t.TempDir()
+	if _, ok := CachedProtocol(dir); ok {
+		t.Fatal("empty cache reported a value")
+	}
+	StoreProtocol(dir, ProtocolVersion)
+	v, ok := CachedProtocol(dir)
+	if !ok || v != ProtocolVersion {
+		t.Fatalf("CachedProtocol = %d, %v", v, ok)
+	}
+}

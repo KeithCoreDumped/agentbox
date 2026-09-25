@@ -86,7 +86,7 @@ Agentbox 不做代理地址改写,也不为此改变容器网络模式。规则:
 1. 名字以 `_proxy` 结尾(大小写不敏感,`NO_PROXY` / `no_proxy` 除外)且已通过白名单的变量,若值的 host 是 loopback 字面量,则**不转发**,容器内该变量不存在,CLI 直连;
 2. loopback 判定仅看字面量,不做 DNS 解析:`127.0.0.0/8`、`::1`(含 IPv4-mapped)、`localhost`、`*.localhost`、`0.0.0.0` / `::`。无 scheme 的值(`127.0.0.1:7890`)按 `http://` 解析;无法解析的值原样转发;
 3. 逐变量判定:同一环境中非 loopback 的代理变量照常转发;`NO_PROXY` 永远照常转发;
-4. 不以错误结束会话。被丢弃的变量**名**记入执行日志 `droppedEnv` 字段(`04` 第 4 节),`agentbox doctor` 给出 warning;值不进日志、不进 doctor 输出,也不写 stderr(避免在会话正常运行时向 CLI 的 stderr 掺入 Agentbox 提示);
+4. 不以错误结束会话。被丢弃的变量**名**记入执行日志 `droppedEnv` 字段(`04` 第 4 节),`agentbox doctor` 给出 warning;值不进日志、不进 doctor 输出,也不写 stderr(避免在会话正常运行时向 CLI 的 stderr 掺入 Agentbox 提示)。同一策略适用于被拒绝的配置键与被丢弃的 `statusLine`(`02` 第 8.3 节,日志字段 `configWarnings`);
 5. 需要让容器走代理的用户,应把代理变量写成容器可达的非 loopback 地址(宿主局域网 IP 且代理允许 LAN 连接;Docker Desktop / OrbStack 上可用 `host.docker.internal`,Linux Docker Engine 上 Agentbox 不添加 `--add-host`,该名字不可解析)。可达性由用户负责。
 
 同类问题 `ANTHROPIC_BASE_URL` 等 endpoint 变量指向 loopback 时同样不可达,但它们不是代理变量,本节不处理,原样转发。

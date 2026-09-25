@@ -47,8 +47,10 @@ type Event struct {
 	ChildPID         int      `json:"childPid,omitempty"`
 	DurationMs       int64    `json:"durationMs,omitempty"`
 	ExitCode         *int     `json:"exitCode,omitempty"`
-	ErrorCategory    *string  `json:"errorCategory"`        // agentbox|docker|provisioning|cli|null
-	DroppedEnv       []string `json:"droppedEnv,omitempty"` // names of loopback proxy vars withheld; never values
+	ErrorCategory    *string  `json:"errorCategory"`            // agentbox|docker|provisioning|cli|null
+	DroppedEnv       []string `json:"droppedEnv,omitempty"`     // names of loopback proxy vars withheld; never values
+	ConfigSkipped    []string `json:"configSkipped,omitempty"`  // Claude settings keys not applied (caller --settings won); names only
+	ConfigWarnings   []string `json:"configWarnings,omitempty"` // reserved/dropped/unusable config keys; names and reasons, never values
 }
 
 // safeValueFlags are the only flags whose values may be recorded in

@@ -368,6 +368,11 @@ case "$1" in
   create) : > "$dir/created"; echo "cid123" ;;
   start) : ;;
   exec)
+    if [ "$4" = "--aux-protocol" ]; then
+      echo probe >> "$dir/auxprobes"
+      [ -f "$dir/auxold" ] && { echo "agentbox-exec: usage: ..." >&2; exit 90; }
+      echo 2; exit 0
+    fi
     echo "$@" > "$dir/execargs"
     echo "key:${AGENTBOX_CODEX_API_KEY:-unset}" > "$dir/execkey"
     echo "in-container" ;;
@@ -517,5 +522,320 @@ func TestManagedCodexBridgeFailsBeforeStart(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(stubDir, "created")); !os.IsNotExist(err) {
 		t.Fatal("container was provisioned despite the bridge failing")
+	}
+}
+
+// TestManagedClaudeSettingsProjection: whitelisted host settings become
+// an ephemeral --settings file injected ahead of the caller's argv, and
+// the file is removed when the session ends (design 02 §8.3).
+func TestManagedClaudeSettingsProjection(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, name, stubDir := setupManaged(t, &h)
+	settingsDir := filepath.Join(h.home, ".claude")
+	if err := os.MkdirAll(settingsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(settingsDir, "settings.json"),
+		[]byte(`{"model":"claude-opus","theme":"dark","statusLine":{"type":"command","command":"ccstatusline"}}`),
+		0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"})
+	if code != 0 || !strings.Contains(stdout, "in-container") {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "-- /usr/local/bin/claude --settings /run/agentbox/exec/"
+	if !strings.Contains(string(execArgs), want) {
+		t.Fatalf("docker exec args missing injected --settings:\n%s", execArgs)
+	}
+	// The projection file must be removed once the session ends.
+	matches, err := filepath.Glob(filepath.Join(
+		h.home, "state", "agentbox", "run", name, "exec", "*.claude-settings.json"))
+	if err != nil || len(matches) != 0 {
+		t.Fatalf("settings file not cleaned up: %v (err %v)", matches, err)
+	}
+}
+
+// TestManagedClaudeSettingsCallerWins: a caller-supplied --settings
+// makes Agentbox yield wholesale — no projection file, no injected flag,
+// and a warning naming only the skipped keys (design 02 §8.3).
+func TestManagedClaudeSettingsCallerWins(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, name, stubDir := setupManaged(t, &h)
+	settingsDir := filepath.Join(h.home, ".claude")
+	if err := os.MkdirAll(settingsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(settingsDir, "settings.json"),
+		[]byte(`{"model":"claude-opus","statusLine":{"type":"command","command":"ccstatusline"}}`),
+		0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, code := h.runCwd(t, ws,
+		[]string{"claude", "--settings", "/caller/own.json", "--print", "hi"})
+	if code != 0 || !strings.Contains(stdout, "in-container") {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "caller passed --settings") ||
+		!strings.Contains(stderr, "(model, statusLine, theme)") {
+		t.Fatalf("missing yield warning: %s", stderr)
+	}
+	execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(execArgs), "--settings /caller/own.json") ||
+		strings.Contains(string(execArgs), "/run/agentbox/exec/") {
+		t.Fatalf("caller's --settings must pass through untouched:\n%s", execArgs)
+	}
+	matches, err := filepath.Glob(filepath.Join(
+		h.home, "state", "agentbox", "run", name, "exec", "*.claude-settings.json"))
+	if err != nil || len(matches) != 0 {
+		t.Fatalf("projection file must not be written when caller yields: %v (err %v)", matches, err)
+	}
+}
+
+// TestManagedClaudeSettingsBadJSONDoesNotBlock: a broken host
+// settings.json must not refuse the session (design 02 §8.3).
+func TestManagedClaudeSettingsBadJSONDoesNotBlock(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, name, stubDir := setupManaged(t, &h)
+	settingsDir := filepath.Join(h.home, ".claude")
+	if err := os.MkdirAll(settingsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(settingsDir, "settings.json"),
+		[]byte(`{"model": "oops"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"})
+	if code != 0 || !strings.Contains(stdout, "in-container") {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "cannot parse") || !strings.Contains(stderr, "projection not applied") {
+		t.Fatalf("want parse warning, got stderr: %s", stderr)
+	}
+	execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(execArgs), "--settings") {
+		t.Fatalf("broken host settings must not inject --settings:\n%s", execArgs)
+	}
+	matches, err := filepath.Glob(filepath.Join(
+		h.home, "state", "agentbox", "run", name, "exec", "*.claude-settings.json"))
+	if err != nil || len(matches) != 0 {
+		t.Fatalf("projection file written from bad JSON: %v (err %v)", matches, err)
+	}
+}
+
+// TestManagedClaudeSettingsCallerWinsDespiteBadJSON: a caller --settings
+// must not even read the host file, so a broken settings.json cannot
+// affect the session.
+func TestManagedClaudeSettingsCallerWinsDespiteBadJSON(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, _, stubDir := setupManaged(t, &h)
+	settingsDir := filepath.Join(h.home, ".claude")
+	if err := os.MkdirAll(settingsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(settingsDir, "settings.json"),
+		[]byte(`{"model": "oops"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, code := h.runCwd(t, ws,
+		[]string{"claude", "--settings", "/caller/own.json", "--print", "hi"})
+	if code != 0 || !strings.Contains(stdout, "in-container") {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	if strings.Contains(stderr, "cannot parse") {
+		t.Fatalf("caller --settings must not read host settings: %s", stderr)
+	}
+	if !strings.Contains(stderr, "caller passed --settings") {
+		t.Fatalf("missing yield warning: %s", stderr)
+	}
+	execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(execArgs), "--settings /caller/own.json") {
+		t.Fatalf("caller's --settings must pass through:\n%s", execArgs)
+	}
+}
+
+// TestManagedClaudeDeniedKeysStayOffStderr: reserved whitelist keys and
+// a dropped statusLine are logged, not printed on the CLI's stderr
+// (design 03 §2.2).
+func TestManagedClaudeDeniedKeysStayOffStderr(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, _, _ := setupManaged(t, &h)
+	settingsDir := filepath.Join(h.home, ".claude")
+	if err := os.MkdirAll(settingsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(settingsDir, "settings.json"),
+		[]byte(`{"model":"m","env":{"X":"y"},"statusLine":{"type":"command","command":"/host/ccstatusline"}}`),
+		0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgDir := filepath.Join(h.home, ".config", "agentbox")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "[session.claude_settings]\nkeys = [\"model\", \"env\", \"statusLine\"]\n"
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"})
+	if code != 0 || !strings.Contains(stdout, "in-container") {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	if strings.Contains(stderr, "reserved") || strings.Contains(stderr, "statusLine") {
+		t.Fatalf("static config warnings must not reach CLI stderr: %s", stderr)
+	}
+	data, err := os.ReadFile(h.logFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "configWarnings") ||
+		!strings.Contains(string(data), "env") {
+		t.Fatalf("denied keys must be logged: %s", data)
+	}
+	if strings.Contains(string(data), "/host/ccstatusline") {
+		t.Fatalf("statusLine command value leaked into log: %s", data)
+	}
+}
+
+// TestManagedAuxFilesDelivered: a [[session.files]] entry is snapshotted
+// into the container run dir with a per-exec manifest; the manifest is
+// removed when the session ends (design 02 §8.4).
+func TestManagedAuxFilesDelivered(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, name, _ := setupManaged(t, &h)
+
+	if err := os.WriteFile(filepath.Join(h.home, "cc.json"), []byte(`{"x":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgDir := filepath.Join(h.home, ".config", "agentbox")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "[[session.files]]\nhost = \"~/cc.json\"\nguest = \".config/ccstatusline/settings.json\"\n"
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"})
+	if code != 0 || !strings.Contains(stdout, "in-container") {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	runDir := filepath.Join(h.home, "state", "agentbox", "run", name)
+	if matches, err := filepath.Glob(filepath.Join(runDir, "files", "snapshots", "*")); err != nil || len(matches) != 0 {
+		t.Fatalf("per-exec snapshots not cleaned up: %v (err %v)", matches, err)
+	}
+	matches, err := filepath.Glob(filepath.Join(runDir, "exec", "*.files.json"))
+	if err != nil || len(matches) != 0 {
+		t.Fatalf("manifest not cleaned up: %v (err %v)", matches, err)
+	}
+}
+
+// writeAuxConfig points [[session.files]] at ~/cc.json and writes it.
+func writeAuxConfig(t *testing.T, h *helperEnv) (hostFile string) {
+	t.Helper()
+	hostFile = filepath.Join(h.home, "cc.json")
+	if err := os.WriteFile(hostFile, []byte(`{"x":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgDir := filepath.Join(h.home, ".config", "agentbox")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "[[session.files]]\nhost = \"~/cc.json\"\nguest = \"cc.json\"\n"
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return hostFile
+}
+
+func auxMarker(t *testing.T, runDir string) string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(runDir, "files", "markers", "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if !strings.HasSuffix(f, ".lock") {
+			return f
+		}
+	}
+	return filepath.Join(runDir, "files", "markers", "missing")
+}
+
+// TestManagedAuxRemoveConfirmed: a host delete is emitted as a manifest
+// remove and its staged marker dropped only after a session reached a
+// matching wrapper; the container probe runs once and is cached
+// (design 02 §8.4).
+func TestManagedAuxRemoveConfirmed(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, name, stubDir := setupManaged(t, &h)
+	hostFile := writeAuxConfig(t, &h)
+	runDir := filepath.Join(h.home, "state", "agentbox", "run", name)
+
+	if _, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"}); code != 0 {
+		t.Fatalf("first session: exit %d, stderr %s", code, stderr)
+	}
+	marker := auxMarker(t, runDir)
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("delivery marker missing: %v", err)
+	}
+	if err := os.Remove(hostFile); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"})
+	if code != 0 || strings.Contains(stderr, "aux protocol") {
+		t.Fatalf("second session: exit %d, stderr %s", code, stderr)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("marker not dropped after confirmed remove: %v", err)
+	}
+	probes, _ := os.ReadFile(filepath.Join(stubDir, "auxprobes"))
+	if n := strings.Count(string(probes), "probe"); n != 1 {
+		t.Fatalf("container probed %d times; want 1 (cached)", n)
+	}
+}
+
+// TestManagedAuxOldWrapperKeepsMarker: a stale container whose wrapper
+// predates the protocol gets a warning, and a pending remove is kept
+// for a later session instead of being lost (design 02 §8.4).
+func TestManagedAuxOldWrapperKeepsMarker(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, name, stubDir := setupManaged(t, &h)
+	hostFile := writeAuxConfig(t, &h)
+	runDir := filepath.Join(h.home, "state", "agentbox", "run", name)
+	if err := os.WriteFile(filepath.Join(stubDir, "auxold"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"})
+	if code != 0 || !strings.Contains(stderr, "container agentbox-exec aux protocol 0") {
+		t.Fatalf("exit %d, missing old-wrapper warning: %s", code, stderr)
+	}
+	if err := os.Remove(hostFile); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"}); code != 0 {
+		t.Fatalf("exit %d, stderr %s", code, stderr)
+	}
+	if _, err := os.Stat(auxMarker(t, runDir)); err != nil {
+		t.Fatalf("remove marker lost behind an old wrapper: %v", err)
 	}
 }

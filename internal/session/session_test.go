@@ -36,6 +36,7 @@ func TestPassthroughEnv(t *testing.T) {
 		"CODEX_ACCESS_TOKEN=tok",                  // never, despite CODEX_ prefix
 		"OPENAI_API_KEY=sk-openai",                // no longer whitelisted
 		"CODEX_INTERNAL_ORIGINATOR_OVERRIDE=aion", // prefix CODEX_
+		"CLAUDE_CONFIG_DIR=/Users/alice/.claude",  // never, despite CLAUDE_ prefix
 		"UNRELATED=x",                             // not whitelisted
 		"NO_EQUALS_SIGN",                          // malformed, skipped
 	}
@@ -53,7 +54,7 @@ func TestPassthroughEnv(t *testing.T) {
 		}
 	}
 	for _, banned := range []string{"PATH=", "HOME=", "SHELL=", "NODE_OPTIONS=", "AGENTBOX_",
-		"CODEX_HOME=", "CODEX_API_KEY=", "CODEX_ACCESS_TOKEN=", "OPENAI_"} {
+		"CODEX_HOME=", "CODEX_API_KEY=", "CODEX_ACCESS_TOKEN=", "OPENAI_", "CLAUDE_CONFIG_DIR="} {
 		for _, kv := range got {
 			if strings.HasPrefix(kv, banned) {
 				t.Errorf("passthroughEnv forwarded %q", kv)
@@ -312,7 +313,7 @@ func TestExecLockLifecycle(t *testing.T) {
 	if err != nil || code != 0 {
 		t.Fatalf("Exec = %d, %v", code, err)
 	}
-	lockPath := filepath.Join(paths.RunDir("c"), "exec", "lockid1.lock")
+	lockPath := filepath.Join(paths.RunExecDir("c"), "lockid1.lock")
 	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
 		t.Fatalf("exec lock file still present after clean exit: %v", err)
 	}

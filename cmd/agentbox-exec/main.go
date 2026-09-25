@@ -23,11 +23,18 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
-// pidDir is /run/agentbox/exec inside the container — the bind-mounted
-// host run dir (design 02 §6). A var so tests can redirect it.
-var pidDir = "/run/agentbox/exec"
+// pidDir and filesDir are GuestExecDir and GuestFilesDir inside the
+// container — the bind-mounted host run dir (design 02 §6). Vars so
+// tests can redirect them.
+var (
+	pidDir   = paths.GuestExecDir
+	filesDir = paths.GuestFilesDir
+)
 
 const (
 	// killGrace is the TERM grace period --kill allows before escalating
@@ -55,12 +62,15 @@ var stdinIsCtty = func() bool {
 func main() {
 	args := os.Args[1:]
 	switch {
+	case len(args) == 1 && args[0] == auxfiles.ProtocolFlag:
+		fmt.Println(auxfiles.ProtocolVersion)
+		os.Exit(0)
 	case len(args) == 2 && args[0] == "--kill":
 		os.Exit(killSession(args[1]))
 	case len(args) >= 1 && args[0] == "--":
 		os.Exit(runWrapped(args[1:]))
 	default:
-		fmt.Fprintln(os.Stderr, "agentbox-exec: usage: agentbox-exec -- CMD [ARGS...] | agentbox-exec --kill EXEC-ID")
+		fmt.Fprintln(os.Stderr, "agentbox-exec: usage: agentbox-exec -- CMD [ARGS...] | agentbox-exec --kill EXEC-ID | agentbox-exec --aux-protocol")
 		os.Exit(90)
 	}
 }
@@ -87,6 +97,16 @@ func runWrapped(argv []string) int {
 			return 90
 		}
 		pidPath = p
+	}
+
+	// Install auxiliary config files staged by the host before spawning,
+	// so the CLI sees them on first read (design 02 §8.4). Best-effort:
+	// a bad manifest or missing snapshot warns but never fails a session.
+	if tracked {
+		auxfiles.Install(filepath.Join(pidDir, auxfiles.ManifestName(execID)), filepath.Join(filesDir, auxfiles.SnapshotSubdirName, execID),
+			os.Getenv("HOME"), func(w string) {
+				fmt.Fprintf(os.Stderr, "agentbox-exec: warning: %s\n", w)
+			})
 	}
 
 	cmd := exec.Command(argv[0], argv[1:]...)

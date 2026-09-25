@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
@@ -58,9 +59,9 @@ const reaperLockFD = 3
 // reaperLockFDEnv marks the inherited fd for the spawn chain.
 const reaperLockFDEnv = "AGENTBOX_REAPER_LOCK_FD"
 
-// execDir returns the host dir bind-mounted at /run/agentbox/exec.
+// execDir returns the host dir bind-mounted at GuestExecDir.
 func execDir(containerName string) string {
-	return filepath.Join(paths.RunDir(containerName), "exec")
+	return paths.RunExecDir(containerName)
 }
 
 func reaperLockPath(containerName string) string {
@@ -242,6 +243,15 @@ func reapExec(containerName, dir, execID string) {
 	_ = unlock()
 	_ = os.Remove(lockPath)
 	_ = os.Remove(filepath.Join(dir, execID+".pid"))
+	// Any other per-exec file (settings projection, file manifest, …)
+	// is named <execID>.* so a rename of one producer cannot leave the
+	// reaper silently skipping it (design 02 §§8.3–8.4, 03 §4).
+	if matches, err := filepath.Glob(filepath.Join(dir, execID+".*")); err == nil {
+		for _, p := range matches {
+			_ = os.Remove(p)
+		}
+	}
+	auxfiles.CleanupSnapshot(filepath.Dir(dir), execID)
 }
 
 // KillExec asks the in-container agentbox-exec wrapper to terminate the

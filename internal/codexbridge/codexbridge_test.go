@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/KeithCoreDumped/agentbox/internal/config"
 )
 
 const testKey = "sk-test-SECRET-value"
@@ -116,13 +118,21 @@ func TestBaseURL(t *testing.T) {
 	}
 }
 
+func testKeys() []string { return config.Default().Session.CodexConfig.Keys }
+
 func project(t *testing.T, config string) ([]string, error) {
+	t.Helper()
+	args, _, err := projectKeys(t, config, testKeys())
+	return args, err
+}
+
+func projectKeys(t *testing.T, config string, keys []string) ([]string, []string, error) {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "config.toml")
 	if config != "" {
 		writeFile(t, p, config, 0o600)
 	}
-	return Project(p, "https://gw.example/v1")
+	return Project(p, "https://gw.example/v1", keys)
 }
 
 func TestProjectCustomProvider(t *testing.T) {
@@ -189,17 +199,17 @@ func TestProjectDefaultProvider(t *testing.T) {
 
 func TestProjectRejects(t *testing.T) {
 	for name, cfg := range map[string]string{
-		"chat wire":    "model_provider = \"x\"\n[model_providers.x]\nwire_api = \"chat\"\n",
-		"no wire":      "model_provider = \"x\"\n[model_providers.x]\nname = \"X\"\n",
-		"no table":     `model_provider = "x"`,
-		"azure":        "model_provider = \"az\"\n[model_providers.az]\nname = \"Azure\"\nwire_api = \"responses\"\n",
-		"query params": "model_provider = \"x\"\n[model_providers.x]\nwire_api = \"responses\"\nquery_params = { api-version = \"1\" }\n",
-		"auth command": "model_provider = \"x\"\n[model_providers.x]\nwire_api = \"responses\"\nauth.command = [\"get-token\", \"secret\"]\n",
+		"chat wire":           "model_provider = \"x\"\n[model_providers.x]\nwire_api = \"chat\"\n",
+		"no wire":             "model_provider = \"x\"\n[model_providers.x]\nname = \"X\"\n",
+		"no table":            `model_provider = "x"`,
+		"azure":               "model_provider = \"az\"\n[model_providers.az]\nname = \"Azure\"\nwire_api = \"responses\"\n",
+		"query params":        "model_provider = \"x\"\n[model_providers.x]\nwire_api = \"responses\"\nquery_params = { api-version = \"1\" }\n",
+		"auth command":        "model_provider = \"x\"\n[model_providers.x]\nwire_api = \"responses\"\nauth.command = [\"get-token\", \"secret\"]\n",
 		"quoted auth command": "model_provider = \"x\"\n[model_providers.x]\nwire_api = \"responses\"\n\"auth.command\" = \"get-token\"\n",
-		"builtin oss":  `model_provider = "ollama"`,
-		"bad id":       "model_provider = \"a.b\"\n[model_providers.\"a.b\"]\nwire_api = \"responses\"\n",
-		"profile":      `profile = "work"`,
-		"bad toml":     `model = `,
+		"builtin oss":         `model_provider = "ollama"`,
+		"bad id":              "model_provider = \"a.b\"\n[model_providers.\"a.b\"]\nwire_api = \"responses\"\n",
+		"profile":             `profile = "work"`,
+		"bad toml":            `model = `,
 	} {
 		if _, err := project(t, cfg); err == nil {
 			t.Errorf("%s: Project accepted:\n%s", name, cfg)
@@ -207,11 +217,105 @@ func TestProjectRejects(t *testing.T) {
 	}
 }
 
+// TestProjectNestedKeys: dotted whitelist keys read nested TOML tables
+// and keep the dotted form as the -c key name (design 02 §8.1).
+func TestProjectNestedKeys(t *testing.T) {
+	args, err := project(t, `
+personality = "friendly"
+
+[tui]
+status_line = ["model-with-reasoning", "current-dir"]
+status_line_use_colors = true
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		`-c personality="friendly"`,
+		`-c tui.status_line=["model-with-reasoning","current-dir"]`,
+		`-c tui.status_line_use_colors=true`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("projection missing %s:\n%s", want, joined)
+		}
+	}
+}
+
+// TestProjectDeniedKeysWarn: a reserved key in the whitelist is skipped
+// with a warning rather than projected or fatal, and a denied key
+// present in the host config must not leak its value (design 02 §8.1).
+func TestProjectDeniedKeysWarn(t *testing.T) {
+	for _, denied := range []string{
+		"model_provider", "model_providers.x.base_url", "profile",
+		"profiles.work", "shell_environment_policy.exclude",
+		"approval_policy", "approvals_reviewer", "sandbox_mode",
+		"sandbox_workspace_write.network_access", "mcp_servers.fs",
+		"projects./tmp/ws",
+	} {
+		args, warns, err := projectKeys(t, "model = \"gpt-5\"\n", []string{"model", denied})
+		if err != nil {
+			t.Fatalf("%s: %v", denied, err)
+		}
+		if len(warns) != 1 || !strings.Contains(warns[0], denied) {
+			t.Errorf("%s: missing denial warning: %v", denied, warns)
+		}
+		if !strings.Contains(strings.Join(args, " "), `-c model="gpt-5"`) {
+			t.Errorf("%s: whitelisted keys must still project:\n%s", denied, args)
+		}
+	}
+	// Denied keys present in the host config must not leak values — the
+	// bridge's own provider/exclusion -c overrides are not the host's.
+	args, warns, err := projectKeys(t, `
+model = "gpt-5"
+approval_policy = "SENTINEL"
+sandbox_mode = "SENTINEL"
+approvals_reviewer = "SENTINEL"
+shell_environment_policy.exclude = ["SENTINEL"]
+sandbox_workspace_write.network_access = true
+
+[mcp_servers.fs]
+command = "SENTINEL"
+`, []string{"model", "approval_policy", "sandbox_mode", "approvals_reviewer",
+		"shell_environment_policy.exclude", "sandbox_workspace_write.network_access",
+		"mcp_servers.fs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warns) != 6 {
+		t.Errorf("want 6 denial warnings, got %v", warns)
+	}
+	if strings.Contains(strings.Join(args, " "), "SENTINEL") {
+		t.Errorf("denied host values leaked:\n%s", args)
+	}
+}
+
+// TestProjectUnsupportedTypeWarns: listing a table (e.g. tui) instead of
+// a scalar/array key skips that entry with a warning rather than
+// refusing the whole session.
+func TestProjectUnsupportedTypeWarns(t *testing.T) {
+	args, warns, err := projectKeys(t, `
+model = "gpt-5"
+
+[tui]
+status_line = ["model"]
+`, []string{"model", "tui"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], `"tui"`) || !strings.Contains(warns[0], "unsupported") {
+		t.Fatalf("want unsupported-type warning, got %v", warns)
+	}
+	if !strings.Contains(strings.Join(args, " "), `-c model="gpt-5"`) {
+		t.Errorf("whitelisted keys must still project:\n%s", args)
+	}
+}
+
 func TestLoadEndToEnd(t *testing.T) {
 	home := t.TempDir()
 	writeFile(t, filepath.Join(home, "auth.json"), `{"OPENAI_API_KEY":"`+testKey+`"}`, 0o600)
 	env := map[string]string{"CODEX_HOME": home, BaseURLEnv: "https://gw.example/v1"}
-	b, err := Load(func(k string) string { return env[k] })
+	b, err := Load(func(k string) string { return env[k] }, testKeys())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -20,6 +20,7 @@
         exec/<exec-id>.claude-settings.json   Claude settings 投影(02 §8.3),会话结束删除
         exec/<exec-id>.files.json             附属配置文件清单(02 §8.4)
         files/                                附属配置文件快照
+        aux-protocol                          容器内 agentbox-exec 协议缓存,create/start 时丢弃
     logs/
         agentbox.jsonl
 
@@ -27,7 +28,7 @@
 ~/.local/bin/agentbox           主 executable
 ```
 
-不把状态散落到 workspace。
+不把状态散落到 workspace。reaper 以 `<exec-id>.lock` 为入口,并删除同 id 的 `<exec-id>.*`(含 settings 投影与清单)。这两类文件写在 lock 创建之前,若 shim 在此窗口被 SIGKILL 会残留;内容不是凭据,窗口很小。
 
 ## 2. Managed workspace 状态
 
@@ -64,7 +65,7 @@ agentbox logs [...]
 agentbox doctor
 ```
 
-`doctor` 至少检查:docker 可用、镜像存在、镜像 CLI 版本不比宿主新、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需 API key 环境变量是否存在、`AGENTBOX_CODEX_BASE_URL` 是否存在、Codex `auth.json` 是否为可安全读取且受支持的 API-key schema、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被拒绝或丢弃的键(只列键名)、镜像内可解析 `statusLine` 命令、`[[session.files]]` 的宿主文件可读。检查不得输出 key、`auth.json` 原文或任何环境变量值。
+`doctor` 至少检查:docker 可用、镜像存在、镜像 CLI 版本不比宿主新、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需 API key 环境变量是否存在、`AGENTBOX_CODEX_BASE_URL` 是否存在、Codex `auth.json` 是否为可安全读取且受支持的 API-key schema、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被拒绝或丢弃的键(只列键名)、镜像内可解析 `statusLine` 命令、`[[session.files]]` 的宿主文件可读、镜像内 `agentbox-exec --aux-protocol` 与宿主清单协议一致。检查不得输出 key、`auth.json` 原文或任何环境变量值。
 
 第一阶段只实现实际需要的子集。未来可增加 `profile`、`grant`、`prune`。
 
@@ -100,7 +101,9 @@ agentbox doctor
 * host passthrough 因进程替换只写 `event: "passthrough"` 的 start 记录,无 duration/exitCode;
 * `reason` 记录 routing 命中的规则(`managed-env-guard`、`mode-override`、`host-command`、`version-probe`、`workspace-match`、`no-match`);
 * `errorCategory` 取 `agentbox` / `docker` / `provisioning` / `cli` 之一;
-* `droppedEnv`(可选,managed session)列出因指向 loopback 而未转发的代理变量名(`03` 第 2.2 节),只记名字,不记值;为空时省略。
+* `droppedEnv`(可选,managed session)列出因指向 loopback 而未转发的代理变量名(`03` 第 2.2 节),只记名字,不记值;为空时省略;
+* `configSkipped`(可选,managed Claude session)列出因调用者自带 `--settings` 而未应用的投影键名,不含值;为空时省略;
+* `configWarnings`(可选,managed session)列出被拒绝、被丢弃或类型不受支持的配置键及原因,不含值;为空时省略。被拒绝/被丢弃的键不写 CLI stderr,由本字段与 `doctor` 承担;例外是宿主 settings 文件整体不可读或不可解析,此时投影整体失效,同时写 stderr 警告。
 
 ## 5. 隐私
 

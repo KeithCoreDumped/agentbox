@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 )
 
 // TestMain doubles as the helper processes of the TTY test
@@ -94,6 +96,39 @@ func TestRunWrappedWritesAndRemovesPID(t *testing.T) {
 	}
 	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
 		t.Fatal("pid file not removed after child exit")
+	}
+}
+
+// TestRunWrappedInstallsAuxFiles: the host-staged manifest + snapshot
+// land in $HOME before the CLI spawns (design 02 §8.4).
+func TestRunWrappedInstallsAuxFiles(t *testing.T) {
+	pidDir = t.TempDir()
+	origFilesDir := filesDir
+	filesDir = t.TempDir()
+	t.Cleanup(func() { filesDir = origFilesDir })
+	home := t.TempDir()
+	t.Setenv("AGENTBOX_EXEC_ID", "inst1")
+	t.Setenv("HOME", home)
+
+	staged := filepath.Join(filesDir, "snapshots", "inst1", ".config", "x")
+	if err := os.MkdirAll(staged, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staged, "s.json"), []byte("cfg"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pidDir, "inst1.files.json"),
+		[]byte(`{"version":2,"install":[".config/x/s.json"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := runWrapped([]string{"sh", "-c", `test -f "$HOME/.config/x/s.json"`}); code != 0 {
+		t.Fatalf("runWrapped = %d; aux file not installed", code)
+	}
+}
+
+func TestAuxProtocolContract(t *testing.T) {
+	if auxfiles.ProtocolFlag != "--aux-protocol" || auxfiles.ProtocolVersion != 2 {
+		t.Fatalf("protocol contract drifted: %s %d", auxfiles.ProtocolFlag, auxfiles.ProtocolVersion)
 	}
 }
 

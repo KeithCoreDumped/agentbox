@@ -52,11 +52,32 @@ func LocksDir() string {
 	return filepath.Join(StateDir(), "locks")
 }
 
+// In-container layout of the host run dir (design 02 §6, 04 §1). These
+// names are the host↔image contract: agentbox-exec is baked into the
+// image and reads GuestExecDir / GuestFilesDir.
+const (
+	GuestRunDir       = "/run/agentbox"
+	GuestExecDirName  = "exec"
+	GuestFilesDirName = "files"
+	GuestExecDir      = GuestRunDir + "/" + GuestExecDirName
+	GuestFilesDir     = GuestRunDir + "/" + GuestFilesDirName
+)
+
 // RunDir is StateDir()/run/<container>, the host directory bind-mounted
-// to /run/agentbox inside the container. It carries container.json,
-// reaper.lock, and exec/ lock+pid files (design 02 §6, 04 §1).
+// at GuestRunDir. It carries container.json, reaper.lock, and the exec/
+// and files/ subdirectories.
 func RunDir(container string) string {
 	return filepath.Join(StateDir(), "run", container)
+}
+
+// RunExecDir is RunDir(container)/exec, bind-mounted at GuestExecDir.
+func RunExecDir(container string) string {
+	return filepath.Join(RunDir(container), GuestExecDirName)
+}
+
+// RunFilesDir is RunDir(container)/files, bind-mounted at GuestFilesDir.
+func RunFilesDir(container string) string {
+	return filepath.Join(RunDir(container), GuestFilesDirName)
 }
 
 // LogFile is StateDir()/logs/agentbox.jsonl (design 04 §4).

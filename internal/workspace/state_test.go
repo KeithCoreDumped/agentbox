@@ -83,7 +83,7 @@ func TestManageLeavesNoTempFiles(t *testing.T) {
 	if _, err := Manage("/x", "default"); err != nil {
 		t.Fatal(err)
 	}
-	matches, err := filepath.Glob(filepath.Join(paths.StateDir(), "workspaces-*.tmp"))
+	matches, err := filepath.Glob(filepath.Join(paths.StateDir(), ".workspaces.json.*.tmp"))
 	if err != nil || len(matches) != 0 {
 		t.Fatalf("leftover temp files: %v (err %v)", matches, err)
 	}

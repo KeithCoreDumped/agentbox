@@ -172,13 +172,13 @@ Codex 本身需要该变量,但它启动的 shell/tool 子进程不应继承它�
 
 ### 8.3 Claude settings 投影
 
-* 输入:宿主 `$CLAUDE_CONFIG_DIR/settings.json`,未设置时 `~/.claude/settings.json`;缺失即空投影;
+* 输入:宿主 `$CLAUDE_CONFIG_DIR/settings.json`,未设置时 `~/.claude/settings.json`;缺失即空投影。JSON 解析失败不阻断会话:降为警告加空投影,`agentbox doctor` 继续报 fail;
 * 只取 `[session.claude_settings] keys` 列出的顶层键,默认 `model`、`statusLine`、`theme`;
-* 硬拒绝:`env`、`hooks` 及 hook 相关键、`permissions`、`apiKeyHelper`、`awsAuthRefresh`、`awsCredentialExport`、`otelHeadersHelper`;
-* 投影写入宿主 `run/<container>/exec/<exec-id>.claude-settings.json`,以 `--settings /run/agentbox/exec/<exec-id>.claude-settings.json` 前置于调用者参数;会话结束后删除,reaper 兜底清理。内容不进 Docker argv;
-* 调用者 argv 自带 `--settings`(扫描到 `--` 为止)时调用者优先:Agentbox 不注入投影,整份让位,并在 stderr 警告被跳过的投影键名(不含值);
+* 硬拒绝:`env`、`hooks` 及 hook 相关键、`permissions`、`apiKeyHelper`、`awsAuthRefresh`、`awsCredentialExport`、`otelHeadersHelper`;被拒绝的键与被丢弃的 `statusLine` 只记执行日志 `configWarnings` 并由 `doctor` 提示,不写 CLI stderr(与 `03` 第 2.2 节同一策略);
+* 投影写入宿主 `run/<container>/exec/<exec-id>.claude-settings.json`,以 `--settings /run/agentbox/exec/<exec-id>.claude-settings.json` 前置于调用者参数;会话结束后删除,reaper 按 `<exec-id>.*` 兜底清理。内容不进 Docker argv;
+* 调用者 argv 自带 `--settings`(扫描到 `--` 为止)时调用者优先:不读宿主 settings 文件、不注入投影,整份让位,并在 stderr 警告被跳过的白名单键名(不含值)。按 `05` 第 2 节记录,AionCore 的 Claude argv 不含 `--settings`,该警告预期不进入 AionUI 会话(待按 AionCore 源码复核);
 * `--settings` 层高于容器内用户/项目 settings、深度合并;模型优先级为 `/model` > `--model` > `ANTHROPIC_MODEL` > settings `model`,因此透传 `model` 不覆盖 AionUI 显式指定的模型;
-* `statusLine.command` 首个 token 必须是镜像内可解析的裸命令名;引用宿主路径(含 `/`、`~`、`$`)时丢弃 `statusLine` 并警告。
+* `statusLine.command` 首个 token 必须是镜像内可解析的裸命令名;引用宿主路径(含 `/`、`~`、`$`)时丢弃 `statusLine`。
 
 ### 8.4 附属配置文件
 
@@ -188,7 +188,15 @@ host  = "~/.config/ccstatusline/settings.json"
 guest = ".config/ccstatusline/settings.json"   # 相对容器 $HOME
 ```
 
-宿主每次 exec 前把文件快照到 `run/<container>/files/`,并写 `exec/<exec-id>.files.json` 清单;容器内 `agentbox-exec` 在启动 CLI 前原子复制到 `$HOME/<guest>`。`guest` 必须是 `$HOME` 内的相对路径。宿主为准,容器内修改在下次 exec 时被覆盖。
+宿主每次 exec 前把文件快照到 `run/<container>/files/snapshots/<exec-id>/`,并写版本化清单 `exec/<exec-id>.files.json`(`version` 与 `agentbox-exec --aux-protocol` 对齐;当前协议为 2)。容器内 `agentbox-exec` 在启动 CLI 前原子复制到 `$HOME/<guest>`。会话结束后清理该次快照,shim 意外退出时由 reaper 清理。`guest` 必须是相对路径且不得用 `..` 逃逸;若 `$HOME` 内的父目录是符号链接,复制与删除会按正常文件系统语义跟随它。
+
+宿主为准的范围:
+
+* 宿主上**存在**的文件:下次 exec 覆盖容器 `$HOME` 内同路径副本;
+* 曾经快照过、宿主现已删除的文件:尽力删除。`files/markers/` 下的独立标记保留,每次 exec 都在清单中带 `remove`,直到某次会话确认容器内 wrapper 协议一致且已运行,才删除该标记。并发会话只可清除自己观察到的标记;
+* 宿主从未提供过的路径,或已从 `[[session.files]]` 移除的条目:容器 `$HOME` 内已有文件保持不动。
+
+协议探测对**运行中的容器**执行 `docker exec <container> agentbox-exec --aux-protocol`(而非镜像 tag:`agentbox image update` 后未重建的 stale 容器仍是旧 wrapper),结果缓存在 `run/<container>/aux-protocol`,容器 create/start 时丢弃。协议不一致时会话在 stderr 警告附属文件不会安装;探测失败单独警告且不缓存。`doctor` 对镜像 tag 做同样检查,不一致时报 fail。
 
 ## 9. Provisioning 流程
 

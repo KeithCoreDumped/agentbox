@@ -43,16 +43,43 @@ const (
 	openAIProviderID = "OpenAI"
 )
 
-// projectedRootKeys are the only host config.toml root fields carried
-// into the session (design 02 §8.1).
-var projectedRootKeys = []string{
-	"model",
-	"model_provider", // handled separately; listed for documentation
-	"model_reasoning_effort",
-	"model_verbosity",
-	"model_context_window",
-	"model_auto_compact_token_limit",
-	"disable_response_storage",
+// deniedExact and deniedPrefixes list the config keys that are never
+// projected even when whitelisted in [session.codex_config] (design 02
+// §8.1): provider selection and profile switching are the bridge's own
+// job, shell_environment_policy carries the key-exclusion guardrail, and
+// the approval/sandbox keys are reserved for a future in-container
+// layer.
+var deniedExact = map[string]bool{
+	"model_provider":           true,
+	"model_providers":          true,
+	"profile":                  true,
+	"profiles":                 true,
+	"shell_environment_policy": true,
+	"approval_policy":          true,
+	"approvals_reviewer":       true,
+	"sandbox_mode":             true,
+	"sandbox_workspace_write":  true,
+	"mcp_servers":              true,
+	"projects":                 true,
+}
+
+var deniedPrefixes = []string{
+	"model_providers.", "profiles.", "shell_environment_policy.",
+	"sandbox_workspace_write.", "mcp_servers.", "projects.",
+}
+
+// DeniedKey reports whether a whitelist key is reserved and must not be
+// projected.
+func DeniedKey(key string) bool {
+	if deniedExact[key] {
+		return true
+	}
+	for _, p := range deniedPrefixes {
+		if strings.HasPrefix(key, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // builtinProviders are Codex's built-in provider ids. A user table with
@@ -70,8 +97,13 @@ type Bridge struct {
 	Args []string
 	// APIKey is the value for APIKeyEnv. Never log or print it.
 	APIKey string
-	// Warnings are non-fatal findings (e.g. loose auth.json permissions).
+	// Warnings are operational findings (e.g. loose auth.json permissions)
+	// that go to stderr.
 	Warnings []string
+	// ConfigWarnings are static whitelist issues (reserved or unusable
+	// keys). They are logged and shown by doctor, not written to the
+	// CLI's stderr on a healthy session (design 03 §2.2).
+	ConfigWarnings []string
 }
 
 // Home returns the host Codex home: $CODEX_HOME, else ~/.codex.
@@ -83,9 +115,10 @@ func Home(getenv func(string) string) string {
 	return filepath.Join(h, ".codex")
 }
 
-// Load assembles the bridge from the host environment. Every error is
+// Load assembles the bridge from the host environment, projecting the
+// config keys whitelisted in [session.codex_config]. Every error is
 // actionable and never contains the key or auth.json content.
-func Load(getenv func(string) string) (*Bridge, error) {
+func Load(getenv func(string) string, keys []string) (*Bridge, error) {
 	baseURL, err := BaseURL(getenv)
 	if err != nil {
 		return nil, err
@@ -95,11 +128,11 @@ func Load(getenv func(string) string) (*Bridge, error) {
 	if err != nil {
 		return nil, err
 	}
-	args, err := Project(filepath.Join(home, "config.toml"), baseURL)
+	args, pwarnings, err := Project(filepath.Join(home, "config.toml"), baseURL, keys)
 	if err != nil {
 		return nil, err
 	}
-	return &Bridge{Args: args, APIKey: key, Warnings: warnings}, nil
+	return &Bridge{Args: args, APIKey: key, Warnings: warnings, ConfigWarnings: pwarnings}, nil
 }
 
 // BaseURL returns the validated AGENTBOX_CODEX_BASE_URL.
@@ -226,32 +259,34 @@ func isString(v json.RawMessage) bool {
 }
 
 // Project reads the host config.toml (a missing file means defaults) and
-// returns the `-c` overrides for the allowlisted root fields plus the
-// Agentbox-owned provider pointing at baseURL, followed by the shell
-// environment exclusion that keeps the key out of tool subprocesses.
-func Project(configPath, baseURL string) ([]string, error) {
+// returns the `-c` overrides for the whitelisted keys — dotted paths
+// like "tui.status_line" read nested tables and keep their dotted form
+// as the `-c` key — plus the Agentbox-owned provider pointing at
+// baseURL, followed by the shell environment exclusion that keeps the
+// key out of tool subprocesses. Reserved whitelist entries are skipped
+// with a warning (design 02 §8.1).
+func Project(configPath, baseURL string, keys []string) (args []string, warnings []string, err error) {
 	host := map[string]any{}
 	data, err := os.ReadFile(configPath)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
-		return nil, fmt.Errorf("cannot read %s: %v", configPath, err)
+		return nil, nil, fmt.Errorf("cannot read %s: %v", configPath, err)
 	default:
 		if _, err := toml.Decode(string(data), &host); err != nil {
-			return nil, fmt.Errorf("cannot parse %s: %v", configPath, err)
+			return nil, nil, fmt.Errorf("cannot parse %s: %v", configPath, err)
 		}
 	}
 
 	if p, ok := host["profile"]; ok && p != "" {
-		return nil, fmt.Errorf("%s selects profile %v; profile-based provider switching is not supported by the Codex bridge", configPath, p)
+		return nil, nil, fmt.Errorf("%s selects profile %v; profile-based provider switching is not supported by the Codex bridge", configPath, p)
 	}
 
 	id, name, err := selectProvider(host, configPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	var args []string
 	add := func(key string, v any) error {
 		lit, err := tomlLiteral(v)
 		if err != nil {
@@ -260,13 +295,20 @@ func Project(configPath, baseURL string) ([]string, error) {
 		args = append(args, "-c", key+"="+lit)
 		return nil
 	}
-	for _, k := range projectedRootKeys {
-		v, ok := host[k]
-		if !ok || k == "model_provider" {
+	for _, k := range keys {
+		if DeniedKey(k) {
+			warnings = append(warnings, fmt.Sprintf("session.codex_config key %q is reserved by Agentbox and is not projected", k))
+			continue
+		}
+		v, ok := lookupPath(host, k)
+		if !ok {
 			continue
 		}
 		if err := add(k, v); err != nil {
-			return nil, err
+			// A table (e.g. tui) or other unsupported type must not
+			// block the session; skip it like a reserved key.
+			warnings = append(warnings, fmt.Sprintf("session.codex_config key %q has an unsupported value type and is not projected", k))
+			continue
 		}
 	}
 	prefix := "model_providers." + id + "."
@@ -284,10 +326,31 @@ func Project(configPath, baseURL string) ([]string, error) {
 		{"shell_environment_policy.exclude", []any{APIKeyEnv}},
 	} {
 		if err := add(kv.k, kv.v); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return args, nil
+	return args, warnings, nil
+}
+
+// lookupPath reads a dotted key (e.g. "tui.status_line") from nested
+// TOML tables; a missing segment or a non-table intermediate means the
+// key is absent.
+func lookupPath(host map[string]any, key string) (any, bool) {
+	cur := host
+	parts := strings.Split(key, ".")
+	for i, p := range parts {
+		v, ok := cur[p]
+		if !ok {
+			return nil, false
+		}
+		if i == len(parts)-1 {
+			return v, true
+		}
+		if cur, ok = v.(map[string]any); !ok {
+			return nil, false
+		}
+	}
+	return nil, false
 }
 
 // selectProvider resolves the effective provider id and display name.

@@ -1,12 +1,16 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
+	"github.com/KeithCoreDumped/agentbox/internal/claudebridge"
 	"github.com/KeithCoreDumped/agentbox/internal/codexbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
@@ -147,9 +151,22 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	// 7. Codex config bridge (design 02 §8): endpoint env, auth.json, and
 	// the config.toml projection. Neither the key nor auth.json content
 	// is ever printed.
-	d.codexBridge()
+	d.codexBridge(cfg)
 
-	// 8. Loopback proxies are withheld from managed sessions (design 03
+	// 8. Claude settings projection (design 02 §8.3): the host file must
+	// parse, denied or dropped keys are named, and a projected
+	// statusLine command must resolve inside the image.
+	d.claudeSettings(cfg, imagePresent)
+
+	// 9. Auxiliary config files (design 02 §8.4): configured host files
+	// must be usable; absent ones only warn, like the Codex inputs. The
+	// image wrapper must speak the same protocol or files stay uninstalled.
+	d.auxFiles(cfg)
+	if imagePresent {
+		d.auxProtocol(cfg)
+	}
+
+	// 10. Loopback proxies are withheld from managed sessions (design 03
 	// §2.2): the container would reach its own loopback, not the host
 	// proxy. Names only; values are never printed.
 	if dropped := session.DroppedLoopbackProxies(os.Environ(), cfg.Session.EnvPassthrough); len(dropped) > 0 {
@@ -166,7 +183,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 // codexBridge checks the Codex bridge inputs. Absent inputs only warn —
 // a Claude-only setup never needs them — but present-yet-unusable ones
 // fail, since every managed Codex session would be refused.
-func (d *doctor) codexBridge() {
+func (d *doctor) codexBridge(cfg config.Config) {
 	baseURL, err := codexbridge.BaseURL(os.Getenv)
 	switch {
 	case os.Getenv(codexbridge.BaseURLEnv) == "":
@@ -193,10 +210,101 @@ func (d *doctor) codexBridge() {
 	if baseURL == "" {
 		baseURL = "https://placeholder.invalid" // still validate config.toml
 	}
-	if _, err := codexbridge.Project(filepath.Join(home, "config.toml"), baseURL); err != nil {
+	if _, warnings, err := codexbridge.Project(filepath.Join(home, "config.toml"), baseURL, cfg.Session.CodexConfig.Keys); err != nil {
 		d.fail("codex config: %v", err)
 	} else {
+		for _, w := range warnings {
+			d.warn("%s", w)
+		}
 		d.ok("codex config.toml projects onto the managed provider")
+	}
+}
+
+// claudeSettings checks the host Claude settings projection (design 02
+// §8.3): the file must parse, and a projected statusLine command must be
+// resolvable inside the image. A missing settings file is fine — the
+// projection is simply empty.
+func (d *doctor) claudeSettings(cfg config.Config, imagePresent bool) {
+	path := claudebridge.SettingsPath(os.Getenv)
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		d.ok("host Claude settings %s absent; nothing to project", path)
+		return
+	}
+	proj, warnings, err := claudebridge.Project(path, cfg.Session.ClaudeSettings.Keys)
+	if err != nil {
+		d.fail("claude settings: %v", err)
+		return
+	}
+	for _, w := range warnings {
+		d.warn("%s", w)
+	}
+	if len(proj) == 0 {
+		d.ok("host Claude settings: no whitelisted keys present")
+	} else {
+		d.ok("host Claude settings projects %s", strings.Join(claudebridge.KeyNames(proj), ", "))
+	}
+	if !imagePresent {
+		return
+	}
+	sl, _ := proj["statusLine"].(map[string]any)
+	cmd, _ := sl["command"].(string)
+	fields := strings.Fields(cmd)
+	if len(fields) == 0 {
+		return
+	}
+	if ok, err := container.ImageHasCommand(cfg.Image.Tag, fields[0]); err != nil {
+		d.warn("cannot check statusLine command in image: %v", err)
+	} else if !ok {
+		d.fail("statusLine command %q is not resolvable in image %s", fields[0], cfg.Image.Tag)
+	} else {
+		d.ok("statusLine command %q resolvable in image", fields[0])
+	}
+}
+
+// auxProtocol checks that the image's agentbox-exec speaks the host's
+// auxiliary-file protocol. An old image silently skips installs, so a
+// mismatch is a failure when files are configured.
+func (d *doctor) auxProtocol(cfg config.Config) {
+	v, err := container.ImageAuxProtocol(cfg.Image.Tag)
+	switch {
+	case err != nil:
+		d.warn("cannot check image agentbox-exec aux protocol: %v", err)
+	case v != auxfiles.ProtocolVersion && len(cfg.Session.Files) > 0:
+		d.fail("image agentbox-exec aux protocol %d, host %d; auxiliary files will not be installed (rebuild the image)", v, auxfiles.ProtocolVersion)
+	case v != auxfiles.ProtocolVersion:
+		d.warn("image agentbox-exec aux protocol %d, host %d", v, auxfiles.ProtocolVersion)
+	default:
+		d.ok("image agentbox-exec aux protocol %d", v)
+	}
+}
+
+// auxFiles checks the configured auxiliary files (design 02 §8.4): a
+// missing host file only warns (sessions skip it), but a present file
+// that is unusable or an invalid guest path fails.
+func (d *doctor) auxFiles(cfg config.Config) {
+	for _, f := range cfg.Session.Files {
+		if !auxfiles.ValidGuestPath(f.Guest) {
+			d.fail("session.files guest path %q is not a safe $HOME-relative path", f.Guest)
+			continue
+		}
+		host, err := auxfiles.ExpandHome(f.Host)
+		if err != nil {
+			d.fail("session.files: %v", err)
+			continue
+		}
+		fi, err := os.Stat(host)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			d.warn("%s not found; skipped in managed sessions", host)
+		case err != nil:
+			d.fail("cannot stat %s: %v", host, err)
+		case !fi.Mode().IsRegular():
+			d.fail("%s is not a regular file", host)
+		case fi.Size() > auxfiles.MaxFileSize:
+			d.fail("%s is larger than %d bytes", host, auxfiles.MaxFileSize)
+		default:
+			d.ok("%s -> ~/%s will be snapshotted into sessions", host, f.Guest)
+		}
 	}
 }
 

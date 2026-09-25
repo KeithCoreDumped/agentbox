@@ -12,8 +12,11 @@ RUN apt-get update \
         tini \
     && rm -rf /var/lib/apt/lists/*
 
-# Real CLIs only — the image must never contain agentbox shims (design 01 §4).
-RUN npm install -g @anthropic-ai/claude-code @openai/codex \
+# Real CLIs plus the statusLine tool; the image must never contain
+# agentbox shims (design 01 §4). ccstatusline is version-pinned like the
+# CLIs and upgrades only via `agentbox image update` (design 02 §5, §8.4).
+ARG CCSTATUSLINE_VERSION=2.2.30
+RUN npm install -g @anthropic-ai/claude-code @openai/codex ccstatusline@${CCSTATUSLINE_VERSION} \
     && npm cache clean --force
 
 # /home/agent is the container HOME on a per-profile named volume and must

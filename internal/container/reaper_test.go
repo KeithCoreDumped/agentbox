@@ -55,6 +55,19 @@ func TestReapExecKillsOrphan(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(execDir, "id1.pid"), []byte("4321"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(execDir, "id1.files.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(execDir, "id1.claude-settings.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapshotDir := filepath.Join(filepath.Dir(execDir), "files", "snapshots", "id1")
+	if err := os.MkdirAll(snapshotDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(snapshotDir, "config.json"), []byte("private"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	reapExec("c", execDir, "id1")
 
@@ -65,10 +78,13 @@ func TestReapExecKillsOrphan(t *testing.T) {
 	if !strings.Contains(string(calls), "exec c /usr/local/bin/agentbox-exec --kill id1") {
 		t.Fatalf("no --kill call recorded:\n%s", calls)
 	}
-	for _, f := range []string{"id1.lock", "id1.pid"} {
+	for _, f := range []string{"id1.lock", "id1.pid", "id1.files.json", "id1.claude-settings.json"} {
 		if _, err := os.Stat(filepath.Join(execDir, f)); !os.IsNotExist(err) {
 			t.Errorf("%s still present after reap", f)
 		}
+	}
+	if _, err := os.Stat(snapshotDir); !os.IsNotExist(err) {
+		t.Errorf("orphan snapshot still present after reap: %v", err)
 	}
 }
 

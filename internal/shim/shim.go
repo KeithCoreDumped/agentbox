@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
+	"github.com/KeithCoreDumped/agentbox/internal/claudebridge"
 	"github.com/KeithCoreDumped/agentbox/internal/codexbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
@@ -112,9 +114,9 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	// Codex needs its config bridge resolved before anything starts, so a
 	// missing endpoint or unsupported auth.json fails with an actionable
 	// message instead of a half-configured session (design 02 §8).
-	var bridgeArgs, extraEnv []string
+	var bridgeArgs, extraEnv, configWarnings []string
 	if name == "codex" {
-		b, err := codexBridge(argv[1:])
+		b, err := codexBridge(argv[1:], cfg)
 		if err != nil {
 			record(name, argv, cwd, "reject", d.Mode.String(), string(d.Reason), root, "agentbox")
 			fmt.Fprintf(os.Stderr, "Agentbox: cannot configure managed Codex session\ncause: %v\nhint: run `agentbox doctor`\n", err)
@@ -123,14 +125,42 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		for _, w := range b.Warnings {
 			fmt.Fprintf(os.Stderr, "agentbox: warning: %s\n", w)
 		}
+		configWarnings = append(configWarnings, b.ConfigWarnings...)
 		bridgeArgs = b.Args
 		extraEnv = []string{codexbridge.APIKeyEnv + "=" + b.APIKey}
+	}
+
+	// Claude settings: if the caller already passed --settings, yield
+	// without reading the host file (the projection would not be used).
+	// A broken host settings.json is a warning plus an empty projection
+	// so the session still starts; doctor keeps reporting fail
+	// (design 02 §8.3).
+	var claudeProj map[string]any
+	var skippedKeys []string
+	if name == "claude" {
+		if claudebridge.CallerSettings(argv[1:]) {
+			skippedKeys = claudebridge.ProjectableKeys(cfg.Session.ClaudeSettings.Keys)
+		} else {
+			proj, warnings, err := claudebridge.Project(
+				claudebridge.SettingsPath(os.Getenv), cfg.Session.ClaudeSettings.Keys)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "agentbox: warning: %v; Claude settings projection not applied\n", err)
+				configWarnings = append(configWarnings, err.Error())
+			} else {
+				claudeProj = proj
+				configWarnings = append(configWarnings, warnings...)
+			}
+		}
 	}
 
 	start := time.Now()
 	c, created, err := container.Ensure(root, profile, cfg.Image.Tag, os.Stderr)
 	if err != nil {
-		logSession(name, argv, cwd, d, root, profile, nil, false, "", start, 0, err, nil)
+		logSession(sessionLog{
+			name: name, argv: argv, cwd: cwd, decision: d,
+			root: root, profile: profile, start: start, err: err,
+			warnings: configWarnings, skipped: skippedKeys,
+		})
 		fmt.Fprintf(os.Stderr,
 			"Agentbox: failed to start managed workspace container\nworkspace: %s\ncontainer: %s\ncause: %v\nhint: run `agentbox doctor`\n",
 			root, workspace.ContainerName(root, profile), err)
@@ -147,13 +177,114 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		execCwd = canonical
 	}
 	execID := session.NewExecID()
+	// Per-exec files under the run dir; removed when the session ends,
+	// or by the reaper if this shim dies first (design 03 §4).
+	var cleanup []string
+	defer func() {
+		for _, p := range cleanup {
+			_ = os.Remove(p)
+		}
+	}()
+
+	// Auxiliary config files: snapshot on the host, manifest for the
+	// in-container installer (design 02 §8.4). Applies to both CLIs.
+	runDir := paths.RunDir(c.Name)
+	var install, remove []string
+	removeMarkers := map[string]string{}
+	defer auxfiles.CleanupSnapshot(runDir, execID)
+	for _, f := range cfg.Session.Files {
+		action, marker, warn := auxfiles.Snapshot(f.Host, f.Guest, runDir, execID)
+		if warn != "" {
+			fmt.Fprintf(os.Stderr, "agentbox: warning: %s\n", warn)
+		}
+		switch action {
+		case auxfiles.ActionInstall:
+			install = append(install, f.Guest)
+		case auxfiles.ActionRemove:
+			remove = append(remove, f.Guest)
+			removeMarkers[f.Guest] = marker
+		}
+	}
+	// confirmRemove: the container's wrapper speaks our protocol, so a
+	// session that reaches it applies the manifest's removals and their
+	// staged markers can be dropped afterwards.
+	confirmRemove := false
+	if len(install) > 0 || len(remove) > 0 {
+		proto, perr := containerAuxProtocol(runDir, c.Name)
+		switch {
+		case perr != nil:
+			fmt.Fprintf(os.Stderr,
+				"agentbox: warning: cannot check the container's agentbox-exec aux protocol (%v); auxiliary files may not be installed\n", perr)
+		case proto != auxfiles.ProtocolVersion:
+			fmt.Fprintf(os.Stderr,
+				"agentbox: warning: container agentbox-exec aux protocol %d (host %d); auxiliary files will not be installed — run `agentbox image update`, then `agentbox rm` this workspace's container\n",
+				proto, auxfiles.ProtocolVersion)
+		default:
+			confirmRemove = true
+		}
+		mp, err := auxfiles.WriteManifest(runDir, execID, install, remove)
+		if err != nil {
+			logSession(sessionLog{
+				name: name, argv: argv, cwd: cwd, decision: d,
+				root: root, profile: profile, container: c, created: created,
+				execID: execID, start: start, err: err,
+				warnings: configWarnings, skipped: skippedKeys,
+			})
+			fmt.Fprintf(os.Stderr, "Agentbox: cannot stage auxiliary config files: %v\n", err)
+			return exitProvisioning
+		}
+		if mp != "" {
+			cleanup = append(cleanup, mp)
+		}
+	}
+
+	// The Claude settings projection becomes an ephemeral --settings
+	// file ahead of the caller's argv — unless the caller passed their
+	// own --settings, in which case Agentbox yields wholesale and warns
+	// with the skipped key names (never values) (design 02 §8.3).
+	var injectArgs []string
+	if len(skippedKeys) > 0 {
+		fmt.Fprintf(os.Stderr,
+			"agentbox: warning: caller passed --settings; host Claude settings projection (%s) not applied\n",
+			strings.Join(skippedKeys, ", "))
+	} else if len(claudeProj) > 0 {
+		hostPath, err := claudebridge.WriteFile(runDir, execID, claudeProj)
+		if err != nil {
+			logSession(sessionLog{
+				name: name, argv: argv, cwd: cwd, decision: d,
+				root: root, profile: profile, container: c, created: created,
+				execID: execID, start: start, err: err,
+				warnings: configWarnings, skipped: skippedKeys,
+			})
+			fmt.Fprintf(os.Stderr, "Agentbox: cannot write Claude settings projection: %v\n", err)
+			return exitProvisioning
+		}
+		cleanup = append(cleanup, hostPath)
+		injectArgs = []string{"--settings", claudebridge.GuestFile(execID)}
+	}
+
 	// Bridge overrides precede the caller's args so an explicit -c or
 	// --model from the caller still wins (design 02 §8.1).
 	cliArgv := append([]string{GuestCLIDir + "/" + name}, bridgeArgs...)
+	cliArgv = append(cliArgv, injectArgs...)
 	cliArgv = append(cliArgv, argv[1:]...)
 	code, err := session.Exec(*c, execID, execCwd, cliArgv, os.Environ(), cfg.Session.EnvPassthrough, extraEnv)
+	// err == nil means the wrapper ran, and it installs before spawning
+	// the CLI — whatever the CLI's exit code, the removals were applied.
+	if err == nil && confirmRemove {
+		for _, g := range remove {
+			if err := auxfiles.ConfirmRemove(runDir, g, removeMarkers[g]); err != nil {
+				fmt.Fprintf(os.Stderr, "agentbox: warning: cannot clear auxiliary file removal marker for %s: %v\n", g, err)
+			}
+		}
+	}
 	dropped := session.DroppedLoopbackProxies(os.Environ(), cfg.Session.EnvPassthrough)
-	logSession(name, argv, cwd, d, root, profile, c, created, execID, start, code, err, dropped)
+	logSession(sessionLog{
+		name: name, argv: argv, cwd: cwd, decision: d,
+		root: root, profile: profile, container: c, created: created,
+		execID: execID, start: start, code: code, err: err,
+		dropped: dropped, skipped: skippedKeys, warnings: configWarnings,
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr,
 			"Agentbox: managed session failed\nworkspace: %s\ncontainer: %s\ncause: %v\nhint: run `agentbox doctor`\n",
@@ -166,49 +297,77 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 // codexBridge loads the Codex config bridge from the host environment
 // and refuses caller overrides that would undo the key's shell-env
 // exclusion (design 02 §8.2).
-func codexBridge(args []string) (*codexbridge.Bridge, error) {
+func codexBridge(args []string, cfg config.Config) (*codexbridge.Bridge, error) {
 	if err := codexbridge.CheckUserArgs(args); err != nil {
 		return nil, err
 	}
-	return codexbridge.Load(os.Getenv)
+	return codexbridge.Load(os.Getenv, cfg.Session.CodexConfig.Keys)
 }
 
-// logSession writes the managed-session record (design 04 §4): full
-// lifecycle fields, exitCode set whenever the docker exec actually ran,
-// errorCategory "provisioning" for agentbox/docker failures and "cli"
-// when the real CLI itself exited non-zero. dropped lists the loopback
-// proxy variable names withheld from the container (design 03 §2.2).
-func logSession(name string, argv []string, cwd string, d routing.Decision, root, profile string, c *container.Info, created bool, execID string, start time.Time, code int, err error, dropped []string) {
+// sessionLog is the managed-session record assembled across the
+// provisioning path (design 04 §4).
+type sessionLog struct {
+	name, cwd, root, profile, execID string
+	argv                             []string
+	decision                         routing.Decision
+	container                        *container.Info
+	created                          bool
+	start                            time.Time
+	code                             int
+	err                              error
+	dropped, skipped, warnings       []string
+}
+
+func logSession(s sessionLog) {
 	e := logging.Event{
 		Event:            "session",
-		CLI:              name,
+		CLI:              s.name,
 		Mode:             routing.ModeManaged.String(),
-		Reason:           string(d.Reason),
-		Cwd:              cwd,
-		Workspace:        root,
-		WorkspaceID:      workspace.ID(root, profile),
-		Profile:          profile,
-		ContainerCreated: created,
-		ExecID:           execID,
-		ArgShape:         logging.ArgShape(argv[1:]),
-		Argc:             len(argv) - 1,
-		DurationMs:       time.Since(start).Milliseconds(),
-		DroppedEnv:       dropped,
+		Reason:           string(s.decision.Reason),
+		Cwd:              s.cwd,
+		Workspace:        s.root,
+		WorkspaceID:      workspace.ID(s.root, s.profile),
+		Profile:          s.profile,
+		ContainerCreated: s.created,
+		ExecID:           s.execID,
+		ArgShape:         logging.ArgShape(s.argv[1:]),
+		Argc:             len(s.argv) - 1,
+		DurationMs:       time.Since(s.start).Milliseconds(),
+		DroppedEnv:       s.dropped,
+		ConfigSkipped:    s.skipped,
+		ConfigWarnings:   s.warnings,
 	}
-	if c != nil {
-		e.Container = c.Name
+	if s.container != nil {
+		e.Container = s.container.Name
 	}
-	if err != nil {
+	if s.err != nil {
 		cat := "provisioning"
 		e.ErrorCategory = &cat
 	} else {
-		e.ExitCode = &code
-		if code != 0 {
+		e.ExitCode = &s.code
+		if s.code != 0 {
 			cat := "cli"
 			e.ErrorCategory = &cat
 		}
 	}
 	_ = logging.Append(e)
+}
+
+// containerAuxProtocol returns the auxiliary-file protocol of the
+// container's own agentbox-exec, cached under the container run dir
+// (dropped on create/start, the only times the wrapper can change) so
+// only the first session after a start pays for the probe. Probe
+// failures are not cached.
+func containerAuxProtocol(runDir, containerName string) (int, error) {
+	if v, ok := auxfiles.CachedProtocol(runDir); ok {
+		return v, nil
+	}
+	v, err := container.ExecAuxProtocol(containerName)
+	if err != nil {
+		return 0, err
+	}
+	auxfiles.StoreProtocol(runDir, v)
+	return v, nil
 }
 
 func shimDepth() int {

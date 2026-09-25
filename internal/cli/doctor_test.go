@@ -41,7 +41,12 @@ func setupDoctor(t *testing.T, cliVersion, imageReply string, imageMissing bool)
 case "$1" in
   version) echo "28.4.0" ;;
   image) %s ;;
-  run) echo "%s" ;;
+  run)
+    for a in "$@"; do
+      [ "$a" = "--aux-protocol" ] && { echo 2; exit 0; }
+    done
+    echo "%s"
+    ;;
 esac
 exit 0
 `, imageCase, imageReply)
@@ -70,6 +75,7 @@ func TestDoctorHealthy(t *testing.T) {
 		"[ok]   shim dir",
 		"[ok]   host claude resolves",
 		"[ok]   image claude 2.0.5 <= host 2.0.5",
+		"[ok]   image agentbox-exec aux protocol 2",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("doctor output missing %q:\n%s", want, out.String())
@@ -192,6 +198,63 @@ func TestDoctorCodexBridgeAbsentOnlyWarns(t *testing.T) {
 			t.Errorf("doctor output missing %q:\n%s", want, out.String())
 		}
 	}
+}
+
+func TestDoctorClaudeSettingsBadJSONFails(t *testing.T) {
+	setupDoctor(t, "2.0.5", "2.0.5", false)
+	dir := filepath.Join(os.Getenv("HOME"), ".claude")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"model":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := Run([]string{"doctor"}, &out, &out); code != 1 {
+		t.Fatalf("doctor exit = %d, want 1:\n%s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "[fail] claude settings:") {
+		t.Fatalf("want settings parse failure:\n%s", out.String())
+	}
+}
+
+func TestDoctorAuxProtocolMismatchFails(t *testing.T) {
+	setupDoctor(t, "2.0.5", "2.0.5", false)
+	// Replace docker so --aux-protocol is unimplemented (old image).
+	binDir := filepath.Dir(mustLookPath(t, "docker"))
+	stub := `#!/bin/sh
+case "$1" in
+  version) echo "28.4.0" ;;
+  image) exit 0 ;;
+  run)
+    echo "agentbox-exec: usage: ..." >&2
+    exit 90
+    ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := Run([]string{"doctor"}, &out, &out); code != 1 {
+		t.Fatalf("doctor exit = %d, want 1:\n%s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "aux protocol 0, host 2") {
+		t.Fatalf("want protocol mismatch:\n%s", out.String())
+	}
+}
+
+func mustLookPath(t *testing.T, name string) string {
+	t.Helper()
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		p := filepath.Join(dir, name)
+		if fi, err := os.Stat(p); err == nil && fi.Mode()&0o111 != 0 {
+			return p
+		}
+	}
+	t.Fatalf("%s not on PATH", name)
+	return ""
 }
 
 func TestDoctorCorruptConfigFails(t *testing.T) {

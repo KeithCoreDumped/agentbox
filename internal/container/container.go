@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/metadata"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
@@ -307,7 +308,7 @@ func createArgs(name, root, profile, id, imageTag, digest, runDir string) []stri
 		// Path identity: the workspace mounts at its own canonical
 		// path, never /workspace (design 02 §1).
 		"-v", root+":"+root,
-		"-v", runDir+":/run/agentbox",
+		"-v", runDir+":"+paths.GuestRunDir,
 		"-v", "agentbox-home-"+profile+":/home/agent",
 		imageTag, "sleep", "infinity")
 	return args
@@ -318,9 +319,12 @@ func createArgs(name, root, profile, id, imageTag, digest, runDir string) []stri
 // before every create and start so it survives stop/start cycles. It
 // never carries secrets or session content.
 func writeRunMetadata(runDir, root, profile, id, imageTag string) error {
-	if err := os.MkdirAll(filepath.Join(runDir, "exec"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(runDir, paths.GuestExecDirName), 0o700); err != nil {
 		return err
 	}
+	// Image updates recreate or restart the container; drop the cached
+	// agentbox-exec protocol so the next session re-probes.
+	auxfiles.DropCachedProtocol(runDir)
 	meta := metadata.Container{
 		SchemaVersion: 1,
 		Managed:       true,
@@ -417,6 +421,67 @@ func ImageCLIVersion(image, cliPath string) (string, error) {
 		return "", dockerError(err, stderr.String())
 	}
 	return strings.TrimSpace(stdout.String()), nil
+}
+
+// wrapperUsageExit is agentbox-exec's exit code for an unrecognised
+// invocation — what a pre-protocol wrapper answers to --aux-protocol.
+const wrapperUsageExit = 90
+
+// ImageAuxProtocol returns the auxiliary-file protocol printed by
+// `agentbox-exec --aux-protocol` in a throwaway container of image
+// (`agentbox doctor`, design 02 §8.4). 0 means the wrapper predates the
+// flag (an old image); any other failure is an error.
+func ImageAuxProtocol(image string) (int, error) {
+	return auxProtocol(exec.Command(dockerBin, "run", "--rm", image, GuestExecBin, auxfiles.ProtocolFlag))
+}
+
+// ExecAuxProtocol is ImageAuxProtocol against the running container
+// itself, so it reports the wrapper sessions will actually use — a
+// stale container keeps its old wrapper after `agentbox image update`
+// retags the image (design 02 §§5, 8.4).
+func ExecAuxProtocol(nameOrID string) (int, error) {
+	return auxProtocol(exec.Command(dockerBin, "exec", nameOrID, GuestExecBin, auxfiles.ProtocolFlag))
+}
+
+func auxProtocol(cmd *exec.Cmd) (int, error) {
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == wrapperUsageExit {
+			return 0, nil
+		}
+		return 0, dockerError(err, stderr.String())
+	}
+	var v int
+	if _, err := fmt.Sscanf(strings.TrimSpace(stdout.String()), "%d", &v); err != nil {
+		return 0, fmt.Errorf("unexpected agentbox-exec %s output", auxfiles.ProtocolFlag)
+	}
+	return v, nil
+}
+
+// ImageHasCommand reports whether command resolves on the image's PATH
+// via `sh -c 'command -v'` (agentbox doctor, design 04 §3). The name is
+// passed as a positional argument, never interpolated into the shell
+// string, so callers need not quote it. Any in-container non-zero exit
+// is "not resolvable" (dash's command -v returns 127, bash 1); only
+// docker-level failures — classified by DockerExitCause — are errors.
+func ImageHasCommand(image, command string) (bool, error) {
+	var stderr bytes.Buffer
+	cmd := exec.Command(dockerBin, "run", "--rm", image, "sh", "-c", `command -v "$1"`, "sh", command)
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			if cause := DockerExitCause(exitErr.ExitCode(), stderr.String(), ""); cause != "" {
+				return false, errors.New("docker: " + cause)
+			}
+			return false, nil
+		}
+		return false, dockerError(err, stderr.String())
+	}
+	return true, nil
 }
 
 // DockerVersion returns the docker server version, proving both the CLI
