@@ -14,8 +14,15 @@ FROM node:22-bookworm-slim
 # sudo is the in-container root path for installing extra toolchain libs
 # (design 02 §6); NOPASSWD is unconditional and has no off switch.
 # gh is pinned from GitHub's apt repo; upgrades only via image update.
+# DEBIAN_MIRROR (host only, e.g. mirrors.ustc.edu.cn) replaces
+# deb.debian.org for the build and stays in the image, so in-container
+# `sudo apt-get install` uses it too. Empty keeps the Debian default (CI).
 ARG GH_VERSION=2.101.0
+ARG DEBIAN_MIRROR=
 RUN set -eux; \
+    if [ -n "${DEBIAN_MIRROR}" ]; then \
+      sed -i "s|deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
+    fi; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
         ca-certificates git openssh-client tini sudo \
@@ -23,9 +30,9 @@ RUN set -eux; \
         ripgrep fd-find tree file less \
         procps psmisc lsof strace iproute2 \
         unzip zip xz-utils bzip2 \
-        python3 python3-pip python3-venv python-is-python3 \
+        python3 python3-dev python3-pip python3-venv python-is-python3 \
         build-essential pkg-config \
-        patch git-lfs gnupg vim-tiny nano sqlite3 tzdata; \
+        patch git-lfs gnupg vim nano sqlite3 tzdata; \
     install -d -m 0755 /etc/apt/keyrings; \
     curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
         -o /etc/apt/keyrings/githubcli-archive-keyring.gpg; \

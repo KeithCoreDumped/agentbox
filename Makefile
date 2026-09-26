@@ -4,6 +4,9 @@ VERSION   ?= dev
 LDFLAGS   := -X $(MODULE)/internal/cli.version=$(VERSION)
 BIN       := bin
 IMAGE     ?= ghcr.io/keithcoredumped/agentbox-base:dev
+# Debian apt mirror host for `make image`, e.g. mirrors.ustc.edu.cn;
+# empty keeps deb.debian.org. Baked into the image's apt sources.
+DEBIAN_MIRROR ?=
 
 # agentbox-exec runs inside the Linux image; build it static for the
 # container arch (OrbStack on Apple Silicon -> arm64).
@@ -25,7 +28,9 @@ build-exec:
 		$(GO) build -o $(BIN)/agentbox-exec-$(EXEC_GOARCH) ./cmd/agentbox-exec
 
 image: build-exec
-	docker build --platform linux/$(EXEC_GOARCH) -t $(IMAGE) -f image/Dockerfile .
+	docker build --platform linux/$(EXEC_GOARCH) \
+		--build-arg DEBIAN_MIRROR=$(DEBIAN_MIRROR) \
+		-t $(IMAGE) -f image/Dockerfile .
 
 # Install layout per design 01 §1: main binary in ~/.local/bin, claude/codex/grok
 # symlinks confined to the private shim dir (recursion-guard prerequisite).

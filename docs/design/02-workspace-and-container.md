@@ -66,7 +66,7 @@ docker ps -a --filter label=agentbox.workspace-id=<id> --format '{{json .}}'
 * **所有 workspace 共用一个镜像**;
 * 镜像由仓库内 `image/Dockerfile` 定义,包含 Claude Code、Codex CLI、Grok native CLI(版本钉死,安装为 `/usr/local/bin/grok` ELF,不用 npm 包装)、statusLine 工具 `ccstatusline`(版本钉死)、`agentbox-exec` wrapper、`tini`(经 `--init` 使用)、`sudo`,以及网络(curl/wget/jq)、搜索(ripgrep/fd)、压缩、Python + uv、构建(build-essential)与 GitHub CLI(`gh`)等基础开发工具。不含 bubblewrap / socat,不支持容器内嵌套沙箱;
 * 镜像与宿主 CPU 架构一致:多架构 manifest 按宿主平台自动选取 amd64 或 arm64,不支持跨架构模拟运行;
-* 镜像由 CI 构建(linux/amd64 + linux/arm64)并发布到 GHCR 公开包 `ghcr.io/<owner>/agentbox-base`;`make image` 可本地构建同 tag 产物;
+* 镜像由 CI 构建(linux/amd64 + linux/arm64)并发布到 GHCR 公开包 `ghcr.io/<owner>/agentbox-base`;`make image` 可本地构建同 tag 产物,`DEBIAN_MIRROR=<host>` 可指定 Debian 镜像源(写入镜像 apt 源,CI 产物保持官方源);
 * 当前镜像 tag 与 digest 记录在 `config.toml`,创建容器时写入 label;
 * 镜像内 CLI 版本冻结,不存在容器内单独升级;变更只能通过 `agentbox image update` 整体更换镜像,并把现有容器标记为 stale(`agentbox list` 显示,会话中记为提示 `stale-image`,由用户执行 `agentbox recreate` 重建,不自动重建);
 * `agentbox image pull` 预热镜像;首个会话若需拉取镜像,向 stderr 输出进度;
