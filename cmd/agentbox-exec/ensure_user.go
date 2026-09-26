@@ -4,21 +4,24 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
 )
 
-// passwdFile and groupFile are the NSS databases --ensure-user updates.
+// passwdFile, groupFile, and shadowFile are the NSS databases --ensure-user updates.
 // Vars so tests can redirect them.
 var (
 	passwdFile = "/etc/passwd"
 	groupFile  = "/etc/group"
+	shadowFile = "/etc/shadow"
 )
 
 const ensureShell = "/bin/sh"
@@ -82,7 +85,42 @@ func ensureUser(uid, gid int, user, home string) error {
 	if err := ensurePasswdEntry(uid, gid, user, home); err != nil {
 		return err
 	}
+	if err := ensureShadowEntry(user); err != nil {
+		return err
+	}
 	return ensureHomeDir(home, uid, gid)
+}
+
+// Debian's sudo PAM account check requires a shadow entry even when the
+// sudoers rule is NOPASSWD. Keep password login disabled for managed users.
+func ensureShadowEntry(user string) error {
+	raw, err := os.ReadFile(shadowFile)
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if name, _, ok := strings.Cut(line, ":"); ok && name == user {
+			return nil
+		}
+	}
+	f, err := os.OpenFile(shadowFile, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		return err
+	}
+	line := ""
+	if len(raw) > 0 && raw[len(raw)-1] != '\n' {
+		line = "\n"
+	}
+	line += fmt.Sprintf("%s:!:%d:0:99999:7:::\n", user, time.Now().Unix()/86400)
+	n, writeErr := f.WriteString(line)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if n != len(line) {
+		return io.ErrShortWrite
+	}
+	return closeErr
 }
 
 func ensurePasswdEntry(uid, gid int, user, home string) error {

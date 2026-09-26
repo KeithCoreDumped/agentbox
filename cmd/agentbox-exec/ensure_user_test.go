@@ -12,13 +12,14 @@ import (
 func redirectNSS(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	oldPasswd, oldGroup := passwdFile, groupFile
+	oldPasswd, oldGroup, oldShadow := passwdFile, groupFile, shadowFile
 	passwdFile = filepath.Join(dir, "passwd")
 	groupFile = filepath.Join(dir, "group")
+	shadowFile = filepath.Join(dir, "shadow")
 	oldChown := chown
 	chown = func(string, int, int) error { return nil }
 	t.Cleanup(func() {
-		passwdFile, groupFile = oldPasswd, oldGroup
+		passwdFile, groupFile, shadowFile = oldPasswd, oldGroup, oldShadow
 		chown = oldChown
 	})
 	return dir
@@ -30,6 +31,9 @@ func writeNSS(t *testing.T, passwd, group string) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(groupFile, []byte(group), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shadowFile, []byte("root:!:20000:0:99999:7:::\n"), 0o640); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -55,6 +59,12 @@ func TestEnsureUserAddsPasswdAndGroup(t *testing.T) {
 	if !strings.Contains(readFile(t, groupFile), "user:x:1001:\n") {
 		t.Fatalf("group = %q", readFile(t, groupFile))
 	}
+	if !strings.Contains(readFile(t, shadowFile), "user:!:") {
+		t.Fatalf("shadow = %q", readFile(t, shadowFile))
+	}
+	if fi, err := os.Stat(shadowFile); err != nil || fi.Mode().Perm() != 0o640 {
+		t.Fatalf("shadow mode = %v, err = %v", fi, err)
+	}
 	if _, err := os.Stat(home); err != nil {
 		t.Fatalf("home dir: %v", err)
 	}
@@ -72,11 +82,24 @@ func TestEnsureUserIdempotent(t *testing.T) {
 	}
 	firstPasswd := readFile(t, passwdFile)
 	firstGroup := readFile(t, groupFile)
+	firstShadow := readFile(t, shadowFile)
 	if err := ensureUser(1001, 1001, "user", home); err != nil {
 		t.Fatal(err)
 	}
-	if readFile(t, passwdFile) != firstPasswd || readFile(t, groupFile) != firstGroup {
-		t.Fatal("repeated --ensure-user rewrote passwd or group")
+	if readFile(t, passwdFile) != firstPasswd || readFile(t, groupFile) != firstGroup || readFile(t, shadowFile) != firstShadow {
+		t.Fatal("repeated --ensure-user rewrote passwd, group, or shadow")
+	}
+}
+
+func TestEnsureUserRepairsMissingShadowEntry(t *testing.T) {
+	redirectNSS(t)
+	home := t.TempDir()
+	writeNSS(t, "root:x:0:0:root:/root:/bin/sh\nuser:x:1001:1001::"+home+":/bin/sh\n", "root:x:0:\nuser:x:1001:\n")
+	if err := ensureUser(1001, 1001, "user", home); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(readFile(t, shadowFile), "user:!:") {
+		t.Fatalf("shadow = %q", readFile(t, shadowFile))
 	}
 }
 
