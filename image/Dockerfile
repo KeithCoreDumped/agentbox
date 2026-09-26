@@ -9,7 +9,7 @@
 ARG UV_VERSION=0.12.19
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 
-FROM node:22-bookworm-slim
+FROM node:22-trixie-slim
 
 # sudo is the in-container root path for installing extra toolchain libs
 # (design 02 §6); NOPASSWD is unconditional and has no off switch.

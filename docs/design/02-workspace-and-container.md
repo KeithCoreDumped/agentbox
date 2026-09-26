@@ -64,7 +64,7 @@ docker ps -a --filter label=agentbox.workspace-id=<id> --format '{{json .}}'
 ## 5. Managed image
 
 * **所有 workspace 共用一个镜像**;
-* 镜像由仓库内 `image/Dockerfile` 定义,包含 Claude Code、Codex CLI、Grok native CLI(版本钉死,安装为 `/usr/local/bin/grok` ELF,不用 npm 包装)、statusLine 工具 `ccstatusline`(版本钉死)、`agentbox-exec` wrapper、`tini`(经 `--init` 使用)、`sudo`,以及网络(curl/wget/jq)、搜索(ripgrep/fd)、压缩、Python + uv、构建(build-essential)与 GitHub CLI(`gh`)等基础开发工具。不含 bubblewrap / socat,不支持容器内嵌套沙箱;
+* 镜像基于 Debian trixie 的 `node:22-trixie-slim`,由仓库内 `image/Dockerfile` 定义,包含 Claude Code、Codex CLI、Grok native CLI(版本钉死,安装为 `/usr/local/bin/grok` ELF,不用 npm 包装)、statusLine 工具 `ccstatusline`(版本钉死)、`agentbox-exec` wrapper、`tini`(经 `--init` 使用)、`sudo`,以及网络(curl/wget/jq)、搜索(ripgrep/fd)、压缩、Python + uv、构建(build-essential)与 GitHub CLI(`gh`)等基础开发工具。不含 bubblewrap / socat,不支持容器内嵌套沙箱;
 * 镜像与宿主 CPU 架构一致:多架构 manifest 按宿主平台自动选取 amd64 或 arm64,不支持跨架构模拟运行;
 * 镜像由 CI 构建(linux/amd64 + linux/arm64)并发布到 GHCR 公开包 `ghcr.io/<owner>/agentbox-base`;`make image` 可本地构建同 tag 产物,`DEBIAN_MIRROR=<host>` 可指定 Debian 镜像源(写入镜像 apt 源,CI 产物保持官方源);
 * 当前镜像 tag 与 digest 记录在 `config.toml`,创建容器时写入 label;
@@ -501,7 +501,7 @@ edit it before first use if the agent needs extra mounts or devices
 挂载工具链中的宿主二进制能否在容器内运行,取决于架构与 C 库:
 
 * 架构:镜像与宿主一致(第 5 节),无需检查;
-* glibc:镜像基于 Debian bookworm(glibc 2.36)。宿主 glibc 更新时,宿主上构建或链接的二进制可能因 `GLIBC_x.y not found` 无法运行,且无法经 apt 补齐。存在 `[[mount]]` 的 Linux 宿主上,`doctor` 比较宿主与镜像的 `getconf GNU_LIBC_VERSION`,宿主更新时警告。面向低版本 glibc 的兼容镜像留待后续;
+* glibc:镜像基于 Debian trixie(glibc 2.41)。宿主 glibc 更新时,宿主上构建或链接的二进制可能因 `GLIBC_x.y not found` 无法运行,且无法经 apt 补齐。存在 `[[mount]]` 的 Linux 宿主上,`doctor` 比较宿主与镜像的 `getconf GNU_LIBC_VERSION`,宿主更新时警告。面向低版本 glibc 的兼容镜像留待后续;
 * macOS 宿主:原生二进制是 Mach-O,挂载后只能使用其中的 Linux ELF 二进制与平台无关内容,`doctor` 对存在 `[[mount]]` 的 workspace 提示这一点;
 * 缺失的普通动态库由 agent 在容器内经 `sudo apt-get install` 补齐(第 7 节)。
 
