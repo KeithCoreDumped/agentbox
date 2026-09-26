@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -133,6 +132,15 @@ func cmdManage(args []string, stdout, stderr io.Writer) int {
 	}
 	if fi, err := os.Stat(canonical); err != nil || !fi.IsDir() {
 		fmt.Fprintf(stderr, "Agentbox: %s is not a directory\n", canonical)
+		return 1
+	}
+	_, home, err := platform.HostUser()
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
+		return 1
+	}
+	if workspace.Covers(canonical, home) {
+		fmt.Fprintf(stderr, "Agentbox: workspace %s covers host HOME %s\n", canonical, home)
 		return 1
 	}
 	if dirs := platform.DockerShareableDirs(); len(dirs) > 0 && !underAny(canonical, dirs) {
@@ -486,9 +494,6 @@ func cmdStart(args []string, stdout, stderr io.Writer) int {
 	if c == nil {
 		fmt.Fprintf(stderr, "Agentbox: failed to start container\n")
 		return 1
-	}
-	if _, err := os.Stat(filepath.Join(paths.RunDir(c.Name), "sudo-unavailable")); err == nil {
-		fmt.Fprintln(stderr, "agentbox: sudo-unavailable: container wrapper lacks ensure-user; run `agentbox recreate` after updating the image")
 	}
 	for _, note := range append(staleNote(*c, cfg, container.ImageDigest(cfg.Image.Tag)), grantNotes(*c)...) {
 		fmt.Fprintf(stderr, "agentbox: %s: run `agentbox recreate`\n", note)

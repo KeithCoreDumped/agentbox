@@ -79,8 +79,9 @@ docker create
   --name <container>
   --init
   --label ...
-  --user <uid>:<gid>            仅 Linux 宿主
-  -e HOME=/home/agent
+  --user <host-uid>:<host-gid>  Linux 与 macOS 宿主
+  -e HOME=<host-home>
+  -e USER=<host-user>
   -e AGENTBOX_MANAGED=1
   -e AGENTBOX_WORKSPACE=<canonical>
   -e AGENTBOX_WORKSPACE_ID=<id>
@@ -90,7 +91,7 @@ docker create
   -e AGENTBOX_GUEST_PLATFORM=linux
   -v <canonical>:<canonical>
   -v <host-run-dir>:/run/agentbox
-  -v agentbox-home-<profile>:/home/agent
+  -v agentbox-home-<profile>:<host-home>
   -v <mount>:<mount>[:ro]       每个 workspace grant 挂载(第 15 节)
   --device <dev>                每个 workspace grant 设备,仅 Linux 宿主
   --group-add <gid>             设备属组,仅 Linux 宿主
@@ -100,24 +101,26 @@ docker create
 要点:
 
 * **PID 1**:`--init` 提供 tini 收割孤儿;主进程 `sleep infinity` 保持容器 running 以供 exec;
-* **运行用户**:镜像默认用户必须非 root(`USER node`,uid/gid 1000)——Claude Code 在 euid=0 下拒绝 `--dangerously-skip-permissions`/`--allow-dangerously-skip-permissions` 并 exit 1,而 AionCore 固定会传后者。macOS 上 OrbStack 做 UID 映射,用镜像默认用户即可;Linux Docker Engine 上必须 `--user $(id -u):$(id -g)`,否则 workspace 内产生 root 文件。镜像需保证 `/home/agent` 对任意 uid 可写,并通过 `HOME` 显式指定,避免 `getpwuid` 失败;
+* **运行用户**:镜像构建时删除继承的 `node` 用户、组及 `/home/node`,不设置 `USER` 或 `ENV HOME`。Linux 与 macOS 均在 create 时用 `--user <host-uid>:<host-gid>` 指定宿主用户,并以 `HOME`、`USER` 固化宿主用户名与 HOME 路径。容器内 CLI 因此以非 root 身份运行;Claude Code 在 euid=0 下拒绝 `--dangerously-skip-permissions`/`--allow-dangerously-skip-permissions` 并 exit 1,而 AionCore 固定会传后者。宿主 uid 为 0 时拒绝 manage 与 create;
 * **`/run/agentbox`** 是宿主目录 `~/.local/state/agentbox/run/<container>/` 的 bind mount,不是 tmpfs,内容随容器 stop/start 保留;`container.json` 在每次 create 与 start 前由宿主写入;
 * **容器内 root**:镜像安装 `sudo`,`/etc/sudoers.d/agentbox` 为 `ALL ALL=(ALL:ALL) NOPASSWD: ALL`,默认开启、不提供开关。主进程仍是非 root 用户,只有经 `sudo` 调起的子命令是 root,不触发 Claude Code 的 euid=0 限制。安全含义见 `00` 第 5 节;
-* **passwd 条目**:sudo 要求当前 uid 存在于 `/etc/passwd`。Linux 宿主的 `--user <uid>:<gid>` 未必存在于镜像中,因此每次 create 后、首个会话前,以 `docker exec -u 0 <container> agentbox-exec --ensure-user <uid> <gid>` 幂等补齐 passwd/group 条目(用户名 `agent`,重名时取 `agent-<uid>`;home `/home/agent`;uid 或 gid 已存在则不动)。条目位于容器可写层,stop/start 保留,recreate 后重新补齐。macOS 宿主使用镜像默认用户,无需补齐。镜像内旧版 `agentbox-exec` 不认识该参数、以用法错误(退出码 90)返回时,保留容器并记为提示 `sudo-unavailable`(`03` 第 6 节),提示 `agentbox image update` 后 `agentbox recreate`;其他失败删除刚创建的容器并报错,下次调用重试;
+* **passwd 条目**:sudo 要求当前 uid 存在于 `/etc/passwd`。Linux 与 macOS 均在每次 create 后、首个会话前,以 `docker exec -u 0 <container> agentbox-exec --ensure-user <uid> <gid>` 补齐 passwd/group 条目。wrapper 从 create 时固化的 `USER`、`HOME` 读取用户名和 home;gid 已存在时沿用组,否则新增组,但组名被其他 gid 占用时报错;uid 已存在时只有用户名与 home 均匹配才视为幂等,uid 或用户名冲突也报错。wrapper 创建 HOME 并在属主不符时将目录本身改为目标 uid:gid,不递归修改 volume 内容。条目位于容器可写层,stop/start 保留,recreate 后重新补齐。任何 ensure-user 失败都删除刚创建的容器并报错;
 * **security-opt**:不设 `--security-opt`,维持 Docker 默认 seccomp 与 AppArmor。容器即隔离边界,容器内 CLI 以 full access 运行,不创建 user namespace,也不支持嵌套 bwrap;
 * env、挂载、设备只在 create 时固化,profile、metadata 或 workspace grant 变更需要 recreate。
 
 ## 7. 文件系统模型
 
-默认只 bind mount workspace root 与 `/run/agentbox`。**不**自动挂载 `$HOME`、SSH 目录、cloud credentials、browser profile、keychain。容器自身的 Linux root filesystem 正常可见。
+默认只 bind mount workspace root 与 `/run/agentbox`。容器 `$HOME` 的路径与宿主 HOME 相同,但内容来自 profile named volume,**不**自动挂载宿主 HOME、SSH 目录、cloud credentials、browser profile、keychain。workspace root 不得等于宿主 HOME 或为其祖先,避免 bind mount 与 home volume 冲突或覆盖 home volume。容器自身的 Linux root filesystem 正常可见。
 
 额外的宿主路径与设备只能经 workspace grant(第 15 节)显式授予。
 
 容器自身的 root filesystem(可写层)可由 agent 经 `sudo` 修改,例如 `sudo apt-get install` 补齐工具链所需的动态库。这些修改随容器 stop/start 保留,recreate(镜像更新、grant 变更、`agentbox rm` / `recreate`)后丢失,不做持久化,也不提前在 create 时声明。
 
+workspace 或 grant 挂载位于宿主 HOME 内时,Docker 会在共享 home volume 中创建嵌套挂载点目录。同一 profile 的各 workspace 可能留下各自的空目录;在另一个 workspace 的容器内 `ls ~` 可见这些目录名,但不可见其原挂载内容。这些空目录属主为 root,agent 不能在其中新建文件。不影响当前容器已挂载 workspace 或 grant 内的正常操作。
+
 ## 8. Agent config 与凭据
 
-* 容器内 `$HOME=/home/agent`,由 **per-profile 共享 named volume** `agentbox-home-<profile>` 承载。Claude 的 `~/.claude`、Codex 的 `~/.codex`、Grok 的 `~/.grok` 都落在这里,同一 profile 下所有 workspace 共享,会话状态与配置只需维护一份。这是刻意取舍,见 `00` 安全模型;
+* 容器内 `$HOME` 与宿主 HOME 路径相同,由 **per-profile 共享 named volume** `agentbox-home-<profile>` 承载,内容不同于宿主 HOME。Claude 的 `~/.claude`、Codex 的 `~/.codex`、Grok 的 `~/.grok` 都落在这里,同一 profile 下所有 workspace 共享,会话状态与配置只需维护一份。这是刻意取舍,见 `00` 安全模型;
 * 不 bind mount 宿主 `~/.claude`、`~/.codex`、`~/.grok`、`~/.config`,也不整份复制宿主配置文件;
 * 宿主 agent 配置按三类**透传项目**进入容器,均由 Agentbox `config.toml` 的白名单控制,每次 `docker exec` 重新计算:
   1. **环境变量**:`[session.env_passthrough]`,规则与默认白名单见 `03` 第 2 节。Claude 凭据只走这一类,变量值不写进容器 env、label、Docker argv 或日志;
@@ -392,6 +395,8 @@ extra mounts 与设备改为 per-workspace grant(第 15 节):profile 同时决�
 
 workspace grant 是对单个 workspace 显式授予的额外宿主资源:bind mount 与设备。它是 `00` 第 5 节"没有显式 grant 的 host path 不应自动进入 container"中的 grant。只包含 create 时固化的 Docker 原语;每次 exec 动态计算的透传(env、CLI 配置键、附属文件)仍只由全局 `config.toml` 控制(第 8 节)。
 
+workspace root 不得等于宿主 HOME 或为其祖先;`manage` 拒绝登记,`doctor` 也报告这一冲突(第 7 节)。
+
 ### 15.1 文件位置与形状
 
 ```text
@@ -471,7 +476,7 @@ edit it before first use if the agent needs extra mounts or devices
 * 源必须存在,且是目录或 regular file;socket、设备节点等其他类型拒绝(设备走 `[[device]]`);
 * macOS 上源须位于 Docker 可共享目录,与 workspace 同一检查;
 * **拒绝的源**:`/`;`$HOME` 本身;`~/.ssh`、`~/.claude`、`~/.codex`、`~/.grok`、`~/.config`、`~/.aws`、`~/.gnupg`、`~/.docker`、`~/.kube` 及其子路径;`/etc`、`/proc`、`/sys`、`/dev`、`/run`、`/var/run`、`/boot` 及其子路径;任意 `docker.sock`;深度不足 2 的路径(`/opt`、`/usr` 等整个顶层目录)。`$HOME` 下的其他子目录允许;
-* **拒绝的目标关系**:与 workspace root 相同、是其祖先或位于其内;是 `/home/agent`、`/run/agentbox` 的祖先或位于其内;与同一文件中其他 `[[mount]]` 互为祖先;
+* **拒绝的目标关系**:与 workspace root 相同、是其祖先或位于其内;等于宿主 HOME 或为其祖先(位于 HOME 内允许,嵌套在 home volume 之上);与 `/run/agentbox` 互为祖先;与同一文件中其他 `[[mount]]` 互为祖先;
 * 覆盖镜像中已存在的路径(例如 `/usr/local/lib/foo`)不拒绝,由 `doctor` 警告;
 * 默认 `ro`。容器内 root(第 6 节)仍无法写 `ro` 挂载;`rw` 挂载在 Linux rootful Docker 下会被 root 写入 root 属主文件,与 workspace 相同。
 
@@ -511,3 +516,4 @@ edit it before first use if the agent needs extra mounts or devices
 * glibc 比较与 macOS 提示(15.5);镜像 glibc 版本每次 `doctor` 只取一次;
 * `~/.config/agentbox/workspaces/` 下未对应任何 managed workspace 的 orphan 文件。
 
+`doctor` 还检查每个 managed workspace root 是否等于宿主 HOME 或为其祖先,并报告冲突。

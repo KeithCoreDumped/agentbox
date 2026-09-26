@@ -161,12 +161,6 @@ func TestParseRejectsWorkspaceOverlap(t *testing.T) {
 
 func TestParseRejectsReservedTargets(t *testing.T) {
 	dir := mountFixture(t)
-	// Synthesize a path equal to /home/agent only if we can create it —
-	// the overlap check is string-based, so a mount of a real dir that
-	// happens to be /home/agent is enough. Skip if we cannot.
-	if dir == "/home/agent" {
-		t.Skip("fixture landed on /home/agent")
-	}
 	doc := "workspace = \"" + testWorkspace + "\"\n\n[[mount]]\npath = \"" + dir + "\"\n"
 	g, err := Parse([]byte(doc), testWorkspace)
 	if err != nil {
@@ -174,6 +168,44 @@ func TestParseRejectsReservedTargets(t *testing.T) {
 	}
 	if len(g.Mounts) != 1 || g.Mounts[0].Mode != MountModeRO {
 		t.Fatalf("got %+v", g)
+	}
+}
+
+func TestParseHomeMountRelationships(t *testing.T) {
+	ancestor := mountFixture(t)
+	home := filepath.Join(ancestor, "home")
+	child := filepath.Join(home, "toolchain")
+	sibling := filepath.Join(ancestor, "sibling")
+	for _, dir := range []string{child, sibling} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldHostHome := hostHome
+	hostHome = func() (string, error) { return home, nil }
+	t.Cleanup(func() { hostHome = oldHostHome })
+	for _, tc := range []struct {
+		name, path string
+		wantErr    bool
+	}{
+		{"ancestor", ancestor, true},
+		{"home", home, true},
+		{"inside home", child, false},
+		{"sibling", sibling, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := "workspace = \"" + testWorkspace + "\"\n\n[[mount]]\npath = \"" + tc.path + "\"\n"
+			g, err := Parse([]byte(doc), testWorkspace)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "overlaps reserved path "+home) {
+					t.Fatalf("Parse(%q) error = %v", tc.path, err)
+				}
+				return
+			}
+			if err != nil || len(g.Mounts) != 1 || g.Mounts[0].Path != tc.path {
+				t.Fatalf("Parse(%q) = %+v, %v", tc.path, g, err)
+			}
+		})
 	}
 }
 

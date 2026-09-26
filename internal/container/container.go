@@ -283,6 +283,10 @@ func prepareCreate(root, profile, imageTag string, progress io.Writer) (grants.G
 }
 
 func createLocked(root, profile, id, name, imageTag string, g grants.Grant, progress io.Writer) (*Info, bool, error) {
+	user, home, err := createHostUser(root)
+	if err != nil {
+		return nil, false, err
+	}
 	runDir := paths.RunDir(name)
 	if err := writeRunMetadata(runDir, root, profile, id, imageTag); err != nil {
 		return nil, false, err
@@ -290,7 +294,7 @@ func createLocked(root, profile, id, name, imageTag string, g grants.Grant, prog
 	if err := grants.WriteSnapshot(runDir, g); err != nil {
 		return nil, false, err
 	}
-	args := createArgs(name, root, profile, id, imageTag, ImageDigest(imageTag), runDir, g)
+	args := createArgs(name, root, profile, id, imageTag, ImageDigest(imageTag), runDir, user, home, g)
 	if _, err := runDocker(args...); err != nil {
 		// `docker create --name` is atomic; a name conflict means a
 		// racing agentbox won — re-query by label as the fallback
@@ -359,6 +363,9 @@ func Recreate(root, profile, imageTag string, progress io.Writer) (*Info, error)
 		if err != nil {
 			return nil, err
 		}
+		if _, _, err := createHostUser(root); err != nil {
+			return nil, err
+		}
 		fmt.Fprintf(progress, "agentbox: recreating %s; packages installed inside the container with sudo will be lost\n", c.Name)
 		if err := Remove(c.ID); err != nil {
 			return nil, err
@@ -404,9 +411,8 @@ func heldExecLocks(containerName string) ([]string, error) {
 // createArgs builds the `docker create` invocation of design 02 §6:
 // --init for tini reaping, the full label set, fixed container env,
 // workspace + run-dir bind mounts, the per-profile home volume, and
-// `sleep infinity` as the long-lived main process. --user is set only
-// where the platform requires it (Linux).
-func createArgs(name, root, profile, id, imageTag, digest, runDir string, g grants.Grant) []string {
+// `sleep infinity` as the long-lived main process.
+func createArgs(name, root, profile, id, imageTag, digest, runDir, user, home string, g grants.Grant) []string {
 	project := workspace.Project(root)
 	args := []string{"create", "--name", name, "--init"}
 	for _, l := range [][2]string{
@@ -427,7 +433,8 @@ func createArgs(name, root, profile, id, imageTag, digest, runDir string, g gran
 		args = append(args, "--user", u)
 	}
 	for _, e := range [][2]string{
-		{"HOME", "/home/agent"},
+		{"HOME", home},
+		{"USER", user},
 		{"AGENTBOX_MANAGED", "1"},
 		{"AGENTBOX_WORKSPACE", root},
 		{"AGENTBOX_WORKSPACE_ID", id},
@@ -443,7 +450,7 @@ func createArgs(name, root, profile, id, imageTag, digest, runDir string, g gran
 		// path, never /workspace (design 02 §1).
 		"-v", root+":"+root,
 		"-v", runDir+":"+paths.GuestRunDir,
-		"-v", "agentbox-home-"+profile+":/home/agent")
+		"-v", "agentbox-home-"+profile+":"+home)
 	for _, m := range g.Mounts {
 		spec := m.Path + ":" + m.Path
 		if m.Mode == grants.MountModeRO {
@@ -466,30 +473,28 @@ func createArgs(name, root, profile, id, imageTag, digest, runDir string, g gran
 }
 
 // ensureContainerUser runs agentbox-exec --ensure-user as root so sudo
-// can resolve the Linux --user uid (design 02 §6). macOS uses the image
-// default user and skips this. A wrapper that predates the flag (an old
-// local image: the rolling tag is only pulled when absent) answers with
-// its usage exit; the container is kept without sudo and a warning
-// points at `agentbox image update`. Any other failure is an error.
+// can resolve the host uid on Linux and macOS (design 02 §6).
 func ensureContainerUser(nameOrID string, progress io.Writer) error {
-	if runtime.GOOS != "linux" {
-		return nil
-	}
 	uid := strconv.Itoa(os.Getuid())
 	gid := strconv.Itoa(os.Getgid())
 	var stderr bytes.Buffer
 	cmd := exec.Command(dockerBin, "exec", "-u", "0", nameOrID, GuestExecBin, "--ensure-user", uid, gid)
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == wrapperUsageExit {
-			_ = os.WriteFile(filepath.Join(paths.RunDir(nameOrID), "sudo-unavailable"), []byte("1\n"), 0o600)
-			return nil
-		}
 		return fmt.Errorf("ensure-user: %w", dockerError(err, stderr.String()))
 	}
-	_ = os.Remove(filepath.Join(paths.RunDir(nameOrID), "sudo-unavailable"))
 	return nil
+}
+
+func createHostUser(root string) (string, string, error) {
+	user, home, err := platform.HostUser()
+	if err != nil {
+		return "", "", err
+	}
+	if workspace.Covers(root, home) {
+		return "", "", fmt.Errorf("workspace %s covers host HOME %s", root, home)
+	}
+	return user, home, nil
 }
 
 // writeRunMetadata writes container.json into the host run dir that is

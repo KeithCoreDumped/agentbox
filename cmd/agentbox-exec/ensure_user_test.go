@@ -15,48 +15,64 @@ func redirectNSS(t *testing.T) string {
 	oldPasswd, oldGroup := passwdFile, groupFile
 	passwdFile = filepath.Join(dir, "passwd")
 	groupFile = filepath.Join(dir, "group")
+	oldChown := chown
+	chown = func(string, int, int) error { return nil }
 	t.Cleanup(func() {
 		passwdFile, groupFile = oldPasswd, oldGroup
+		chown = oldChown
 	})
 	return dir
 }
 
+func writeNSS(t *testing.T, passwd, group string) {
+	t.Helper()
+	if err := os.WriteFile(passwdFile, []byte(passwd), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(groupFile, []byte(group), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestEnsureUserAddsPasswdAndGroup(t *testing.T) {
 	redirectNSS(t)
-	if err := os.WriteFile(passwdFile, []byte("root:x:0:0:root:/root:/bin/sh\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(groupFile, []byte("root:x:0:\n"), 0o644); err != nil {
-		t.Fatal(err)
+	home := filepath.Join(t.TempDir(), "user")
+	writeNSS(t, "root:x:0:0:root:/root:/bin/sh\n", "root:x:0:\n")
+
+	var chownUID, chownGID int
+	var chownPath string
+	chown = func(name string, uid, gid int) error {
+		chownPath, chownUID, chownGID = name, uid, gid
+		return nil
 	}
 
-	if err := ensureUser(1001, 1001); err != nil {
+	if err := ensureUser(1001, 1001, "user", home); err != nil {
 		t.Fatal(err)
 	}
-	gotPasswd := readFile(t, passwdFile)
-	gotGroup := readFile(t, groupFile)
-	if !strings.Contains(gotPasswd, "agent:x:1001:1001::/home/agent:/bin/sh\n") {
-		t.Fatalf("passwd = %q", gotPasswd)
+	if !strings.Contains(readFile(t, passwdFile), "user:x:1001:1001::"+home+":/bin/sh\n") {
+		t.Fatalf("passwd = %q", readFile(t, passwdFile))
 	}
-	if !strings.Contains(gotGroup, "agent:x:1001:\n") {
-		t.Fatalf("group = %q", gotGroup)
+	if !strings.Contains(readFile(t, groupFile), "user:x:1001:\n") {
+		t.Fatalf("group = %q", readFile(t, groupFile))
+	}
+	if _, err := os.Stat(home); err != nil {
+		t.Fatalf("home dir: %v", err)
+	}
+	if chownPath != home || chownUID != 1001 || chownGID != 1001 {
+		t.Fatalf("chown(%q, %d, %d)", chownPath, chownUID, chownGID)
 	}
 }
 
 func TestEnsureUserIdempotent(t *testing.T) {
 	redirectNSS(t)
-	if err := os.WriteFile(passwdFile, []byte("root:x:0:0:root:/root:/bin/sh\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(groupFile, []byte("root:x:0:\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := ensureUser(1001, 1001); err != nil {
+	home := t.TempDir()
+	writeNSS(t, "root:x:0:0:root:/root:/bin/sh\n", "root:x:0:\n")
+	if err := ensureUser(1001, 1001, "user", home); err != nil {
 		t.Fatal(err)
 	}
 	firstPasswd := readFile(t, passwdFile)
 	firstGroup := readFile(t, groupFile)
-	if err := ensureUser(1001, 1001); err != nil {
+	if err := ensureUser(1001, 1001, "user", home); err != nil {
 		t.Fatal(err)
 	}
 	if readFile(t, passwdFile) != firstPasswd || readFile(t, groupFile) != firstGroup {
@@ -64,62 +80,76 @@ func TestEnsureUserIdempotent(t *testing.T) {
 	}
 }
 
-func TestEnsureUserUIDAlreadyExists(t *testing.T) {
-	redirectNSS(t)
-	origPasswd := "root:x:0:0:root:/root:/bin/sh\nnode:x:1000:1000::/home/node:/bin/sh\n"
-	if err := os.WriteFile(passwdFile, []byte(origPasswd), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(groupFile, []byte("root:x:0:\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := ensureUser(1000, 2000); err != nil {
-		t.Fatal(err)
-	}
-	if readFile(t, passwdFile) != origPasswd {
-		t.Fatal("existing uid must not rewrite passwd")
-	}
-	if !strings.Contains(readFile(t, groupFile), "agent:x:2000:\n") {
-		t.Fatalf("missing gid should still be added: %q", readFile(t, groupFile))
-	}
-}
-
 func TestEnsureUserGIDAlreadyExists(t *testing.T) {
 	redirectNSS(t)
-	origGroup := "root:x:0:\nnode:x:1000:\n"
-	if err := os.WriteFile(passwdFile, []byte("root:x:0:0:root:/root:/bin/sh\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(groupFile, []byte(origGroup), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := ensureUser(2000, 1000); err != nil {
+	home := t.TempDir()
+	origGroup := "root:x:0:\ndialout:x:20:\n"
+	writeNSS(t, "root:x:0:0:root:/root:/bin/sh\n", origGroup)
+	if err := ensureUser(2000, 20, "user", home); err != nil {
 		t.Fatal(err)
 	}
 	if readFile(t, groupFile) != origGroup {
 		t.Fatal("existing gid must not rewrite group")
 	}
-	if !strings.Contains(readFile(t, passwdFile), "agent:x:2000:1000::/home/agent:/bin/sh\n") {
+	if !strings.Contains(readFile(t, passwdFile), "user:x:2000:20::"+home+":/bin/sh\n") {
 		t.Fatalf("missing uid should still be added: %q", readFile(t, passwdFile))
 	}
 }
 
-func TestEnsureUserNameConflict(t *testing.T) {
+func TestEnsureUserUIDMismatch(t *testing.T) {
 	redirectNSS(t)
-	if err := os.WriteFile(passwdFile, []byte("root:x:0:0:root:/root:/bin/sh\nagent:x:50:50::/home/other:/bin/sh\n"), 0o644); err != nil {
+	home := t.TempDir()
+	writeNSS(t, "root:x:0:0:root:/root:/bin/sh\nnode:x:1000:1000::/home/node:/bin/sh\n", "root:x:0:\n")
+	err := ensureUser(1000, 1000, "user", home)
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestEnsureUserHomeMismatch(t *testing.T) {
+	redirectNSS(t)
+	home := t.TempDir()
+	writeNSS(t, "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000::/home/old:/bin/sh\n", "root:x:0:\n")
+	err := ensureUser(1000, 1000, "user", home)
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestEnsureUserNameTaken(t *testing.T) {
+	redirectNSS(t)
+	home := t.TempDir()
+	writeNSS(t, "root:x:0:0:root:/root:/bin/sh\nuser:x:50:50::/home/other:/bin/sh\n", "root:x:0:\n")
+	err := ensureUser(1001, 1001, "user", home)
+	if err == nil || !strings.Contains(err.Error(), "username") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestEnsureUserGroupNameTaken(t *testing.T) {
+	redirectNSS(t)
+	home := t.TempDir()
+	writeNSS(t, "root:x:0:0:root:/root:/bin/sh\n", "root:x:0:\nuser:x:50:\n")
+	err := ensureUser(1001, 1001, "user", home)
+	if err == nil || !strings.Contains(err.Error(), "group name") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestEnsureUserSkipsChownWhenOwnerMatches(t *testing.T) {
+	redirectNSS(t)
+	home := t.TempDir()
+	writeNSS(t, "root:x:0:0:root:/root:/bin/sh\n", "root:x:0:\n")
+	called := false
+	chown = func(string, int, int) error {
+		called = true
+		return nil
+	}
+	if err := ensureUser(os.Getuid(), os.Getgid(), "user", home); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(groupFile, []byte("root:x:0:\nagent:x:50:\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := ensureUser(1001, 1001); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(readFile(t, passwdFile), "agent-1001:x:1001:1001::/home/agent:/bin/sh\n") {
-		t.Fatalf("passwd = %q", readFile(t, passwdFile))
-	}
-	if !strings.Contains(readFile(t, groupFile), "agent-1001:x:1001:\n") {
-		t.Fatalf("group = %q", readFile(t, groupFile))
+	if called {
+		t.Fatal("chown must not run when home already has the target owner")
 	}
 }
 
@@ -129,6 +159,44 @@ func TestEnsureUserMainRejectsNonIntegers(t *testing.T) {
 	}
 	if code := ensureUserMain("1", "-1"); code != 90 {
 		t.Fatalf("negative gid exit = %d", code)
+	}
+}
+
+func TestEnsureUserMainRejectsUserHome(t *testing.T) {
+	t.Setenv("USER", "user")
+	t.Setenv("HOME", "/home/user")
+	old := geteuid
+	geteuid = func() int { return 0 }
+	t.Cleanup(func() { geteuid = old })
+
+	t.Setenv("USER", "")
+	if code := ensureUserMain("1", "1"); code != 90 {
+		t.Fatalf("empty USER exit = %d", code)
+	}
+	t.Setenv("USER", "bad name")
+	if code := ensureUserMain("1", "1"); code != 90 {
+		t.Fatalf("invalid USER exit = %d", code)
+	}
+	t.Setenv("USER", "user")
+	t.Setenv("HOME", "")
+	if code := ensureUserMain("1", "1"); code != 90 {
+		t.Fatalf("empty HOME exit = %d", code)
+	}
+	t.Setenv("HOME", "/")
+	if code := ensureUserMain("1", "1"); code != 90 {
+		t.Fatalf("HOME=/ exit = %d", code)
+	}
+	t.Setenv("HOME", "relative")
+	if code := ensureUserMain("1", "1"); code != 90 {
+		t.Fatalf("relative HOME exit = %d", code)
+	}
+	t.Setenv("HOME", "/home/x:y")
+	if code := ensureUserMain("1", "1"); code != 90 {
+		t.Fatalf("HOME with colon exit = %d", code)
+	}
+	t.Setenv("HOME", "/home/x\ny")
+	if code := ensureUserMain("1", "1"); code != 90 {
+		t.Fatalf("HOME with newline exit = %d", code)
 	}
 }
 

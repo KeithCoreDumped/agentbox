@@ -32,6 +32,13 @@ const (
 // SnapshotName is the create-time record under run/<container>/.
 const SnapshotName = "grants.json"
 
+// hostHome supplies the container's HOME. Tests replace it to exercise
+// mount relationships without depending on the developer's home path.
+var hostHome = func() (string, error) {
+	_, home, err := platform.HostUser()
+	return home, err
+}
+
 // FileError wraps a grant-file path with the underlying parse or
 // validation failure so list/doctor can name the file.
 type FileError struct {
@@ -200,10 +207,18 @@ func validateMount(m mountTOML, workspaceRoot string, others []string) (Mount, e
 	if overlap(m.Path, workspaceRoot) {
 		return Mount{}, fmt.Errorf("grant mount %q overlaps the workspace root %s", m.Path, workspaceRoot)
 	}
-	for _, reserved := range []string{"/home/agent", paths.GuestRunDir} {
-		if overlap(m.Path, reserved) {
-			return Mount{}, fmt.Errorf("grant mount %q overlaps reserved path %s", m.Path, reserved)
-		}
+	home, err := hostHome()
+	if err != nil {
+		return Mount{}, fmt.Errorf("grant mount %q: host HOME: %w", m.Path, err)
+	}
+	// Nested mounts are supported inside the named home volume. An
+	// ancestor would hide the volume itself, so only that direction is
+	// prohibited.
+	if workspace.Covers(m.Path, home) {
+		return Mount{}, fmt.Errorf("grant mount %q overlaps reserved path %s", m.Path, home)
+	}
+	if overlap(m.Path, paths.GuestRunDir) {
+		return Mount{}, fmt.Errorf("grant mount %q overlaps reserved path %s", m.Path, paths.GuestRunDir)
 	}
 	for _, other := range others {
 		if overlap(m.Path, other) {

@@ -5,8 +5,11 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
 )
@@ -18,15 +21,20 @@ var (
 	groupFile  = "/etc/group"
 )
 
-const (
-	ensureUserName = "agent"
-	ensureHome     = "/home/agent"
-	ensureShell    = "/bin/sh"
+const ensureShell = "/bin/sh"
+
+var (
+	geteuid    = os.Geteuid
+	mkdirAll   = os.MkdirAll
+	chown      = os.Chown
+	lstat      = os.Lstat
+	usernameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*$`)
 )
 
 // ensureUserMain implements `agentbox-exec --ensure-user UID GID`
-// (design 02 §6): run as root, idempotently append passwd/group entries
-// so sudo can resolve the container's --user uid.
+// (design 02 §6): run as root, read USER/HOME from the environment
+// (inherited from docker create), and idempotently append passwd/group
+// entries so sudo can resolve the container's --user uid.
 func ensureUserMain(uidStr, gidStr string) int {
 	uid, err := strconv.Atoi(uidStr)
 	if err != nil || uid < 0 {
@@ -38,41 +46,64 @@ func ensureUserMain(uidStr, gidStr string) int {
 		fmt.Fprintf(os.Stderr, "agentbox-exec: invalid gid %q\n", gidStr)
 		return 90
 	}
-	if os.Geteuid() != 0 {
+	user := os.Getenv("USER")
+	if !validUsername(user) {
+		fmt.Fprintf(os.Stderr, "agentbox-exec: invalid USER %q\n", user)
+		return 90
+	}
+	home := os.Getenv("HOME")
+	if !validHome(home) {
+		fmt.Fprintf(os.Stderr, "agentbox-exec: invalid HOME %q\n", home)
+		return 90
+	}
+	if geteuid() != 0 {
 		fmt.Fprintln(os.Stderr, "agentbox-exec: --ensure-user must run as root")
 		return 90
 	}
-	if err := ensureUser(uid, gid); err != nil {
+	if err := ensureUser(uid, gid, user, home); err != nil {
 		fmt.Fprintf(os.Stderr, "agentbox-exec: --ensure-user: %v\n", err)
 		return 90
 	}
 	return 0
 }
 
-func ensureUser(uid, gid int) error {
-	if err := ensureGroupEntry(gid, uid); err != nil {
-		return err
-	}
-	return ensurePasswdEntry(uid, gid)
+func validUsername(name string) bool {
+	return usernameRe.MatchString(name)
 }
 
-func ensurePasswdEntry(uid, gid int) error {
+func validHome(home string) bool {
+	return filepath.IsAbs(home) && home != "/" && !strings.ContainsAny(home, ":\n")
+}
+
+func ensureUser(uid, gid int, user, home string) error {
+	if err := ensureGroupEntry(gid, user); err != nil {
+		return err
+	}
+	if err := ensurePasswdEntry(uid, gid, user, home); err != nil {
+		return err
+	}
+	return ensureHomeDir(home, uid, gid)
+}
+
+func ensurePasswdEntry(uid, gid int, user, home string) error {
 	db, raw, err := readColonDB(passwdFile, 2)
 	if err != nil {
 		return err
 	}
-	if _, ok := db.byID[uid]; ok {
-		return nil
+	if name, ok := db.byID[uid]; ok {
+		if name == user && db.home[uid] == home {
+			return nil
+		}
+		return fmt.Errorf("uid %d already exists as %q home %q", uid, name, db.home[uid])
 	}
-	name, err := pickName(db.byName, uid)
-	if err != nil {
-		return err
+	if id, ok := db.byName[user]; ok {
+		return fmt.Errorf("username %q already exists as uid %d", user, id)
 	}
-	line := fmt.Sprintf("%s:x:%d:%d::%s:%s", name, uid, gid, ensureHome, ensureShell)
+	line := fmt.Sprintf("%s:x:%d:%d::%s:%s", user, uid, gid, home, ensureShell)
 	return appendColonLine(passwdFile, raw, line)
 }
 
-func ensureGroupEntry(gid, uid int) error {
+func ensureGroupEntry(gid int, user string) error {
 	db, raw, err := readColonDB(groupFile, 2)
 	if err != nil {
 		return err
@@ -80,28 +111,35 @@ func ensureGroupEntry(gid, uid int) error {
 	if _, ok := db.byID[gid]; ok {
 		return nil
 	}
-	name, err := pickName(db.byName, uid)
-	if err != nil {
-		return err
+	if id, ok := db.byName[user]; ok {
+		return fmt.Errorf("group name %q already exists as gid %d", user, id)
 	}
-	line := fmt.Sprintf("%s:x:%d:", name, gid)
+	line := fmt.Sprintf("%s:x:%d:", user, gid)
 	return appendColonLine(groupFile, raw, line)
 }
 
-func pickName(byName map[string]int, uid int) (string, error) {
-	if _, taken := byName[ensureUserName]; !taken {
-		return ensureUserName, nil
+func ensureHomeDir(home string, uid, gid int) error {
+	if err := mkdirAll(home, 0o755); err != nil {
+		return err
 	}
-	alt := fmt.Sprintf("%s-%d", ensureUserName, uid)
-	if _, taken := byName[alt]; taken {
-		return "", fmt.Errorf("usernames %q and %q already exist", ensureUserName, alt)
+	fi, err := lstat(home)
+	if err != nil {
+		return err
 	}
-	return alt, nil
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("cannot read ownership of %s", home)
+	}
+	if int(st.Uid) == uid && int(st.Gid) == gid {
+		return nil
+	}
+	return chown(home, uid, gid)
 }
 
 type colonDB struct {
 	byName map[string]int
 	byID   map[int]string
+	home   map[int]string
 }
 
 func readColonDB(path string, idField int) (*colonDB, []byte, error) {
@@ -109,7 +147,7 @@ func readColonDB(path string, idField int) (*colonDB, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	db := &colonDB{byName: map[string]int{}, byID: map[int]string{}}
+	db := &colonDB{byName: map[string]int{}, byID: map[int]string{}, home: map[int]string{}}
 	for _, line := range strings.Split(string(raw), "\n") {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -127,6 +165,9 @@ func readColonDB(path string, idField int) (*colonDB, []byte, error) {
 		}
 		if _, ok := db.byID[id]; !ok {
 			db.byID[id] = fields[0]
+			if len(fields) > 5 {
+				db.home[id] = fields[5]
+			}
 		}
 	}
 	return db, raw, nil

@@ -200,7 +200,7 @@ func Exec(c container.Info, execID, cwd string, argv, environ []string, wl confi
 }
 
 // envNever lists variables never forwarded into the container
-// (design 03 §2): PATH/HOME/SHELL/NODE_OPTIONS would corrupt the
+// (design 03 §2): PATH/HOME/USER/LOGNAME/SHELL/NODE_OPTIONS would corrupt the
 // container environment, and AGENTBOX_* is fixed at docker create (or,
 // like AGENTBOX_CODEX_*, a Codex bridge input whose key is re-injected
 // by agentbox itself). CODEX_HOME and
@@ -216,6 +216,8 @@ func Exec(c container.Info, execID, cwd string, argv, environ []string, wl confi
 var envNever = map[string]bool{
 	"PATH":                       true,
 	"HOME":                       true,
+	"USER":                       true,
+	"LOGNAME":                    true,
 	"NODE_OPTIONS":               true,
 	"SHELL":                      true,
 	"CODEX_HOME":                 true,

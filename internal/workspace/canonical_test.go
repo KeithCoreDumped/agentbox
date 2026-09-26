@@ -61,6 +61,24 @@ func TestMatchManagedRoot(t *testing.T) {
 	}
 }
 
+func TestCovers(t *testing.T) {
+	for _, tc := range []struct {
+		path, target string
+		want         bool
+	}{
+		{"/", "/home/user", true},
+		{"/home", "/home/user", true},
+		{"/home/user", "/home/user", true},
+		{"/home/user/src", "/home/user", false},
+		{"/hom", "/home/user", false},
+		{"/home/k", "/home/user", false},
+	} {
+		if got := Covers(tc.path, tc.target); got != tc.want {
+			t.Errorf("Covers(%q, %q) = %t, want %t", tc.path, tc.target, got, tc.want)
+		}
+	}
+}
+
 func TestManagedRootsMissingFile(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	roots, err := ManagedRoots()

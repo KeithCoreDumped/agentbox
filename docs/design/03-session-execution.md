@@ -57,7 +57,7 @@ Grok 的 key 与 endpoint(`XAI_API_KEY`、`GROK_XAI_API_BASE_URL` 等)与 Claude
 
 环境变量只是三类透传项目之一,CLI 配置键与附属配置文件见 `02` 第 8 节。
 
-不转发:`PATH`、`HOME`、`AGENTBOX_*`(容器 create 时已固化)、`NODE_OPTIONS`、`SHELL`、指向 loopback 的代理变量(见 2.2)、其他未列出的变量。转发的值不进日志。
+不转发:`PATH`、`HOME`、`USER`、`LOGNAME`、`AGENTBOX_*`、`NODE_OPTIONS`、`SHELL`、指向 loopback 的代理变量(见 2.2)、其他未列出的变量。`HOME`、`USER` 在容器 create 时已固化,不可由会话环境覆盖。转发的值不进日志。
 
 `CODEX_HOME`、`CODEX_API_KEY`、`CODEX_ACCESS_TOKEN` 即使被 `CODEX_` 前缀命中也必须拒绝转发;`CLAUDE_CONFIG_DIR` 即使被 `CLAUDE_` 前缀命中也必须拒绝转发。`GROK_HOME`、`GROK_CONFIG`、`GROK_CONFIG_PATH`、`GROK_AUTH_PROVIDER_COMMAND`、`GROK_LOG_FILE` 即使被 `GROK_` 前缀命中也必须拒绝转发。`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 与 `GROK_HOME` / `GROK_CONFIG_PATH` / `GROK_LOG_FILE` / `GROK_AUTH_PROVIDER_COMMAND` 会把宿主路径或宿主命令错误带入 Linux 容器(宿主 Claude settings 由 `02` 第 8.3 节投影,宿主 Grok config 由 `02` 第 8.5 节投影,不靠这些变量);`GROK_CONFIG` 是调用者 overlay,managed 会话不支持;`CODEX_API_KEY` / `CODEX_ACCESS_TOKEN` 会绕过单一凭据桥。`AGENTBOX_CODEX_BASE_URL` 与 `AGENTBOX_CODEX_API_KEY` 是 Codex 配置桥的可选输入(`02` 第 8.1 节凭据来源),由 shim 消费,不作为普通 passthrough 变量进入容器。
 
@@ -189,7 +189,6 @@ details: agentbox logs a1b2c3d4
 | `grok-arg-unsupported` | 调用者 argv 含 managed 会话不支持的 Grok 模式(`--leader` / `--leader-socket`、`agent serve` / `headless` / `leader`);只提示,不拦截(`02` 第 8.5 节) |
 | `grok-overlay-dropped` | 调用者设置了 `GROK_CONFIG` / `GROK_CONFIG_PATH`;managed 会话不支持 overlay,未转发,投影照常安装(`02` 第 8.5 节) |
 | `aux-protocol` | 容器内 wrapper 协议不一致,`optional` 附属文件未安装(`02` 第 8.4 节) |
-| `sudo-unavailable` | 旧镜像 wrapper 不支持 ensure-user(`02` 第 6 节) |
 
 每条提示含 code、一句说明与修复动作,只含名字与路径,不含值。
 

@@ -64,6 +64,22 @@ func TestManageUnmanageList(t *testing.T) {
 	}
 }
 
+func TestManageRejectsHostHomeAndAncestor(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, target := range []string{home, filepath.Dir(home)} {
+		var out, errb bytes.Buffer
+		if code := Run([]string{"manage", target}, &out, &errb); code != 1 {
+			t.Errorf("manage %s exit = %d, want 1", target, code)
+		}
+		if !strings.Contains(errb.String(), "covers host HOME") {
+			t.Errorf("manage %s stderr = %q", target, errb.String())
+		}
+	}
+}
+
 func TestManageSymlinkReportsCanonical(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())

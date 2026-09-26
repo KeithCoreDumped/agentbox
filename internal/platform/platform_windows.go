@@ -32,6 +32,10 @@ var dockerShareableDirs []string
 // uid:gid --user for Linux containers from Windows hosts.
 func ContainerUser() string { return "" }
 
+// HostUser is a tier-2 stub: Windows hosts are not supported with the
+// host-aligned Linux container user (design 02 §6).
+func HostUser() (string, string, error) { return "", "", errUnsupported }
+
 // OwnedByCurrentUser is a tier-2 stub that fails closed: Windows file
 // ownership is ACL-based and not yet vetted for the Codex auth.json
 // bridge (design 02 §8.1).

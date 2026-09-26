@@ -291,7 +291,7 @@ func logAdvice(e logging.Event) string {
 	}
 	for _, n := range e.Notices {
 		switch n.Code {
-		case "stale-grant", "stale-image", "aux-protocol", "sudo-unavailable":
+		case "stale-grant", "stale-image", "aux-protocol":
 			return "run `agentbox recreate`"
 		case "grant-error":
 			return "run `agentbox inspect`"

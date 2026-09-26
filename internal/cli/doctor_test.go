@@ -135,6 +135,21 @@ func TestDoctorHealthy(t *testing.T) {
 	}
 }
 
+func TestDoctorReportsWorkspaceCoveringHostHome(t *testing.T) {
+	setupDoctor(t, "2.0.5 (Claude Code)", "2.0.5 (Claude Code)", false)
+	home := os.Getenv("HOME")
+	if _, err := workspace.Manage(home, workspace.DefaultProfile); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := Run([]string{"doctor"}, &out, &out); code != 1 {
+		t.Fatalf("doctor exit = %d, output = %s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "covers host HOME") {
+		t.Fatalf("doctor output = %s", out.String())
+	}
+}
+
 func TestStatusTagColor(t *testing.T) {
 	if got := statusTag(false, "ok"); got != "[ok]" {
 		t.Fatalf("plain ok = %q", got)

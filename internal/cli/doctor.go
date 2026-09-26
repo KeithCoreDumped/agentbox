@@ -22,6 +22,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/grokbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
 	"github.com/KeithCoreDumped/agentbox/internal/shim"
 	versionpkg "github.com/KeithCoreDumped/agentbox/internal/version"
@@ -234,7 +235,11 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 
 	// 10. Workspace grants (design 02 §15.6).
 	d.begin("Workspaces")
-	d.workspaceGrants(cfg, imagePresent)
+	_, hostHome, hostErr := platform.HostUser()
+	if hostErr != nil {
+		d.fail("host user: %v", hostErr)
+	}
+	d.workspaceGrants(cfg, imagePresent, hostHome)
 
 	// 11. Loopback proxies are withheld from managed sessions (design 03
 	// §2.2): the container would reach its own loopback, not the host
@@ -524,7 +529,7 @@ func (d *doctor) auxFiles(cfg config.Config) {
 // workspaceGrants checks grant files, container digest drift, replaced
 // mount sources, image-path coverage, escaping symlinks, glibc, and
 // orphan grant files (design 02 §15.6).
-func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool) {
+func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool, hostHome string) {
 	entries, err := workspace.Entries()
 	if err != nil {
 		d.warn("cannot read workspace state: %v", err)
@@ -542,6 +547,9 @@ func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool) {
 	}
 
 	for root, e := range entries {
+		if hostHome != "" && workspace.Covers(root, hostHome) {
+			d.fail("workspace %s covers host HOME %s", root, hostHome)
+		}
 		path := grants.FilePath(root, e.Profile)
 		_, statErr := os.Stat(path)
 		fileExists := statErr == nil

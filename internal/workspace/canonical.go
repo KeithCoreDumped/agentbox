@@ -77,6 +77,16 @@ func onDiskCase(p string) string {
 	return cur
 }
 
+// Covers reports whether path is target or an ancestor of target on
+// path-element boundaries. Used to refuse a workspace at $HOME or above
+// it, which would collide with the home volume (design 02 §15).
+func Covers(path, target string) bool {
+	if path == "/" {
+		return filepath.IsAbs(target)
+	}
+	return path == target || strings.HasPrefix(target, path+"/")
+}
+
 // MatchManagedRoot returns the longest managed root containing cwd
 // (design 01 §6: longest prefix wins, nested roots allowed), or "".
 // Both cwd and roots are expected canonical; matching respects path

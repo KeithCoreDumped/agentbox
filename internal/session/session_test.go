@@ -26,6 +26,8 @@ func TestPassthroughEnv(t *testing.T) {
 		"TERM=xterm-256color",                     // exact key
 		"PATH=/usr/bin",                           // never
 		"HOME=/Users/alice",                       // never
+		"USER=intruder",                           // never
+		"LOGNAME=intruder",                        // never
 		"SHELL=/bin/zsh",                          // never
 		"NODE_OPTIONS=--inspect",                  // never
 		"AGENTBOX_MANAGED=0",                      // never (prefix)
@@ -62,7 +64,7 @@ func TestPassthroughEnv(t *testing.T) {
 			t.Errorf("passthroughEnv missing %q: %v", want, got)
 		}
 	}
-	for _, banned := range []string{"PATH=", "HOME=", "SHELL=", "NODE_OPTIONS=", "AGENTBOX_",
+	for _, banned := range []string{"PATH=", "HOME=", "USER=", "LOGNAME=", "SHELL=", "NODE_OPTIONS=", "AGENTBOX_",
 		"CODEX_HOME=", "CODEX_API_KEY=", "CODEX_ACCESS_TOKEN=", "OPENAI_", "CLAUDE_CONFIG_DIR=",
 		"GROK_HOME=", "GROK_CONFIG=", "GROK_CONFIG_PATH=", "GROK_AUTH_PROVIDER_COMMAND=",
 		"GROK_LOG_FILE="} {
@@ -74,6 +76,16 @@ func TestPassthroughEnv(t *testing.T) {
 	}
 	if strings.Contains(joined, "UNRELATED") {
 		t.Errorf("passthroughEnv forwarded non-whitelisted var: %v", got)
+	}
+}
+
+func TestIdentityEnvNeverForwardedEvenWhenWhitelisted(t *testing.T) {
+	wl := config.EnvPassthrough{Keys: []string{"HOME", "USER", "LOGNAME", "TERM"}}
+	got := passthroughEnv([]string{
+		"HOME=/other", "USER=other", "LOGNAME=other", "TERM=xterm",
+	}, wl)
+	if strings.Join(got, ",") != "TERM=xterm" {
+		t.Fatalf("passthroughEnv = %v, want only TERM", got)
 	}
 }
 

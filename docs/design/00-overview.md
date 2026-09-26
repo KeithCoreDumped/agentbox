@@ -127,6 +127,8 @@ image/
 
 grant 以 per-workspace 文件形式存放在宿主 `~/.config/agentbox/workspaces/`(`02` 第 15 节),不存在于项目目录,仓库内容无法给自己授予宿主访问。
 
+容器内 `$HOME` 与宿主 HOME 使用相同路径,但内容来自按 profile 共享的 named volume,不是宿主 HOME 的 bind mount。只有 workspace 与显式 grant 的宿主路径会进入容器;位于 HOME 内的 workspace 或 grant 作为嵌套挂载出现(`02` 第 7 节)。
+
 **容器内 root**:agent 可经免密 `sudo` 获得容器内 root,用于安装工具链依赖等,默认开启、不提供开关。不把 sudo 限制为 `apt-get`/`dpkg`:apt hook、自制 deb 都能取得完整 root,这类限制只是假象。容器内 root 能触及的宿主资源仍只有 workspace、grant 挂载(`ro` 仍只读)、grant 设备与 `/run/agentbox`;不加 `--privileged`、不追加 capability,因此不能重新 mount 或访问其他设备。代价:
 
 * Linux rootful Docker 下,容器内 root 写入 workspace 或 `rw` 挂载的文件在宿主上属于 root;
@@ -188,7 +190,7 @@ agentbox image pull          # 预热镜像,避免首个会话超时
 * host 与 container 内 workspace 路径完全相同。
 
 ### Isolation
-* 容器内 workspace 可见,`$HOME` 下其他宿主目录不可见。
+* 容器内 workspace 可见;`$HOME` 路径与宿主相同,内容来自 profile volume,其他未经授权的宿主目录不可见。
 
 ### Claude / Codex / Grok
 * AionUI 对 Claude 与 Codex 的原生调用经 shim 进入容器;Grok 需把 `command_override` 指到 shim。Agentbox 不解析任何协议。
@@ -237,7 +239,7 @@ GUI、AionUI fork、ACP proxy、remote nodes、workspace sync、multi-host migra
 
 * **Grok Build / AionUI**:AionUI 默认经 bundled Node 执行 `npx`,PATH shim 拦不到;需把 Grok 的 `command_override` 指到 `~/.local/lib/agentbox/bin/grok`。grok.com 浏览器登录在容器内不可用,managed 会话需要调用环境提供 `XAI_API_KEY`。调用者的 `GROK_CONFIG` / `GROK_CONFIG_PATH` overlay 暂不支持;`grok agent serve` / `headless` / `leader` 与 `--leader` 暂不支持,Agentbox 不拦截,只记提示,由 grok 在容器内自然失败。
 * **Claude 订阅额度**:容器内 Claude 只能通过 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY` 走 API 计费,Pro/Max 订阅额度不可用。这同样适用于终端交互会话;`claude login` 命中 host 白名单,登录的是宿主而非容器。
-* **会话 resume**:host 与容器是两套 `$HOME`,同一 workspace 在 managed/unmanaged 之间切换后,`--resume` 找不到另一侧的会话。
+* **会话 resume**:宿主与容器的 `$HOME` 路径相同、内容不同(容器使用 profile volume),同一 workspace 在 managed/unmanaged 之间切换后,`--resume` 找不到另一侧的会话。
 * **host 降级**:若用户手动把宿主 CLI 降到比镜像更旧的版本,AionUI 可能向宿主会话传入其不支持的 flag。
 * **首次 pull**:镜像未预热时首个会话可能超过 AionUI 的启动超时,需先 `agentbox image pull`。
 * **挂载宿主二进制**:镜像 glibc(bookworm 2.36)低于宿主时,grant 挂载的宿主二进制可能无法运行;macOS 宿主的原生二进制无法在容器内运行(`02` 第 15.5 节)。

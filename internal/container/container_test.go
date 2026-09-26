@@ -157,6 +157,8 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 	id := workspace.ID(root, "default")
 	name := workspace.ContainerName(root, "default")
 	fakeDocker(t, ensureStub(ensureInspectJSON(name, id, root)))
+	hostUser, hostHome, err := platform.HostUser()
+	if err != nil { t.Fatal(err) }
 
 	c, created, err := Ensure(root, "default", "ghcr.io/keithcoredumped/agentbox-base:dev", io.Discard)
 	if err != nil {
@@ -181,7 +183,9 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 		"--label agentbox.workspace-id=" + id,
 		"-v " + root + ":" + root,
 		"-v " + paths.RunDir(name) + ":" + paths.GuestRunDir,
-		"-v agentbox-home-default:/home/agent",
+		"-v agentbox-home-default:" + hostHome,
+		"-e HOME=" + hostHome,
+		"-e USER=" + hostUser,
 		"ghcr.io/keithcoredumped/agentbox-base:dev sleep infinity",
 	} {
 		if !strings.Contains(create, want) {
@@ -393,7 +397,7 @@ func TestEnsureConcurrentCreatesOnce(t *testing.T) {
 
 func TestCreateArgsLayout(t *testing.T) {
 	args := createArgs("proj-managed-abc", "/Users/alice/src/proj", "default",
-		"id123", "img:tag", "sha256:x", "/host/run/proj-managed-abc", grants.Grant{})
+		"id123", "img:tag", "sha256:x", "/host/run/proj-managed-abc", "alice", "/Users/alice", grants.Grant{})
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"create --name proj-managed-abc --init",
@@ -401,12 +405,14 @@ func TestCreateArgsLayout(t *testing.T) {
 		"--label agentbox.workspace-id=id123",
 		"--label agentbox.image-digest=sha256:x",
 		"--label agentbox.grants-digest=" + grants.EmptyDigest(),
-		"-e HOME=/home/agent",
+		"-e HOME=/Users/alice",
+		"-e USER=alice",
 		"-e AGENTBOX_MANAGED=1",
 		"-e AGENTBOX_WORKSPACE=/Users/alice/src/proj",
 		"-e AGENTBOX_GUEST_PLATFORM=linux",
 		"-v /Users/alice/src/proj:/Users/alice/src/proj",
 		"-v /host/run/proj-managed-abc:" + paths.GuestRunDir,
+		"-v agentbox-home-default:/Users/alice",
 		"img:tag sleep infinity",
 	} {
 		if !strings.Contains(joined, want) {
@@ -426,7 +432,7 @@ func TestCreateArgsGrantMountsAndDevices(t *testing.T) {
 			{Path: "/dev/ttyUSB1", GID: 20},
 		},
 	}
-	args := createArgs("n", "/ws", "default", "id", "img", "dig", "/run", g)
+	args := createArgs("n", "/ws", "default", "id", "img", "dig", "/run", "alice", "/home/alice", g)
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"-v /opt/Xilinx:/opt/Xilinx:ro",
@@ -591,10 +597,7 @@ func ensureUserStub(inspectJSON string, code int) string {
 		fmt.Sprintf("  exec)\n    echo \"$@\" >> \"$dir/calls\"; exit %d ;;", code), 1)
 }
 
-func TestEnsureOldWrapperKeepsContainer(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("ensure-user is linux-only")
-	}
+func TestEnsureOldWrapperRemovesContainer(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	fakeReaper(t)
@@ -603,27 +606,17 @@ func TestEnsureOldWrapperKeepsContainer(t *testing.T) {
 	name := workspace.ContainerName(root, "default")
 	fakeDocker(t, ensureUserStub(ensureInspectJSON(name, id, root), wrapperUsageExit))
 
-	var progress bytes.Buffer
-	c, created, err := Ensure(root, "default", "img:tag", &progress)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !created || c.Name != name {
-		t.Fatalf("Ensure = %v, created=%v", c, created)
-	}
-	if _, err := os.Stat(filepath.Join(paths.RunDir(name), "sudo-unavailable")); err != nil {
-		t.Fatalf("sudo-unavailable marker missing: %v", err)
+	_, _, err := Ensure(root, "default", "img:tag", io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "ensure-user") {
+		t.Fatalf("Ensure error = %v", err)
 	}
 	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
-	if strings.Contains(string(calls), "rm ") {
-		t.Fatalf("old wrapper must not remove the container:\n%s", calls)
+	if !strings.Contains(string(calls), "rm -f "+name) {
+		t.Fatalf("old wrapper must remove the container:\n%s", calls)
 	}
 }
 
 func TestEnsureUserFailureRemovesContainer(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("ensure-user is linux-only")
-	}
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	fakeReaper(t)

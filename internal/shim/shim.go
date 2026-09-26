@@ -404,9 +404,6 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 func collectNotices(c container.Info, cfg config.Config, dropped, skipped, warnings []string) []logging.Notice {
 	var out []logging.Notice
 	add := func(code, message string) { out = append(out, logging.Notice{Code: code, Message: message}) }
-	if _, err := os.Stat(filepath.Join(paths.RunDir(c.Name), "sudo-unavailable")); err == nil {
-		add("sudo-unavailable", "container wrapper lacks ensure-user; run `agentbox recreate` after updating the image")
-	}
 	wantDigest := cfg.Image.Digest
 	if wantDigest == "" {
 		wantDigest = container.ImageDigest(cfg.Image.Tag)
