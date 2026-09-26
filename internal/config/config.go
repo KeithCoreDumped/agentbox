@@ -98,7 +98,7 @@ func Default() Config {
 		Session: Session{
 			EnvPassthrough: EnvPassthrough{
 				Keys: []string{
-					"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
+					"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
 					"NO_COLOR", "TERM", "LANG", "LC_ALL",
 					"http_proxy", "https_proxy", "no_proxy",
 					"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",

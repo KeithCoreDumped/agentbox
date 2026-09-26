@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/term"
+
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/claudebridge"
 	"github.com/KeithCoreDumped/agentbox/internal/codexbridge"
@@ -25,38 +27,136 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
+const (
+	ansiReset  = "\x1b[0m"
+	ansiGreen  = "\x1b[32m"
+	ansiYellow = "\x1b[33m"
+	ansiRed    = "\x1b[31m"
+)
+
 // managedCLIs are the CLIs agentbox can shim (design 00 §1).
 var managedCLIs = []string{"claude", "codex"}
 
 // doctor accumulates check results; any failure sets the exit code.
+// Output is grouped under section headings; empty sections are omitted.
 type doctor struct {
-	out    io.Writer
-	failed bool
+	out         io.Writer
+	color       bool
+	failed      bool
+	section     string
+	nextSection string
+	okN         int
+	warnN       int
+	failN       int
 }
 
-func (d *doctor) ok(format string, a ...any)   { fmt.Fprintf(d.out, "[ok]   "+format+"\n", a...) }
-func (d *doctor) warn(format string, a ...any) { fmt.Fprintf(d.out, "[warn] "+format+"\n", a...) }
+func (d *doctor) begin(name string) { d.nextSection = name }
+
+func (d *doctor) flushSection() {
+	if d.nextSection == "" {
+		return
+	}
+	if d.section != "" {
+		fmt.Fprintln(d.out)
+	}
+	fmt.Fprintf(d.out, "%s\n", d.nextSection)
+	d.section = d.nextSection
+	d.nextSection = ""
+}
+
+func (d *doctor) ok(format string, a ...any) {
+	d.okN++
+	d.report("ok", "   ", format, a...)
+}
+
+func (d *doctor) warn(format string, a ...any) {
+	d.warnN++
+	d.report("warn", " ", format, a...)
+}
+
 func (d *doctor) fail(format string, a ...any) {
 	d.failed = true
-	fmt.Fprintf(d.out, "[fail] "+format+"\n", a...)
+	d.failN++
+	d.report("fail", " ", format, a...)
+}
+
+func (d *doctor) report(kind, pad, format string, a ...any) {
+	d.flushSection()
+	fmt.Fprintf(d.out, "  %s%s%s\n", statusTag(d.color, kind), pad, fmt.Sprintf(format, a...))
+}
+
+func (d *doctor) summary() {
+	if d.okN+d.warnN+d.failN == 0 {
+		return
+	}
+	fmt.Fprintln(d.out)
+	parts := []string{paint(d.color, ansiGreen, fmt.Sprintf("%d ok", d.okN))}
+	if d.warnN > 0 {
+		w := "warnings"
+		if d.warnN == 1 {
+			w = "warning"
+		}
+		parts = append(parts, paint(d.color, ansiYellow, fmt.Sprintf("%d %s", d.warnN, w)))
+	}
+	if d.failN > 0 {
+		f := "failures"
+		if d.failN == 1 {
+			f = "failure"
+		}
+		parts = append(parts, paint(d.color, ansiRed, fmt.Sprintf("%d %s", d.failN, f)))
+	}
+	fmt.Fprintln(d.out, strings.Join(parts, ", "))
+}
+
+// shouldColor is true when w is a terminal and the user has not asked
+// for plain output (NO_COLOR, or TERM=dumb).
+func shouldColor(w io.Writer) bool {
+	if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
+		return false
+	}
+	f, ok := w.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
+}
+
+func paint(color bool, code, s string) string {
+	if !color {
+		return s
+	}
+	return code + s + ansiReset
+}
+
+func statusTag(color bool, kind string) string {
+	tag := "[" + kind + "]"
+	switch kind {
+	case "ok":
+		return paint(color, ansiGreen, tag)
+	case "warn":
+		return paint(color, ansiYellow, tag)
+	case "fail":
+		return paint(color, ansiRed, tag)
+	default:
+		return tag
+	}
 }
 
 // cmdDoctor implements `agentbox doctor` (design 04 §3): docker and the
 // managed image are reachable, the shim dir sits early on PATH, host CLIs
 // resolve to real binaries, image CLIs are not newer than the host's
-// (design 01 §8), a Claude API key env var is present, the Codex config
-// bridge inputs are usable, and loopback proxy vars (withheld from
-// sessions) are flagged. Warnings do not fail the check; failures exit 1.
+// (design 01 §8; reported under Claude/Codex), a Claude credential env
+// var is present, the Codex config bridge inputs are usable, and loopback
+// proxy vars (withheld from sessions) are flagged. Warnings do not fail
+// the check; failures exit 1.
 func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		fmt.Fprintf(stderr, "Agentbox: doctor takes no arguments\n")
 		return 2
 	}
 	cfg, cfgErr := config.Load()
-	d := &doctor{out: stdout}
+	d := &doctor{out: stdout, color: shouldColor(stdout)}
 
 	// A corrupt config.toml must not silently degrade to defaults —
 	// doctor exists precisely to surface a broken environment.
+	d.begin("Config")
 	if cfgErr != nil {
 		d.fail("cannot read %s: %v (checks below run on defaults)",
 			filepath.Join(paths.ConfigDir(), "config.toml"), cfgErr)
@@ -64,25 +164,30 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	}
 
 	// 1. Docker CLI + daemon.
+	d.begin("Docker")
 	if v, err := container.DockerVersion(); err != nil {
-		d.fail("docker: %v", err)
+		d.fail("%v", err)
 	} else {
-		d.ok("docker: server version %s", v)
+		d.ok("server version %s", v)
 	}
 
 	// 2. Managed image present locally.
+	d.begin("Image")
 	imagePresent := false
 	switch present, err := container.ImagePresent(cfg.Image.Tag); {
 	case err != nil:
-		d.fail("image %s: %v", cfg.Image.Tag, err)
+		d.fail("%s: %v", cfg.Image.Tag, err)
 	case !present:
-		d.fail("image %s not present; run `agentbox image pull`", cfg.Image.Tag)
+		d.fail("%s not present; run `agentbox image pull`", cfg.Image.Tag)
 	default:
 		imagePresent = true
-		d.ok("image %s present", cfg.Image.Tag)
+		d.ok("%s present", cfg.Image.Tag)
 	}
 
 	// 3. Shim dir on PATH, and ahead of every real CLI it shadows.
+	// Host binary identity and image-vs-host versions belong with the
+	// Claude/Codex sections; PATH only reports lookup order.
+	d.begin("PATH")
 	pathEnv := os.Getenv("PATH")
 	shimIdx := dirIndex(pathEnv, paths.ShimDir())
 	if shimIdx < 0 {
@@ -90,110 +195,119 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	} else {
 		d.ok("shim dir %s on PATH at position %d", paths.ShimDir(), shimIdx)
 	}
-
-	// 4–5. Per CLI: host binary resolvable (and not the agentbox binary
-	// itself), ordered behind the shim dir, and not older than the image's.
+	hostPath := map[string]string{}
 	for _, name := range managedCLIs {
-		hostPath := shim.ResolveHostCLI(name, pathEnv)
-		if hostPath == "" {
-			d.warn("host %s not found on PATH; managed sessions still work, host calls fail", name)
+		p := shim.ResolveHostCLI(name, pathEnv)
+		hostPath[name] = p
+		if p == "" {
 			continue
 		}
-		if hostIdx := dirIndex(pathEnv, filepath.Dir(hostPath)); shimIdx >= 0 && hostIdx >= 0 && hostIdx < shimIdx {
-			d.fail("shim dir is behind %s on PATH; %s calls bypass agentbox", filepath.Dir(hostPath), name)
-		} else {
-			d.ok("host %s resolves to %s", name, hostPath)
-		}
-
-		if !imagePresent {
-			continue
-		}
-		hostV, err := versionpkg.Read(hostPath)
-		if err != nil {
-			d.warn("cannot read host %s version: %v", name, err)
-			continue
-		}
-		out, err := container.ImageCLIVersion(cfg.Image.Tag, shim.GuestCLIDir+"/"+name)
-		if err != nil {
-			d.warn("cannot read image %s version: %v", name, err)
-			continue
-		}
-		imgV := versionpkg.Extract(out)
-		if imgV == "" {
-			d.warn("cannot parse image %s version from %q", name, out)
-			continue
-		}
-		if versionpkg.Compare(imgV, hostV) > 0 {
-			d.fail("image %s %s is newer than host %s; update the host CLI (design: image must not lead)", name, imgV, hostV)
-		} else {
-			d.ok("image %s %s <= host %s", name, imgV, hostV)
+		if hostIdx := dirIndex(pathEnv, filepath.Dir(p)); shimIdx >= 0 && hostIdx >= 0 && hostIdx < shimIdx {
+			d.fail("shim dir is behind %s on PATH; %s calls bypass agentbox", filepath.Dir(p), name)
 		}
 	}
 
-	// 6. Claude API key env vars (values are never printed).
-	var keyNames, missing []string
-	for _, k := range cfg.Session.EnvPassthrough.Keys {
-		if !strings.HasSuffix(k, "_API_KEY") {
-			continue
-		}
-		keyNames = append(keyNames, k)
-		if os.Getenv(k) == "" {
-			missing = append(missing, k)
-		}
-	}
-	switch {
-	case len(keyNames) == 0:
-		d.warn("no *_API_KEY entries in session env passthrough config")
-	case len(missing) == len(keyNames):
-		d.warn("no API key env vars set (%s); managed Claude sessions need one", strings.Join(keyNames, ", "))
-	default:
-		for _, k := range keyNames {
-			if os.Getenv(k) != "" {
-				d.ok("%s set", k)
-			}
-		}
-	}
-
-	// 7. Codex config bridge (design 02 §8): endpoint env, auth.json, and
-	// the config.toml projection. Neither the key nor auth.json content
-	// is ever printed.
-	d.codexBridge(cfg)
-
-	// 8. Claude settings projection (design 02 §8.3): the host file must
-	// parse, denied or dropped keys are named, and a projected
-	// statusLine command must resolve inside the image.
+	// 4–8. Per CLI: host binary, image-vs-host version (design 01 §8),
+	// then credentials and projected settings. Values are never printed.
+	d.begin("Claude")
+	d.hostCLI("claude", hostPath["claude"], imagePresent, cfg.Image.Tag)
+	d.claudeCredentials()
 	d.claudeSettings(cfg, imagePresent)
+
+	d.begin("Codex")
+	d.hostCLI("codex", hostPath["codex"], imagePresent, cfg.Image.Tag)
+	d.codexBridge(cfg)
 
 	// 9. Auxiliary config files (design 02 §8.4): configured host files
 	// must be usable; absent ones only warn, like the Codex inputs. The
 	// image wrapper must speak the same protocol or files stay uninstalled.
+	d.begin("Files")
 	d.auxFiles(cfg)
 	if imagePresent {
 		d.auxProtocol(cfg)
 	}
 
 	// 10. Workspace grants (design 02 §15.6).
+	d.begin("Workspaces")
 	d.workspaceGrants(cfg, imagePresent)
 
 	// 11. Loopback proxies are withheld from managed sessions (design 03
 	// §2.2): the container would reach its own loopback, not the host
 	// proxy. Names only; values are never printed.
+	d.begin("Network")
 	if dropped := session.DroppedLoopbackProxies(os.Environ(), cfg.Session.EnvPassthrough); len(dropped) > 0 {
 		d.warn("%s point at loopback and are not forwarded; managed sessions connect directly (use a non-loopback proxy address to proxy them)",
 			strings.Join(dropped, ", "))
 	}
 
+	d.summary()
 	if d.failed {
 		return 1
 	}
 	return 0
 }
 
+// hostCLI reports the host binary for a managed CLI and whether the
+// image CLI is newer than the host (design 01 §8). Missing host CLIs
+// only warn: managed sessions still run from the image.
+func (d *doctor) hostCLI(name, hostPath string, imagePresent bool, imageTag string) {
+	if hostPath == "" {
+		d.warn("host %s not found on PATH; managed sessions still work, host calls fail", name)
+		return
+	}
+	d.ok("host %s resolves to %s", name, hostPath)
+	if !imagePresent {
+		return
+	}
+	hostV, err := versionpkg.Read(hostPath)
+	if err != nil {
+		d.warn("cannot read host %s version: %v", name, err)
+		return
+	}
+	out, err := container.ImageCLIVersion(imageTag, shim.GuestCLIDir+"/"+name)
+	if err != nil {
+		d.warn("cannot read image %s version: %v", name, err)
+		return
+	}
+	imgV := versionpkg.Extract(out)
+	if imgV == "" {
+		d.warn("cannot parse image %s version from %q", name, out)
+		return
+	}
+	if versionpkg.Compare(imgV, hostV) > 0 {
+		d.fail("image %s %s is newer than host %s; update the host CLI (design: image must not lead)", name, imgV, hostV)
+	} else {
+		d.ok("image %s %s <= host %s", name, imgV, hostV)
+	}
+}
+
+// claudeCredentials reports whether a Claude credential env var is set
+// (design 04 §3). ANTHROPIC_AUTH_TOKEN is the usual setting (bearer token
+// for a custom base URL); ANTHROPIC_API_KEY is also accepted. Values are
+// never printed.
+func (d *doctor) claudeCredentials() {
+	const token, key = "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"
+	hasToken := strings.TrimSpace(os.Getenv(token)) != ""
+	hasKey := strings.TrimSpace(os.Getenv(key)) != ""
+	switch {
+	case !hasToken && !hasKey:
+		d.warn("no %s or %s set; managed Claude sessions need one", token, key)
+	default:
+		if hasToken {
+			d.ok("%s set", token)
+		}
+		if hasKey {
+			d.ok("%s set", key)
+		}
+	}
+}
+
 // codexBridge checks the Codex bridge inputs for the credential source
 // the current environment selects (design 02 §8.1). Only the source name
-// is printed, never the endpoint or key. Under the host source a missing
-// auth.json only warns — a Claude-only setup never needs it — but
-// present-yet-unusable inputs fail, since every managed Codex session
+// is printed, never the endpoint or key. The host source is a warning:
+// managed sessions then share the host Codex login. Under the host source
+// a missing auth.json only warns — a Claude-only setup never needs it —
+// but present-yet-unusable inputs fail, since every managed Codex session
 // would be refused.
 func (d *doctor) codexBridge(cfg config.Config) {
 	src, err := codexbridge.ResolveSource(os.Getenv)
@@ -203,9 +317,10 @@ func (d *doctor) codexBridge(cfg config.Config) {
 	}
 	switch src {
 	case codexbridge.SourceEnv:
-		d.ok("codex credential source: env (%s, %s)", codexbridge.BaseURLEnv, codexbridge.APIKeyEnv)
+		d.ok("credential source: env (%s, %s)", codexbridge.BaseURLEnv, codexbridge.APIKeyEnv)
 	default:
-		d.ok("codex credential source: host (host Codex provider endpoint and auth.json)")
+		d.warn("credential source: host (host Codex provider endpoint and auth.json); set %s and %s for dedicated managed-session credentials",
+			codexbridge.BaseURLEnv, codexbridge.APIKeyEnv)
 	}
 
 	home := codexbridge.Home(os.Getenv)
@@ -225,7 +340,7 @@ func (d *doctor) codexBridge(cfg config.Config) {
 		d.fail("codex endpoint: %v", err)
 		return
 	}
-	d.ok("codex endpoint resolves to a valid http(s) URL")
+	d.ok("endpoint resolves to a valid http(s) URL")
 
 	if src == codexbridge.SourceHost {
 		authPath := filepath.Join(home, "auth.json")
@@ -248,7 +363,7 @@ func (d *doctor) codexBridge(cfg config.Config) {
 		for _, w := range warnings {
 			d.warn("%s", w)
 		}
-		d.ok("codex config.toml projects onto the managed provider")
+		d.ok("config.toml projects onto the managed provider")
 	}
 }
 

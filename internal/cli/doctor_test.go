@@ -29,6 +29,8 @@ func setupDoctor(t *testing.T, cliVersion, imageReply string, imageMissing bool)
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("AGENTBOX_CODEX_BASE_URL", "")
 	t.Setenv("AGENTBOX_CODEX_API_KEY", "")
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
 
 	shimDir := filepath.Join(home, ".local", "lib", "agentbox", "bin")
 	binDir := t.TempDir()
@@ -67,25 +69,147 @@ exit 0
 
 func TestDoctorHealthy(t *testing.T) {
 	setupDoctor(t, "2.0.5 (Claude Code)", "2.0.5 (Claude Code)", false)
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "sk-test-token")
+	t.Setenv("AGENTBOX_CODEX_BASE_URL", "https://gw.example/v1")
+	t.Setenv("AGENTBOX_CODEX_API_KEY", "sk-test-codex")
+	aux := filepath.Join(os.Getenv("HOME"), ".config", "ccstatusline", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(aux), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(aux, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	var out, errb bytes.Buffer
 	if code := Run([]string{"doctor"}, &out, &errb); code != 0 {
 		t.Fatalf("doctor exit = %d:\n%s", code, out.String())
 	}
+	got := out.String()
 	for _, want := range []string{
-		"[ok]   docker: server version",
-		"[ok]   image ghcr.io/keithcoredumped/agentbox-base:dev present",
-		"[ok]   shim dir",
-		"[ok]   host claude resolves",
+		"Docker\n  [ok]   server version",
+		"Image\n  [ok]   ghcr.io/keithcoredumped/agentbox-base:dev present",
+		"PATH\n  [ok]   shim dir",
+		"Claude\n  [ok]   host claude resolves",
 		"[ok]   image claude 2.0.5 <= host 2.0.5",
+		"[ok]   ANTHROPIC_AUTH_TOKEN set",
+		"Codex\n  [ok]   host codex resolves",
+		"[ok]   image codex 2.0.5 <= host 2.0.5",
+		"[ok]   credential source: env",
+		"Files\n",
 		"[ok]   image agentbox-exec aux protocol 2",
 	} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("doctor output missing %q:\n%s", want, out.String())
+		if !strings.Contains(got, want) {
+			t.Errorf("doctor output missing %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(out.String(), "[fail]") {
-		t.Errorf("unexpected failure:\n%s", out.String())
+	if strings.Contains(got, "[fail]") {
+		t.Errorf("unexpected failure:\n%s", got)
+	}
+	if strings.Contains(got, "sk-test-token") || strings.Contains(got, "sk-test-codex") || strings.Contains(got, "gw.example") {
+		t.Errorf("doctor leaked a credential value:\n%s", got)
+	}
+	// Summary is last, after a blank line, and lists counts without the
+	// warning/failure clauses when everything passed.
+	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+	if last := lines[len(lines)-1]; !strings.HasSuffix(last, " ok") || strings.Contains(last, "warning") || strings.Contains(last, "fail") {
+		t.Errorf("want a trailing ok-only summary, got %q", last)
+	}
+	if i := strings.Index(got, "PATH\n"); i >= 0 {
+		block := got[i:]
+		if j := strings.Index(block, "\n\n"); j >= 0 {
+			block = block[:j]
+		}
+		if strings.Contains(block, "image claude") || strings.Contains(block, "image codex") {
+			t.Errorf("image CLI versions belong under Claude/Codex, not PATH:\n%s", block)
+		}
+	}
+	if strings.Contains(got, "\x1b[") {
+		t.Errorf("piped/buffer output must be uncolored:\n%s", got)
+	}
+}
+
+func TestStatusTagColor(t *testing.T) {
+	if got := statusTag(false, "ok"); got != "[ok]" {
+		t.Fatalf("plain ok = %q", got)
+	}
+	if got := statusTag(false, "warn"); got != "[warn]" {
+		t.Fatalf("plain warn = %q", got)
+	}
+	for _, tc := range []struct{ kind, code string }{
+		{"ok", ansiGreen},
+		{"warn", ansiYellow},
+		{"fail", ansiRed},
+	} {
+		got := statusTag(true, tc.kind)
+		want := tc.code + "[" + tc.kind + "]" + ansiReset
+		if got != want {
+			t.Errorf("statusTag(true, %q) = %q, want %q", tc.kind, got, want)
+		}
+	}
+}
+
+func TestShouldColor(t *testing.T) {
+	var buf bytes.Buffer
+	if shouldColor(&buf) {
+		t.Fatal("buffer must not use color")
+	}
+	t.Setenv("NO_COLOR", "1")
+	if shouldColor(os.Stdout) {
+		t.Fatal("NO_COLOR must disable color")
+	}
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "dumb")
+	if shouldColor(os.Stdout) {
+		t.Fatal("TERM=dumb must disable color")
+	}
+}
+
+func TestDoctorClaudeCredentials(t *testing.T) {
+	const token, key = "sk-auth-SECRET", "sk-api-SECRET"
+	for _, tc := range []struct {
+		name    string
+		env     map[string]string
+		want    []string
+		notWant []string
+	}{
+		{name: "neither",
+			want: []string{"[warn] no ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY set; managed Claude sessions need one"}},
+		{name: "auth token",
+			env:     map[string]string{"ANTHROPIC_AUTH_TOKEN": token},
+			want:    []string{"[ok]   ANTHROPIC_AUTH_TOKEN set"},
+			notWant: []string{"ANTHROPIC_API_KEY", "no ANTHROPIC_AUTH_TOKEN"}},
+		{name: "api key",
+			env:     map[string]string{"ANTHROPIC_API_KEY": key},
+			want:    []string{"[ok]   ANTHROPIC_API_KEY set"},
+			notWant: []string{"ANTHROPIC_AUTH_TOKEN set", "no ANTHROPIC_AUTH_TOKEN"}},
+		{name: "both",
+			env:  map[string]string{"ANTHROPIC_AUTH_TOKEN": token, "ANTHROPIC_API_KEY": key},
+			want: []string{"[ok]   ANTHROPIC_AUTH_TOKEN set", "[ok]   ANTHROPIC_API_KEY set"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupDoctor(t, "2.0.5", "2.0.5", false)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			var out bytes.Buffer
+			if code := Run([]string{"doctor"}, &out, &out); code != 0 {
+				t.Fatalf("doctor exit = %d:\n%s", code, out.String())
+			}
+			got := out.String()
+			for _, want := range tc.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("doctor output missing %q:\n%s", want, got)
+				}
+			}
+			for _, not := range tc.notWant {
+				if strings.Contains(got, not) {
+					t.Errorf("doctor output unexpectedly contains %q:\n%s", not, got)
+				}
+			}
+			if strings.Contains(got, token) || strings.Contains(got, key) {
+				t.Errorf("doctor leaked a credential value:\n%s", got)
+			}
+		})
 	}
 }
 
@@ -146,8 +270,16 @@ func TestDoctorImageNewerThanHostFails(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("doctor exit = %d, want 1:\n%s", code, out.String())
 	}
-	if !strings.Contains(out.String(), "newer than host") {
-		t.Fatalf("want version-constraint failure:\n%s", out.String())
+	got := out.String()
+	if !strings.Contains(got, "newer than host") {
+		t.Fatalf("want version-constraint failure:\n%s", got)
+	}
+	claude := got[strings.Index(got, "Claude\n"):]
+	if i := strings.Index(claude, "\n\n"); i >= 0 {
+		claude = claude[:i]
+	}
+	if !strings.Contains(claude, "[fail] image claude") {
+		t.Fatalf("image-vs-host version belongs under Claude:\n%s", got)
 	}
 }
 
@@ -162,7 +294,7 @@ func TestDoctorCodexBridge(t *testing.T) {
 		code               int
 	}{
 		{name: "host api key", auth: `{"OPENAI_API_KEY":"` + key + `"}`, mode: 0o600,
-			want: []string{"[ok]   codex credential source: host", "[ok]   codex endpoint", "holds a supported API-key login"}},
+			want: []string{"[warn] credential source: host", "[ok]   endpoint resolves", "holds a supported API-key login"}},
 		{name: "host loose perms", auth: `{"OPENAI_API_KEY":"` + key + `"}`, mode: 0o644,
 			want: []string{"chmod 600"}},
 		{name: "host oauth", auth: oauth, mode: 0o600,
@@ -172,7 +304,7 @@ func TestDoctorCodexBridge(t *testing.T) {
 			want:   []string{"[fail] codex endpoint:", "no base_url"}, code: 1},
 		{name: "env ignores auth.json", auth: oauth, mode: 0o600,
 			env:  map[string]string{"AGENTBOX_CODEX_BASE_URL": "https://gw.example/v1", "AGENTBOX_CODEX_API_KEY": key},
-			want: []string{"[ok]   codex credential source: env", "[ok]   codex endpoint"}},
+			want: []string{"[ok]   credential source: env", "[ok]   endpoint resolves"}},
 		{name: "env bad url", mode: 0o600,
 			env:  map[string]string{"AGENTBOX_CODEX_BASE_URL": "gw.example", "AGENTBOX_CODEX_API_KEY": key},
 			want: []string{"[fail] codex endpoint: AGENTBOX_CODEX_BASE_URL must be an absolute"}, code: 1},
@@ -227,7 +359,7 @@ func TestDoctorCodexBridgeAbsentOnlyWarns(t *testing.T) {
 	if code := Run([]string{"doctor"}, &out, &out); code != 0 {
 		t.Fatalf("doctor exit = %d, want 0:\n%s", code, out.String())
 	}
-	for _, want := range []string{"codex credential source: host", "[warn] ", "auth.json not found"} {
+	for _, want := range []string{"[warn] credential source: host", "[warn] ", "auth.json not found"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("doctor output missing %q:\n%s", want, out.String())
 		}

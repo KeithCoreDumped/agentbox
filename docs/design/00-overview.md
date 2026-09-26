@@ -235,7 +235,7 @@ GUI、AionUI fork、ACP proxy、remote nodes、workspace sync、multi-host migra
 ## 10. 已知限制
 
 * **Grok Build** 无法经 shim 拦截。
-* **Claude 订阅额度**:容器内 Claude 只能通过 `ANTHROPIC_API_KEY` 走 API 计费,Pro/Max 订阅额度不可用。这同样适用于终端交互会话;`claude login` 命中 host 白名单,登录的是宿主而非容器。
+* **Claude 订阅额度**:容器内 Claude 只能通过 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY` 走 API 计费,Pro/Max 订阅额度不可用。这同样适用于终端交互会话;`claude login` 命中 host 白名单,登录的是宿主而非容器。
 * **会话 resume**:host 与容器是两套 `$HOME`,同一 workspace 在 managed/unmanaged 之间切换后,`--resume` 找不到另一侧的会话。
 * **host 降级**:若用户手动把宿主 CLI 降到比镜像更旧的版本,AionUI 可能向宿主会话传入其不支持的 flag。
 * **首次 pull**:镜像未预热时首个会话可能超过 AionUI 的启动超时,需先 `agentbox image pull`。
