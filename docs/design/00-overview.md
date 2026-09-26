@@ -243,3 +243,4 @@ GUI、AionUI fork、ACP proxy、remote nodes、workspace sync、multi-host migra
 * **挂载宿主二进制**:镜像 glibc(bookworm 2.36)低于宿主时,grant 挂载的宿主二进制可能无法运行;macOS 宿主的原生二进制无法在容器内运行(`02` 第 15.5 节)。
 * **容器内安装不持久**:经 `sudo` 安装的依赖在 recreate 后丢失;修改 grant 挂载列表必须 recreate(`02` 第 15.4 节)。
 * **设备仅限 Linux**:macOS 上 Docker 运行在虚拟机内,宿主设备无法经 grant 传入。
+* **容器内嵌套沙箱**:不安装 bubblewrap / socat,不放宽 Docker 默认 seccomp / AppArmor。容器即隔离边界;CLI 内层沙箱(bwrap)不可用。

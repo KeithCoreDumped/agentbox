@@ -1,21 +1,46 @@
 # Managed image shared by all workspaces (design 02 §5).
-# Contains Claude Code, Codex CLI, the Grok native CLI, the agentbox-exec wrapper, tini, and
-# basic dev tools. CLI versions freeze with the image digest; updates ship
+# Contains Claude Code, Codex CLI, the Grok native CLI, the agentbox-exec
+# wrapper, tini, sudo, and common agent tools (network, search, archive,
+# Python+uv, build-essential, gh). No bubblewrap; nested sandbox is
+# unsupported. CLI versions freeze with the image digest; updates ship
 # only via `agentbox image update`.
+#
+# COPY --from does not expand ARG, so uv is introduced as a named stage.
+ARG UV_VERSION=0.12.19
+FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
+
 FROM node:22-bookworm-slim
 
-# sudo is the in-container root path for installing toolchain libs
+# sudo is the in-container root path for installing extra toolchain libs
 # (design 02 §6); NOPASSWD is unconditional and has no off switch.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        ca-certificates \
-        git \
-        openssh-client \
-        tini \
-        sudo \
-    && rm -rf /var/lib/apt/lists/* \
-    && printf 'ALL ALL=(ALL:ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/agentbox \
-    && chmod 0440 /etc/sudoers.d/agentbox
+# gh is pinned from GitHub's apt repo; upgrades only via image update.
+ARG GH_VERSION=2.101.0
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        ca-certificates git openssh-client tini sudo \
+        curl wget jq \
+        ripgrep fd-find tree file less \
+        procps psmisc lsof strace iproute2 \
+        unzip zip xz-utils bzip2 \
+        python3 python3-pip python3-venv python-is-python3 \
+        build-essential pkg-config \
+        patch git-lfs gnupg vim-tiny nano sqlite3 tzdata; \
+    install -d -m 0755 /etc/apt/keyrings; \
+    curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+        -o /etc/apt/keyrings/githubcli-archive-keyring.gpg; \
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+        > /etc/apt/sources.list.d/github-cli.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends gh=${GH_VERSION}; \
+    ln -s /usr/bin/fdfind /usr/local/bin/fd; \
+    rm -rf /var/lib/apt/lists/*; \
+    printf 'ALL ALL=(ALL:ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/agentbox; \
+    chmod 0440 /etc/sudoers.d/agentbox
+
+COPY --from=uv /uv /uvx /usr/local/bin/
+
+ENV LANG=C.UTF-8
 
 # Real CLIs plus the statusLine tool; the image must never contain
 # agentbox shims (design 01 §4). ccstatusline is version-pinned like the

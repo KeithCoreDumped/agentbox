@@ -64,7 +64,7 @@ docker ps -a --filter label=agentbox.workspace-id=<id> --format '{{json .}}'
 ## 5. Managed image
 
 * **所有 workspace 共用一个镜像**;
-* 镜像由仓库内 `image/Dockerfile` 定义,包含 Claude Code、Codex CLI、Grok native CLI(版本钉死,安装为 `/usr/local/bin/grok` ELF,不用 npm 包装)、statusLine 工具 `ccstatusline`(版本钉死)、`agentbox-exec` wrapper、`tini`(经 `--init` 使用)、`sudo` 以及基础开发工具;
+* 镜像由仓库内 `image/Dockerfile` 定义,包含 Claude Code、Codex CLI、Grok native CLI(版本钉死,安装为 `/usr/local/bin/grok` ELF,不用 npm 包装)、statusLine 工具 `ccstatusline`(版本钉死)、`agentbox-exec` wrapper、`tini`(经 `--init` 使用)、`sudo`,以及网络(curl/wget/jq)、搜索(ripgrep/fd)、压缩、Python + uv、构建(build-essential)与 GitHub CLI(`gh`)等基础开发工具。不含 bubblewrap / socat,不支持容器内嵌套沙箱;
 * 镜像与宿主 CPU 架构一致:多架构 manifest 按宿主平台自动选取 amd64 或 arm64,不支持跨架构模拟运行;
 * 镜像由 CI 构建(linux/amd64 + linux/arm64)并发布到 GHCR 公开包 `ghcr.io/<owner>/agentbox-base`;`make image` 可本地构建同 tag 产物;
 * 当前镜像 tag 与 digest 记录在 `config.toml`,创建容器时写入 label;
@@ -104,6 +104,7 @@ docker create
 * **`/run/agentbox`** 是宿主目录 `~/.local/state/agentbox/run/<container>/` 的 bind mount,不是 tmpfs,内容随容器 stop/start 保留;`container.json` 在每次 create 与 start 前由宿主写入;
 * **容器内 root**:镜像安装 `sudo`,`/etc/sudoers.d/agentbox` 为 `ALL ALL=(ALL:ALL) NOPASSWD: ALL`,默认开启、不提供开关。主进程仍是非 root 用户,只有经 `sudo` 调起的子命令是 root,不触发 Claude Code 的 euid=0 限制。安全含义见 `00` 第 5 节;
 * **passwd 条目**:sudo 要求当前 uid 存在于 `/etc/passwd`。Linux 宿主的 `--user <uid>:<gid>` 未必存在于镜像中,因此每次 create 后、首个会话前,以 `docker exec -u 0 <container> agentbox-exec --ensure-user <uid> <gid>` 幂等补齐 passwd/group 条目(用户名 `agent`,重名时取 `agent-<uid>`;home `/home/agent`;uid 或 gid 已存在则不动)。条目位于容器可写层,stop/start 保留,recreate 后重新补齐。macOS 宿主使用镜像默认用户,无需补齐。镜像内旧版 `agentbox-exec` 不认识该参数、以用法错误(退出码 90)返回时,保留容器并记为提示 `sudo-unavailable`(`03` 第 6 节),提示 `agentbox image update` 后 `agentbox recreate`;其他失败删除刚创建的容器并报错,下次调用重试;
+* **security-opt**:不设 `--security-opt`,维持 Docker 默认 seccomp 与 AppArmor。容器即隔离边界,容器内 CLI 以 full access 运行,不创建 user namespace,也不支持嵌套 bwrap;
 * env、挂载、设备只在 create 时固化,profile、metadata 或 workspace grant 变更需要 recreate。
 
 ## 7. 文件系统模型
