@@ -109,6 +109,15 @@ func TestParseRejectsSources(t *testing.T) {
 	}
 }
 
+func TestRejectedHomeNamesIncludesGrok(t *testing.T) {
+	for _, name := range rejectedHomeNames {
+		if name == ".grok" {
+			return
+		}
+	}
+	t.Fatal("rejectedHomeNames missing .grok")
+}
+
 func TestParseRejectsHomeSubdir(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {

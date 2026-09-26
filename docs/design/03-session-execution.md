@@ -50,14 +50,16 @@ docker exec
 keys = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
         "NO_COLOR", "TERM", "LANG", "LC_ALL", "http_proxy", "https_proxy", "no_proxy",
         "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]
-prefixes = ["ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_"]
+prefixes = ["ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_", "GROK_", "XAI_"]
 ```
+
+Grok 的 key 与 endpoint(`XAI_API_KEY`、`GROK_XAI_API_BASE_URL` 等)与 Claude 的 `ANTHROPIC_*` 一样经前缀转发(`02` 第 8.5 节)。
 
 环境变量只是三类透传项目之一,CLI 配置键与附属配置文件见 `02` 第 8 节。
 
 不转发:`PATH`、`HOME`、`AGENTBOX_*`(容器 create 时已固化)、`NODE_OPTIONS`、`SHELL`、指向 loopback 的代理变量(见 2.2)、其他未列出的变量。转发的值不进日志。
 
-`CODEX_HOME`、`CODEX_API_KEY`、`CODEX_ACCESS_TOKEN` 即使被 `CODEX_` 前缀命中也必须拒绝转发;`CLAUDE_CONFIG_DIR` 即使被 `CLAUDE_` 前缀命中也必须拒绝转发。`CODEX_HOME` 与 `CLAUDE_CONFIG_DIR` 会把宿主路径错误带入 Linux 容器(宿主 Claude settings 由 `02` 第 8.3 节投影,不靠该变量),后两者会绕过 `02` 第 8 节的单一凭据桥。`AGENTBOX_CODEX_BASE_URL` 与 `AGENTBOX_CODEX_API_KEY` 是 Codex 配置桥的可选输入(`02` 第 8.1 节凭据来源),由 shim 消费;它们不作为普通 passthrough 变量进入容器。
+`CODEX_HOME`、`CODEX_API_KEY`、`CODEX_ACCESS_TOKEN` 即使被 `CODEX_` 前缀命中也必须拒绝转发;`CLAUDE_CONFIG_DIR` 即使被 `CLAUDE_` 前缀命中也必须拒绝转发。`GROK_HOME`、`GROK_CONFIG`、`GROK_CONFIG_PATH`、`GROK_AUTH_PROVIDER_COMMAND`、`GROK_LOG_FILE` 即使被 `GROK_` 前缀命中也必须拒绝转发。`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 与 `GROK_HOME` / `GROK_CONFIG_PATH` / `GROK_LOG_FILE` / `GROK_AUTH_PROVIDER_COMMAND` 会把宿主路径或宿主命令错误带入 Linux 容器(宿主 Claude settings 由 `02` 第 8.3 节投影,宿主 Grok config 由 `02` 第 8.5 节投影,不靠这些变量);`GROK_CONFIG` 是调用者 overlay,managed 会话不支持;`CODEX_API_KEY` / `CODEX_ACCESS_TOKEN` 会绕过单一凭据桥。`AGENTBOX_CODEX_BASE_URL` 与 `AGENTBOX_CODEX_API_KEY` 是 Codex 配置桥的可选输入(`02` 第 8.1 节凭据来源),由 shim 消费,不作为普通 passthrough 变量进入容器。
 
 ### 2.1 值不进 Docker argv
 
@@ -181,8 +183,11 @@ details: agentbox logs a1b2c3d4
 | `grant-error` | 已有容器复用时 grant 文件无效(`02` 第 15.4 节) |
 | `dropped-proxy` | loopback 代理变量未转发(第 2.2 节) |
 | `settings-skipped` | 调用者自带 `--settings`,投影整份让位(`02` 第 8.3 节) |
-| `statusline-dropped` | 宿主 `statusLine` 引用宿主路径,未投影(`02` 第 8.3 节) |
+| `statusline-dropped` | 宿主 Claude `statusLine` 或 Grok `ui.status_line` 引用宿主路径,未投影(`02` 第 8.3、8.5 节) |
 | `codex-key-unsupported` | 宿主 Codex 白名单键的值类型不受支持(`02` 第 8.1 节) |
+| `grok-key-unsupported` | 宿主 Grok 白名单键的值类型不受支持(`02` 第 8.5 节) |
+| `grok-arg-unsupported` | 调用者 argv 含 managed 会话不支持的 Grok 模式(`--leader` / `--leader-socket`、`agent serve` / `headless` / `leader`);只提示,不拦截(`02` 第 8.5 节) |
+| `grok-overlay-dropped` | 调用者设置了 `GROK_CONFIG` / `GROK_CONFIG_PATH`;managed 会话不支持 overlay,未转发,投影照常安装(`02` 第 8.5 节) |
 | `aux-protocol` | 容器内 wrapper 协议不一致,`optional` 附属文件未安装(`02` 第 8.4 节) |
 | `sudo-unavailable` | 旧镜像 wrapper 不支持 ensure-user(`02` 第 6 节) |
 

@@ -64,7 +64,7 @@ docker ps -a --filter label=agentbox.workspace-id=<id> --format '{{json .}}'
 ## 5. Managed image
 
 * **所有 workspace 共用一个镜像**;
-* 镜像由仓库内 `image/Dockerfile` 定义,包含 Claude Code、Codex CLI、statusLine 工具 `ccstatusline`(版本钉死)、`agentbox-exec` wrapper、`tini`(经 `--init` 使用)、`sudo` 以及基础开发工具;
+* 镜像由仓库内 `image/Dockerfile` 定义,包含 Claude Code、Codex CLI、Grok native CLI(版本钉死,安装为 `/usr/local/bin/grok` ELF,不用 npm 包装)、statusLine 工具 `ccstatusline`(版本钉死)、`agentbox-exec` wrapper、`tini`(经 `--init` 使用)、`sudo` 以及基础开发工具;
 * 镜像与宿主 CPU 架构一致:多架构 manifest 按宿主平台自动选取 amd64 或 arm64,不支持跨架构模拟运行;
 * 镜像由 CI 构建(linux/amd64 + linux/arm64)并发布到 GHCR 公开包 `ghcr.io/<owner>/agentbox-base`;`make image` 可本地构建同 tag 产物;
 * 当前镜像 tag 与 digest 记录在 `config.toml`,创建容器时写入 label;
@@ -116,14 +116,14 @@ docker create
 
 ## 8. Agent config 与凭据
 
-* 容器内 `$HOME=/home/agent`,由 **per-profile 共享 named volume** `agentbox-home-<profile>` 承载。Claude 的 `~/.claude`、Codex 的 `~/.codex` 都落在这里,同一 profile 下所有 workspace 共享,会话状态与配置只需维护一份。这是刻意取舍,见 `00` 安全模型;
-* 不 bind mount 宿主 `~/.claude`、`~/.codex`、`~/.config`,也不整份复制宿主配置文件;
+* 容器内 `$HOME=/home/agent`,由 **per-profile 共享 named volume** `agentbox-home-<profile>` 承载。Claude 的 `~/.claude`、Codex 的 `~/.codex`、Grok 的 `~/.grok` 都落在这里,同一 profile 下所有 workspace 共享,会话状态与配置只需维护一份。这是刻意取舍,见 `00` 安全模型;
+* 不 bind mount 宿主 `~/.claude`、`~/.codex`、`~/.grok`、`~/.config`,也不整份复制宿主配置文件;
 * 宿主 agent 配置按三类**透传项目**进入容器,均由 Agentbox `config.toml` 的白名单控制,每次 `docker exec` 重新计算:
   1. **环境变量**:`[session.env_passthrough]`,规则与默认白名单见 `03` 第 2 节。Claude 凭据只走这一类,变量值不写进容器 env、label、Docker argv 或日志;
-  2. **CLI 配置键**:Claude 从宿主 settings 投影白名单键(8.3 节);Codex 由受限配置桥生成有效配置(8.1 节);
+  2. **CLI 配置键**:Claude 从宿主 settings 投影白名单键(8.3 节);Codex 由受限配置桥生成有效配置(8.1 节);Grok 由受限配置桥生成 `$HOME/.grok/config.toml`(8.5 节);
   3. **附属配置文件**:`[[session.files]]` 列出的宿主文件以宿主为准快照进容器 `$HOME`(8.4 节),例如 statusLine 命令 `ccstatusline` 的配置;
-* 凭据不经配置键或附属文件透传:Claude 的 `env`、`apiKeyHelper` 等键在硬拒绝表中,Codex 凭据只来自 8.1 节的凭据来源解析;
-* MVP 不支持容器内 OAuth 登录、ChatGPT access token 或宿主 Keychain 凭据。订阅额度在容器内不可用。
+* 凭据不经配置键或附属文件透传:Claude 的 `env`、`apiKeyHelper` 等键在硬拒绝表中,Codex 凭据只来自 8.1 节的凭据来源解析,Grok 凭据只经 env passthrough(8.5 节);
+* MVP 不支持容器内 OAuth 登录、ChatGPT access token、grok.com 浏览器登录或宿主 Keychain 凭据。订阅额度在容器内不可用。
 
 ### 8.1 Codex 配置桥边界
 
@@ -235,7 +235,78 @@ optional = true                                  # 默认 false
 * 曾经快照过、宿主现已删除的文件(只可能是 `optional` 条目,必需条目缺失时会话已失败):尽力删除。`files/markers/` 下的独立标记保留,每次 exec 都在清单中带 `remove`,直到某次会话确认容器内 wrapper 协议一致且已运行,才删除该标记。并发会话只可清除自己观察到的标记;
 * 宿主从未提供过的路径,或已从 `[[session.files]]` 移除的条目:容器 `$HOME` 内已有文件保持不动。
 
-协议探测对**运行中的容器**执行 `docker exec <container> agentbox-exec --aux-protocol`(而非镜像 tag:`agentbox image update` 后未重建的 stale 容器仍是旧 wrapper),结果缓存在 `run/<container>/aux-protocol`,容器 create/start 时丢弃。协议不一致或探测失败(探测失败不缓存)时附属文件无法安装:本次有需要投递的必需条目则会话以退出码 92 失败,提示 `agentbox image update` 后 `agentbox recreate`;只有 `optional` 条目时记为提示(`03` 第 6 节)。`doctor` 对镜像 tag 做同样检查,不一致时报 fail。
+协议探测对**运行中的容器**执行 `docker exec <container> agentbox-exec --aux-protocol`(而非镜像 tag:`agentbox image update` 后未重建的 stale 容器仍是旧 wrapper),结果缓存在 `run/<container>/aux-protocol`,容器 create/start 时丢弃。协议不一致或探测失败(探测失败不缓存)时附属文件无法安装:本次有需要投递的必需条目则会话以退出码 92 失败,提示 `agentbox image update` 后 `agentbox recreate`;只有 `optional` 条目时记为提示(`03` 第 6 节)。`doctor` 对镜像 tag 做同样检查,不一致时报 fail。Grok 配置投影经同一清单以 `guest = ".grok/config.toml"` 安装,视为必需条目:协议失败则会话失败,不降成提示后继续跑无配置的 grok。
+
+### 8.5 Grok 配置桥
+
+Grok 配置桥只负责宿主 config 的白名单投影与 argv 检查,不处理凭据。输入:宿主 `$GROK_HOME/config.toml`;未设置 `GROK_HOME` 时使用 `~/.grok/config.toml`。
+
+不读取、不拷贝 `~/.grok/auth.json`。grok.com 浏览器登录在容器内不可用,managed 会话只支持 API key。
+
+#### 凭据与 endpoint
+
+与 Claude 的 `ANTHROPIC_*` 相同,Grok 凭据与 endpoint 由调用环境经 env passthrough 转发(`03` 第 2 节,默认前缀含 `GROK_`、`XAI_`):`XAI_API_KEY` 与 `GROK_XAI_API_BASE_URL`、`XAI_API_BASE_URL`、`GROK_MODELS_BASE_URL` 等按名以 `-e NAME` 进入容器,值只在 docker 客户端环境中。Agentbox 不另设 managed 专用的凭据变量,也不做来源解析或 endpoint 校验;环境变量已足以同时指定 key 与 URL。
+
+* 缺少 `XAI_API_KEY` 时 managed 会话照常启动,由 grok 自己报认证错误,与 Claude 缺 `ANTHROPIC_*` 时一致;
+* `doctor` 只检查当前 shell 是否设置 `XAI_API_KEY`,缺失时 warning(doctor 所在 shell 未必是调用者,Claude-only 机器也不因此 fail),不输出值;
+* 生成块中的 `shell_environment_policy.exclude = ["XAI_API_KEY"]` 仍然生效,容器内工具子进程不继承 key。
+
+#### 配置键投影
+
+宿主 `config.toml` 只投影 Agentbox `config.toml` 中 `[session.grok_config] keys` 列出的键,支持点分路径读取嵌套表。默认:
+
+```text
+models.default
+models.default_reasoning_effort
+ui.status_line
+ui.simple_mode
+ui.vim_mode
+ui.screen_mode
+```
+
+值限于 string / bool / integer / string array;表值仅 `ui.status_line` 需要。宿主值类型不受支持时不投影该键,记为提示 `grok-key-unsupported`(`03` 第 6 节)。宿主 config 中不存在的白名单键按设计不投影,不提示。文件缺失即空投影,仍写入下述生成块。存在但不可读或 TOML 解析失败 → 退出码 95,错误只含路径与行列。
+
+**`ui.status_line`:** 原样投影 `type`/`items`/`padding`/`refresh_interval`/`command`;当 `type` 为 `command`(及 `off`/`none`/`hidden`/`builtin`/`disabled` 以外的命令形态)时,`command` 首个 token 必须是裸命令名(不含 `/`、`~`、`$`),否则丢弃整个 `ui.status_line`,提示 `statusline-dropped`(只含键名,不含命令值)。`type = "builtin"` / `"disabled"` / `"off"` / `"none"` / `"hidden"` 无此限制。
+
+**保留键**(列入白名单即为 Agentbox 配置错误,`config check` 与 managed 调用均失败):`auth`、`grok_com_config`、`endpoints`、`mcp_servers`、`plugins`、`sandbox`、`permission`、`hooks`、`skills`、`skills.paths`、`agent.definition`、`shell_environment_policy`、`cursor_worker`,以及这些键的点分子路径。Agentbox 自己写入的 `auth.preferred_method` 与 `shell_environment_policy.exclude` 不走白名单,由桥生成。
+
+生成块每次写入:
+
+```toml
+[auth]
+preferred_method = "api_key"
+
+[shell_environment_policy]
+exclude = ["XAI_API_KEY"]
+```
+
+用户白名单不得取消。
+
+**投递:**
+
+1. 桥生成 TOML(生成块 + 投影键),写入 `run/<container>/exec/<exec-id>.grok-config.toml`(0600,原子写);
+2. shim 把它列入本次 aux 清单的 `install`,guest 为 `.grok/config.toml`(相对容器 `$HOME`);不占用用户 `[[session.files]]`;
+3. `agentbox-exec` 按现有协议原子安装,整文件覆盖容器内该路径;
+4. 会话结束删除宿主投影文件,reaper 按 `<exec-id>.*` 兜底。
+
+项目内 `.grok/config.toml` 在 workspace bind mount 上,Grok 自己读取,Agentbox 不投影。
+
+**调用者 overlay 暂不支持:** Grok 在基础 `config.toml` 之上合并环境变量 overlay:`GROK_CONFIG`(内联 TOML/JSON)与 `GROK_CONFIG_PATH`(另一文件)。managed 会话不转发二者(`GROK_CONFIG_PATH` 是宿主路径;`GROK_CONFIG` 可改写保留键,会绕过白名单)。调用环境设置了其中任一时,投影照常写入与安装,提示 `grok-overlay-dropped`(只含变量名,不含内容),`doctor` 同样警告。overlay 也不作为投影的载体:它盖不住 `ui.status_line`。
+
+容器内 `.grok/config.toml` 保留在 profile volume 上,不随会话结束删除:同一容器的并发 Grok 会话共用该路径,结束时删除会影响仍在运行的会话,SIGKILL 下也无法保证;文件不含 key,每次 exec 整文件覆盖,内容确定。
+
+`GROK_HOME`、`GROK_CONFIG`、`GROK_CONFIG_PATH`、`GROK_AUTH_PROVIDER_COMMAND`、`GROK_LOG_FILE` 加入 `envNever`(`03` 第 2 节):前者携带宿主路径或宿主命令,`GROK_CONFIG` 是不支持的 overlay。
+
+#### argv
+
+managed 的 `cliArgv` 是 `/usr/local/bin/grok` + 调用者 argv,原样透传。Agentbox 不解析 Grok 的选项、不定位子命令、不插入任何 flag;用户 `--model` 按 CLI 优先于 config.toml 的规则覆盖投影。
+
+以下调用在 managed 会话中不受支持,不拦截,由 grok 在容器内自然失败:
+
+* `--leader` / `--leader-socket`:宿主 `~/.grok` 不在容器内,宿主 leader 不可达;容器内起的 leader 只在该容器内共享;
+* `grok agent serve` / `headless` / `leader`:`serve` 监听的端口宿主不可达,`leader` 的 socket 在容器外无人可连,`headless` 依赖容器内不可用的 grok.com 登录。
+
+对上述字面 token 做尽力匹配(扫描到 `--` 为止;`--leader` / `--leader-socket` 含 `=` 形式;`agent` 紧随 `serve` / `headless` / `leader`),命中只记提示 `grok-arg-unsupported`(`03` 第 6 节),会话照常启动。匹配不理解选项取值,可能漏报或误报(如 `-p --leader` 的提示词),这是有意的简化;提示只含匹配到的 token,不含其它 argv 内容。
 
 ## 9. Provisioning 流程
 
@@ -398,7 +469,7 @@ edit it before first use if the agent needs extra mounts or devices
 * `path` 不得含 `:`(`-v` 与 `--device` 以 `:` 分隔参数),设备同样适用;
 * 源必须存在,且是目录或 regular file;socket、设备节点等其他类型拒绝(设备走 `[[device]]`);
 * macOS 上源须位于 Docker 可共享目录,与 workspace 同一检查;
-* **拒绝的源**:`/`;`$HOME` 本身;`~/.ssh`、`~/.claude`、`~/.codex`、`~/.config`、`~/.aws`、`~/.gnupg`、`~/.docker`、`~/.kube` 及其子路径;`/etc`、`/proc`、`/sys`、`/dev`、`/run`、`/var/run`、`/boot` 及其子路径;任意 `docker.sock`;深度不足 2 的路径(`/opt`、`/usr` 等整个顶层目录)。`$HOME` 下的其他子目录允许;
+* **拒绝的源**:`/`;`$HOME` 本身;`~/.ssh`、`~/.claude`、`~/.codex`、`~/.grok`、`~/.config`、`~/.aws`、`~/.gnupg`、`~/.docker`、`~/.kube` 及其子路径;`/etc`、`/proc`、`/sys`、`/dev`、`/run`、`/var/run`、`/boot` 及其子路径;任意 `docker.sock`;深度不足 2 的路径(`/opt`、`/usr` 等整个顶层目录)。`$HOME` 下的其他子目录允许;
 * **拒绝的目标关系**:与 workspace root 相同、是其祖先或位于其内;是 `/home/agent`、`/run/agentbox` 的祖先或位于其内;与同一文件中其他 `[[mount]]` 互为祖先;
 * 覆盖镜像中已存在的路径(例如 `/usr/local/lib/foo`)不拒绝,由 `doctor` 警告;
 * 默认 `ro`。容器内 root(第 6 节)仍无法写 `ro` 挂载;`rw` 挂载在 Linux rootful Docker 下会被 root 写入 root 属主文件,与 workspace 相同。

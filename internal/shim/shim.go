@@ -15,6 +15,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/grokbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/logging"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
@@ -40,9 +41,9 @@ const (
 	// maxShimDepth bounds nested shim invocations (design 01 §4).
 	maxShimDepth = 3
 
-	// GuestCLIDir is where the managed image's npm-global CLIs live
-	// (node base image). docker exec invokes the real CLI by absolute
-	// path so a shim can never be hit in-container (design 01 §4, 03 §1).
+	// GuestCLIDir is where the managed image's CLIs live. docker exec
+	// invokes the real CLI by absolute path so a shim can never be hit
+	// in-container (design 01 §4, 03 §1).
 	GuestCLIDir = "/usr/local/bin"
 )
 
@@ -137,11 +138,14 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		}
 	}
 
-	// Codex needs its config bridge resolved before anything starts, so a
-	// missing endpoint or unsupported auth.json fails with an actionable
-	// message instead of a half-configured session (design 02 §8).
+	// Codex/Grok need their config bridges resolved before anything
+	// starts, so a missing key or unsupported host config fails with an
+	// actionable message instead of a half-configured session (design 02
+	// §§8, 8.5). Grok credentials are not bridged: they ride the env
+	// passthrough like Claude's.
 	var bridgeArgs, extraEnv, configWarnings []string
 	var credSource codexbridge.Source
+	var grokCfg []byte
 	if name == "codex" {
 		b, err := codexBridge(argv[1:], cfg)
 		if err != nil {
@@ -158,6 +162,17 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		// Overrides the caller's AGENTBOX_CODEX_API_KEY by name; that one
 		// was only an input to source resolution (design 02 §8.2).
 		extraEnv = []string{codexbridge.APIKeyEnv + "=" + b.APIKey}
+	}
+	if name == "grok" {
+		b, err := grokbridge.Load(os.Getenv, cfg.Session.GrokConfig.Keys)
+		if err != nil {
+			id := recordError(name, argv, cwd, "reject", d.Mode.String(), string(d.Reason), root, "config", err.Error())
+			fmt.Fprintf(os.Stderr, "Agentbox: cannot configure managed Grok session\ncause: %v\nhint: run `agentbox doctor`\ndetails: agentbox logs %s\n", err, id)
+			return exitConfig
+		}
+		configWarnings = append(configWarnings, b.ConfigWarnings...)
+		configWarnings = append(configWarnings, grokbridge.ArgWarnings(argv[1:])...)
+		grokCfg = b.Config
 	}
 
 	// Claude settings: if the caller already passed --settings, yield
@@ -257,6 +272,32 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			remove = append(remove, f.Guest)
 			removeMarkers[f.Guest] = marker
 		}
+	}
+	if len(grokCfg) > 0 {
+		hostPath, err := grokbridge.WriteFile(runDir, execID, grokCfg)
+		if err != nil {
+			logSession(sessionLog{
+				name: name, argv: argv, cwd: cwd, decision: d,
+				root: root, profile: profile, container: c, created: created,
+				execID: execID, start: start, err: err,
+				warnings: configWarnings, skipped: skippedKeys, credSource: credSource,
+			})
+			fmt.Fprintf(os.Stderr, "Agentbox: cannot write Grok config projection: %v\n", err)
+			return exitProvisioning
+		}
+		cleanup = append(cleanup, hostPath)
+		action, _, warn := auxfiles.Snapshot(hostPath, grokbridge.GuestFile(), runDir, execID)
+		if action != auxfiles.ActionInstall {
+			cause := warn
+			if cause == "" {
+				cause = "cannot stage Grok config projection"
+			}
+			id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "provisioning", cause)
+			fmt.Fprintf(os.Stderr, "Agentbox: cannot install Grok config projection: %s\nhint: run `agentbox recreate`\ndetails: agentbox logs %s\n", cause, id)
+			return exitProvisioning
+		}
+		install = append(install, grokbridge.GuestFile())
+		requiredAux = true
 	}
 	// confirmRemove: the container's wrapper speaks our protocol, so a
 	// session that reaches it applies the manifest's removals and their
@@ -387,11 +428,23 @@ func collectNotices(c container.Info, cfg config.Config, dropped, skipped, warni
 		add("settings-skipped", "caller passed --settings; host Claude settings projection was not applied")
 	}
 	for _, w := range warnings {
-		if strings.Contains(w, "statusLine") {
-			add("statusline-dropped", w)
-		} else if strings.Contains(w, "unsupported") {
+		// Key-type warnings first: they may name a status line key
+		// (tui.status_line, ui.status_line) without being a dropped
+		// status line command.
+		switch {
+		case strings.Contains(w, "session.grok_config") && strings.Contains(w, "unsupported value type"):
+			add("grok-key-unsupported", w)
+		case strings.Contains(w, "session.codex_config") && strings.Contains(w, "unsupported value type"):
 			add("codex-key-unsupported", w)
-		} else if strings.Contains(w, "aux protocol") {
+		case strings.Contains(w, "statusLine") || strings.Contains(w, "status_line"):
+			add("statusline-dropped", w)
+		case strings.Contains(w, "Grok config overlay"):
+			add("grok-overlay-dropped", w)
+		case strings.HasPrefix(w, "grok "):
+			add("grok-arg-unsupported", w)
+		case strings.Contains(w, "unsupported"):
+			add("codex-key-unsupported", w)
+		case strings.Contains(w, "aux protocol"):
 			add("aux-protocol", "container wrapper cannot install optional auxiliary files; run `agentbox recreate`")
 		}
 	}

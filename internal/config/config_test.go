@@ -46,6 +46,7 @@ func TestLoadRejectsUnknownAndReserved(t *testing.T) {
 	for _, tc := range []struct{ text, want string }{
 		{"[image]\ntagg = \"x\"\n", "unknown key image.tagg"},
 		{"[session.claude_settings]\nkeys = [\"env\"]\n", "reserved"},
+		{"[session.grok_config]\nkeys = [\"auth\"]\n", "reserved"},
 		{"[[session.files]]\nhost = \"relative\"\nguest = \"../escape\"\n", "must be absolute"},
 	} {
 		if err := os.WriteFile(path, []byte(tc.text), 0o600); err != nil {

@@ -27,18 +27,19 @@ build-exec:
 image: build-exec
 	docker build --platform linux/$(EXEC_GOARCH) -t $(IMAGE) -f image/Dockerfile .
 
-# Install layout per design 01 §1: main binary in ~/.local/bin, claude/codex
+# Install layout per design 01 §1: main binary in ~/.local/bin, claude/codex/grok
 # symlinks confined to the private shim dir (recursion-guard prerequisite).
 install: build
 	install -d $(BIN_DIR) $(SHIM_DIR)
 	install -m 0755 $(BIN)/agentbox $(BIN_DIR)/agentbox
 	ln -sf $(BIN_DIR)/agentbox $(SHIM_DIR)/claude
 	ln -sf $(BIN_DIR)/agentbox $(SHIM_DIR)/codex
+	ln -sf $(BIN_DIR)/agentbox $(SHIM_DIR)/grok
 	$(BIN_DIR)/agentbox config init
 	@echo "Add $(SHIM_DIR) early in your login-shell PATH."
 
 uninstall:
-	rm -f $(SHIM_DIR)/claude $(SHIM_DIR)/codex $(BIN_DIR)/agentbox
+	rm -f $(SHIM_DIR)/claude $(SHIM_DIR)/codex $(SHIM_DIR)/grok $(BIN_DIR)/agentbox
 
 test:
 	$(GO) test ./...

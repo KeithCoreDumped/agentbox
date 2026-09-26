@@ -585,6 +585,145 @@ func TestManagedCodexBridgeFailsBeforeStart(t *testing.T) {
 	}
 }
 
+// TestManagedGrokSession: the projection is installed and cleaned up,
+// the caller's argv passes through unchanged, and the key and endpoint
+// ride the env passthrough like Claude's — by name only, never in argv
+// or logs.
+func TestManagedGrokSession(t *testing.T) {
+	const key = "sk-grok-SECRET"
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, name, stubDir := setupManaged(t, &h)
+	grokHome := t.TempDir()
+	if err := os.WriteFile(filepath.Join(grokHome, "config.toml"), []byte("[ui]\nsimple_mode = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{
+		"AGENTBOX_TEST_ROLE=grok",
+		"GROK_HOME=" + grokHome,
+		"XAI_API_KEY=" + key,
+		"GROK_XAI_API_BASE_URL=https://gw.example/v1",
+	}
+	stdout, stderr, code := h.runCwd(t, ws, []string{"grok", "agent", "--always-approve", "stdio"}, env...)
+	if code != 0 || !strings.Contains(stdout, "in-container") {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(execArgs)
+	if strings.Contains(got, key) || strings.Contains(got, "gw.example") || strings.Contains(stderr, key) {
+		t.Fatalf("a value leaked into docker argv or stderr:\n%s\n%s", got, stderr)
+	}
+	for _, want := range []string{
+		"-e XAI_API_KEY ",
+		"-e GROK_XAI_API_BASE_URL ",
+		"-- /usr/local/bin/grok agent --always-approve stdio",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("docker exec args missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "-e GROK_HOME") {
+		t.Errorf("docker exec forwarded GROK_HOME:\n%s", got)
+	}
+	matches, err := filepath.Glob(filepath.Join(
+		h.home, "state", "agentbox", "run", name, "exec", "*.grok-config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 0 {
+		t.Errorf("grok projection not cleaned up: %v", matches)
+	}
+	data, err := os.ReadFile(h.logFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), key) || strings.Contains(string(data), "gw.example") {
+		t.Errorf("log leaked the key or endpoint:\n%s", data)
+	}
+}
+
+// TestManagedGrokArgWarnings: known-unsupported argv patterns only
+// produce a notice; the invocation still runs unchanged (design 02 §8.5).
+func TestManagedGrokArgWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		argv       []string
+	}{
+		{"leader", "grok --leader-socket", []string{"grok", "--leader-socket=/tmp/leader.sock"}},
+		{"agent serve", "grok agent serve", []string{"grok", "agent", "serve"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := setupHelper(t, fakeCLI)
+			ws, _, _, _, stubDir := setupManaged(t, &h)
+			stdout, stderr, code := h.runCwd(t, ws, tc.argv, "AGENTBOX_TEST_ROLE=grok", "GROK_HOME="+t.TempDir())
+			if code != 0 || !strings.Contains(stdout, "in-container") {
+				t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+			}
+			execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "-- /usr/local/bin/" + strings.Join(tc.argv, " "); !strings.Contains(string(execArgs), want) {
+				t.Errorf("argv not passed through unchanged, want %q:\n%s", want, execArgs)
+			}
+			data, err := os.ReadFile(h.logFile())
+			if err != nil {
+				t.Fatal(err)
+			}
+			log := string(data)
+			if !strings.Contains(log, `"grok-arg-unsupported"`) || !strings.Contains(log, tc.want) {
+				t.Errorf("log missing grok-arg-unsupported %q:\n%s", tc.want, log)
+			}
+			if strings.Contains(log, "/tmp/leader.sock") {
+				t.Errorf("notice echoed a flag value:\n%s", log)
+			}
+		})
+	}
+}
+
+// TestManagedGrokDropsCallerOverlay: caller overlays are not supported in
+// managed sessions. The projection is still installed, the overlay does
+// not reach the container, and the notice names the variable only
+// (design 02 §8.5).
+func TestManagedGrokDropsCallerOverlay(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, _, stubDir := setupManaged(t, &h)
+	env := []string{
+		"AGENTBOX_TEST_ROLE=grok",
+		"GROK_HOME=" + t.TempDir(),
+		"XAI_API_KEY=sk-host",
+		"GROK_CONFIG=models.default = \"secret-model\"",
+	}
+	stdout, stderr, code := h.runCwd(t, ws, []string{"grok", "-p", "agent"}, env...)
+	if code != 0 || !strings.Contains(stdout, "in-container") {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(execArgs)
+	if !strings.Contains(got, "-- /usr/local/bin/grok -p agent") {
+		t.Errorf("argv not passed through unchanged:\n%s", got)
+	}
+	if strings.Contains(got, "-e GROK_CONFIG") {
+		t.Errorf("docker exec forwarded GROK_CONFIG:\n%s", got)
+	}
+	data, err := os.ReadFile(h.logFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(data)
+	if !strings.Contains(log, `"code":"grok-overlay-dropped"`) {
+		t.Errorf("log missing grok-overlay-dropped:\n%s", log)
+	}
+	if strings.Contains(log, "configSkipped") || strings.Contains(log, "secret-model") {
+		t.Errorf("log recorded configSkipped or the overlay value:\n%s", log)
+	}
+}
+
 // TestManagedClaudeSettingsProjection: whitelisted host settings become
 // an ephemeral --settings file injected ahead of the caller's argv, and
 // the file is removed when the session ends (design 02 §8.3).

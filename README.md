@@ -13,7 +13,7 @@
 | [04-host-state-and-logging.md](docs/design/04-host-state-and-logging.md) | host 侧状态布局、锁、执行日志与隐私 |
 | [05-aionui-integration.md](docs/design/05-aionui-integration.md) | 对 AionUI/AionCore 的实测结论及其对设计的约束 |
 
-进行中的实施计划放在 `docs/plans/`,例如 [260926-workspace-grants.md](docs/plans/260926-workspace-grants.md)(workspace grants 与容器内 sudo)、[260925-agent-config-passthrough.md](docs/plans/260925-agent-config-passthrough.md)(Claude/Codex 配置与附属文件透传)。
+进行中的实施计划放在 `docs/plans/`,例如 [260926-workspace-grants.md](docs/plans/260926-workspace-grants.md)(workspace grants 与容器内 sudo)、[260925-agent-config-passthrough.md](docs/plans/260925-agent-config-passthrough.md)(Claude/Codex 配置与附属文件透传)、[260926-grok-build.md](docs/plans/260926-grok-build.md)(Grok Build 与 Claude / Codex 对齐)。
 
 实现者应先读 `00`,再按 `00` 第 8 节的开发顺序逐个模块阅读对应文档。
 

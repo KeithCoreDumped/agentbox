@@ -208,16 +208,25 @@ func Exec(c container.Info, execID, cwd string, argv, environ []string, wl confi
 // (host Claude settings are projected by file instead, design 02 §8.3),
 // and CODEX_API_KEY / CODEX_ACCESS_TOKEN would bypass the single Codex
 // credential bridge (design 02 §8) — all despite matching the CODEX_ /
-// CLAUDE_ prefixes.
+// CLAUDE_ prefixes. GROK_HOME / GROK_CONFIG_PATH / GROK_LOG_FILE /
+// GROK_AUTH_PROVIDER_COMMAND carry host paths or host commands, and
+// GROK_CONFIG is a caller overlay managed sessions do not support
+// (design 02 §8.5) — despite the GROK_ prefix. Grok keys and endpoints
+// (XAI_API_KEY, GROK_XAI_API_BASE_URL, ...) are forwarded like Claude's.
 var envNever = map[string]bool{
-	"PATH":               true,
-	"HOME":               true,
-	"NODE_OPTIONS":       true,
-	"SHELL":              true,
-	"CODEX_HOME":         true,
-	"CODEX_API_KEY":      true,
-	"CODEX_ACCESS_TOKEN": true,
-	"CLAUDE_CONFIG_DIR":  true,
+	"PATH":                       true,
+	"HOME":                       true,
+	"NODE_OPTIONS":               true,
+	"SHELL":                      true,
+	"CODEX_HOME":                 true,
+	"CODEX_API_KEY":              true,
+	"CODEX_ACCESS_TOKEN":         true,
+	"CLAUDE_CONFIG_DIR":          true,
+	"GROK_HOME":                  true,
+	"GROK_CONFIG":                true,
+	"GROK_CONFIG_PATH":           true,
+	"GROK_AUTH_PROVIDER_COMMAND": true,
+	"GROK_LOG_FILE":              true,
 }
 
 const envNeverPrefix = "AGENTBOX_"

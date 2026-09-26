@@ -46,6 +46,7 @@ type Session struct {
 	EnvPassthrough EnvPassthrough `toml:"env_passthrough"`
 	ClaudeSettings ClaudeSettings `toml:"claude_settings"`
 	CodexConfig    CodexConfig    `toml:"codex_config"`
+	GrokConfig     GrokConfig     `toml:"grok_config"`
 	Files          []AuxFile      `toml:"files"`
 }
 
@@ -66,6 +67,14 @@ type ClaudeSettings struct {
 // projects as `-c` overrides; dotted paths read nested tables
 // (design 02 §8.1). Reserved keys are refused regardless of this list.
 type CodexConfig struct {
+	Keys []string `toml:"keys"`
+}
+
+// GrokConfig selects the host $GROK_HOME/config.toml keys the Grok
+// bridge projects into the generated container config; dotted paths
+// read nested tables (design 02 §8.5). Reserved keys are refused
+// regardless of this list.
+type GrokConfig struct {
 	Keys []string `toml:"keys"`
 }
 
@@ -94,6 +103,7 @@ func Default() Config {
 		Routing: Routing{HostCommands: map[string][]string{
 			"claude": {"update", "doctor", "login", "logout", "auth", "mcp", "config", "setup-token", "--help", "-h"},
 			"codex":  {"login", "logout", "mcp", "--help", "-h"},
+			"grok":   {"update", "login", "logout", "mcp", "plugin", "setup", "completions", "doctor", "leader", "clone", "cursor-worker", "--help", "-h"},
 		}},
 		Session: Session{
 			EnvPassthrough: EnvPassthrough{
@@ -105,7 +115,9 @@ func Default() Config {
 				},
 				// Codex credentials do not ride the passthrough: they come
 				// from the host auth.json via the config bridge (design 02 §8).
-				Prefixes: []string{"ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_"},
+				// Grok keys and endpoints ride these like Claude's
+				// (design 02 §8.5).
+				Prefixes: []string{"ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_", "GROK_", "XAI_"},
 			},
 			ClaudeSettings: ClaudeSettings{Keys: []string{
 				"model", "statusLine", "theme",
@@ -115,6 +127,10 @@ func Default() Config {
 				"model_context_window", "model_auto_compact_token_limit",
 				"disable_response_storage", "personality",
 				"tui.status_line", "tui.status_line_use_colors",
+			}},
+			GrokConfig: GrokConfig{Keys: []string{
+				"models.default", "models.default_reasoning_effort",
+				"ui.status_line", "ui.simple_mode", "ui.vim_mode", "ui.screen_mode",
 			}},
 			Files: []AuxFile{{
 				Host:     "~/.config/ccstatusline/settings.json",
@@ -219,6 +235,11 @@ func Validate(c Config) []error {
 	for _, k := range c.Session.CodexConfig.Keys {
 		if reserved.Codex(k) {
 			add("session.codex_config key %q is reserved", k)
+		}
+	}
+	for _, k := range c.Session.GrokConfig.Keys {
+		if reserved.Grok(k) {
+			add("session.grok_config key %q is reserved", k)
 		}
 	}
 	for _, k := range c.Session.EnvPassthrough.Keys {

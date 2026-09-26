@@ -20,6 +20,7 @@
         exec/<exec-id>.lock
         exec/<exec-id>.pid
         exec/<exec-id>.claude-settings.json   Claude settings 投影(02 §8.3),会话结束删除
+        exec/<exec-id>.grok-config.toml       Grok config 投影(02 §8.5),会话结束删除
         exec/<exec-id>.files.json             附属配置文件清单(02 §8.4)
         files/                                附属配置文件快照
         aux-protocol                          容器内 agentbox-exec 协议缓存,create/start 时丢弃
@@ -72,7 +73,7 @@ agentbox doctor
 
 配置无效时(第 3.2 节),`start`、`exec`、`recreate`、`image` 以退出码 95 失败;`list`、`inspect`、`doctor`、`config`、`logs`、`stop`、`rm`、`manage`、`unmanage` 报告错误但照常运行,保证用户能在配置损坏时排查与修复。
 
-`doctor` 至少检查:`config check` 的全部项目、docker 可用、镜像存在、镜像 CLI 版本不比宿主新、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需凭据环境变量是否存在(`ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`)、当前环境下的 Codex 凭据来源(`02` 第 8.1 节:报告 `env` 或 `host`;`host` 为 warning,因为 managed 会话会共用宿主 Codex 登录;只设置 `AGENTBOX_CODEX_BASE_URL` / `AGENTBOX_CODEX_API_KEY` 其中之一时 fail 并指出缺失的变量名;`host` 来源下检查所选 provider 可解析出合法 endpoint、`auth.json` 为可安全读取且受支持的 API-key schema;`env` 来源下不因 `auth.json` 缺失或不受支持而 fail)、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被丢弃的键(只列键名)、镜像内可解析 `statusLine` 命令、`[[session.files]]` 的必需宿主文件存在且可读、镜像内 `agentbox-exec --aux-protocol` 与宿主清单协议一致、workspace grant 各项(`02` 第 15.6 节)。输出按节分组,节内为 `[ok]` / `[warn]` / `[fail]` 行,末尾给出计数摘要。检查不得输出 key、`auth.json` 原文或任何环境变量值。
+`doctor` 至少检查:`config check` 的全部项目、docker 可用、镜像存在、镜像 CLI 版本不比宿主新、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需凭据环境变量是否存在(`ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`)、当前环境下的 Codex 凭据来源(`02` 第 8.1 节:报告 `env` 或 `host`;`host` 为 warning,因为 managed 会话会共用宿主 Codex 登录;只设置 `AGENTBOX_CODEX_BASE_URL` / `AGENTBOX_CODEX_API_KEY` 其中之一时 fail 并指出缺失的变量名;`host` 来源下检查所选 provider 可解析出合法 endpoint、`auth.json` 为可安全读取且受支持的 API-key schema;`env` 来源下不因 `auth.json` 缺失或不受支持而 fail)、Grok 所需凭据环境变量是否存在(`02` 第 8.5 节:当前 shell 无 `XAI_API_KEY` 时 warning,Claude-only 机器不因此 fail;设置了 `GROK_CONFIG` / `GROK_CONFIG_PATH` 时 warning,只列变量名;宿主 `~/.grok/config.toml` 可解析并列出投影键名,不含值;镜像内可解析非 builtin 的 `ui.status_line` 命令)、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被丢弃的键(只列键名)、镜像内可解析 `statusLine` 命令、`[[session.files]]` 的必需宿主文件存在且可读、镜像内 `agentbox-exec --aux-protocol` 与宿主清单协议一致、workspace grant 各项(`02` 第 15.6 节)。输出按节分组,节内为 `[ok]` / `[warn]` / `[fail]` 行,末尾给出计数摘要。检查不得输出 key、`auth.json` 原文、endpoint 或任何环境变量值。
 
 第一阶段只实现实际需要的子集。未来可增加 `profile`、`prune`。grant 以手写文件维护(`02` 第 15 节),不提供编辑子命令;`inspect` 显示 grant 文件路径与生效摘要,`list` 的 stale 原因包含 image、profile 与 grant(grant 显示为 `stale-grant` / `grant-error`,见 `02` 第 15.4 节)。
 
@@ -103,7 +104,7 @@ agentbox doctor
 * 文件存在但不可读或 TOML 语法错误;
 * 未知键(`MetaData.Undecoded()` 非空),报告键路径与行号;
 * 值类型错误;
-* `[session.claude_settings] keys`、`[session.codex_config] keys` 含保留键(`02` 第 8.1、8.3 节);
+* `[session.claude_settings] keys`、`[session.codex_config] keys`、`[session.grok_config] keys` 含保留键(`02` 第 8.1、8.3、8.5 节);
 * `[session.env_passthrough]` 的 `keys` 或 `prefixes` 为空字符串;
 * `[[session.files]]`:`host` 非绝对且非 `~` 开头、`guest` 非相对路径或含 `..` 逃逸、同一 `guest` 重复;
 * `[image] tag` 为空。
@@ -160,7 +161,7 @@ agentbox logs --json             原样输出 JSONL
 * `errorCategory` 取 `agentbox` / `config` / `docker` / `provisioning` / `cli` 之一;`config` 对应退出码 95(`03` 第 3 节);
 * `droppedEnv`(可选,managed session)列出因指向 loopback 而未转发的代理变量名(`03` 第 2.2 节),只记名字,不记值;为空时省略;
 * `codexCredentialSource`(managed Codex session)记录本次生效的 Codex 凭据来源 `env` 或 `host`(`02` 第 8.1 节),只记来源名,不记 endpoint 或 key;凭据来源解析失败而拒绝的会话(`event: "reject"`)不写该字段;
-* `configSkipped`(可选,managed Claude session)列出因调用者自带 `--settings` 而未应用的投影键名,不含值;为空时省略;
+* `configSkipped`(可选)列出因调用者自带 `--settings` 而未应用的 Claude 投影键名,不含值;为空时省略。Grok 不让位,被丢弃的 overlay 变量只以提示记录;
 * `execId` 在所有事件中都存在,包括 `reject` 与 `passthrough`,使终端输出的 id 可在日志中查到;
 * `error`(可选)为失败原因的脱敏文本,截断至整行不超过 4 KB;为空时省略。宿主文件(Agentbox `config.toml`、grant、Claude settings、Codex config)的解析错误只记路径与行列位置,不记解析库给出的原文片段;
 * `notices`(可选)为提示列表,每项 `{"code": "...", "message": "..."}`(`03` 第 6 节),只含名字与路径,不含值;为空时省略。取代原 `configWarnings` 字段:保留键已改为配置错误,其余原 `configWarnings` 条目改记为提示;

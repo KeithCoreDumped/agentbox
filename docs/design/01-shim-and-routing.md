@@ -9,13 +9,14 @@ Agentbox 不修改真实 CLI 的二进制,不覆盖其安装位置。
 ~/.local/lib/agentbox/bin/         私有 shim 目录
     claude  → agentbox
     codex   → agentbox
+    grok    → agentbox
 ```
 
 shim 用 symlink 或 hardlink 指向 Agentbox binary(Windows 用 `.exe` 副本)。用户把 shim 目录放到 login shell PATH 的靠前位置;AionCore 会读取 login shell PATH,因此同样生效。
 
 安装流程最后执行 `agentbox config init`,生成带说明的 `~/.config/agentbox/config.toml` 模板;文件已存在时不覆盖(`04` 第 3.2 节)。模板缺失不是错误,运行时使用内置默认值。
 
-**禁止**在 `~/.local/bin` 或其他 PATH 目录放置 `claude`、`codex` 的 shim,只允许存在于私有 shim 目录。这是递归护栏的前提。
+**禁止**在 `~/.local/bin` 或其他 PATH 目录放置 `claude`、`codex`、`grok` 的 shim,只允许存在于私有 shim 目录。这是递归护栏的前提。
 
 ## 2. 角色判定
 
@@ -25,7 +26,7 @@ shim 用 symlink 或 hardlink 指向 Agentbox binary(Windows 用 `.exe` 副本)�
 2. 若不是已知角色,取 `basename(os.Executable())`;
 3. 均无法识别时按 `agentbox` 处理。
 
-已知角色:`agentbox`、`claude`、`codex`。
+已知角色:`agentbox`、`claude`、`codex`、`grok`。
 
 ## 3. Host passthrough
 
@@ -52,7 +53,7 @@ shim 用 symlink 或 hardlink 指向 Agentbox binary(Windows 用 `.exe` 副本)�
 | `AGENTBOX_SHIM_DEPTH` | 每经过一次 shim 加一,超过 3 直接报错退出,防止死循环 |
 | `AGENTBOX_MANAGED=1` | 容器内环境变量;shim 检测到它时无条件 host passthrough |
 
-镜像内的 `claude`、`codex` 必须是真实 CLI,不得安装 shim。`docker exec` 使用容器内真实 CLI 的绝对路径。
+镜像内的 `claude`、`codex`、`grok` 必须是真实 CLI,不得安装 shim。`docker exec` 使用容器内真实 CLI 的绝对路径。Grok 必须是 native ELF,不得把 `/usr/local/bin/grok` 做成 Node 包装。
 
 `AGENTBOX_MODE` 在 exec 真实 CLI 前从环境中删除,不向下传递;`AGENTBOX_SHIM_DEPTH` 相反——每次经过 shim 时加一并**替换写入**子进程环境(不产生重复变量)。若在进入真实 CLI 前删除该计数,每层 shim 看到的都是 0,递归护栏永远无法触发;传播后,一旦 shim 意外再次命中自身(如布局被破坏、存在 agentbox 副本),嵌套调用在超过 3 层时报错退出。
 
@@ -95,7 +96,12 @@ shim 收到调用后按以下顺序决定,命中即停止:
 [routing.host_commands]
 claude = ["update", "doctor", "login", "logout", "auth", "mcp", "config", "setup-token", "--help", "-h"]
 codex  = ["login", "logout", "mcp", "--help", "-h"]
+grok   = ["update", "login", "logout", "mcp", "plugin", "setup",
+          "completions", "doctor", "leader", "clone", "cursor-worker",
+          "--help", "-h"]
 ```
+
+`grok version`(子命令)不按版本探测处理,命中 managed root 时在容器内执行;`grok --version` / `-v` 仍走第 8 节。stdout 形如 `grok 1.0.41 (4220f3b224a6)`。
 
 匹配规则:argv 第一个非 flag 参数等于白名单项,或 argv 只包含白名单中的 flag。未知子命令一律按 workspace policy 走,不做智能推断。
 

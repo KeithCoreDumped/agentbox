@@ -1,5 +1,5 @@
 # Managed image shared by all workspaces (design 02 §5).
-# Contains Claude Code, Codex CLI, the agentbox-exec wrapper, tini, and
+# Contains Claude Code, Codex CLI, the Grok native CLI, the agentbox-exec wrapper, tini, and
 # basic dev tools. CLI versions freeze with the image digest; updates ship
 # only via `agentbox image update`.
 FROM node:22-bookworm-slim
@@ -23,6 +23,33 @@ RUN apt-get update \
 ARG CCSTATUSLINE_VERSION=2.2.30
 RUN npm install -g @anthropic-ai/claude-code @openai/codex ccstatusline@${CCSTATUSLINE_VERSION} \
     && npm cache clean --force
+
+# Native Grok CLI (not the npm wrapper). The wrapper would unpack into
+# the build user's ~/.grok/bin, which is not the runtime HOME=/home/agent.
+# Version-pinned; upgrades only via `agentbox image update` (design 02 §5, §8.5).
+ARG GROK_VERSION=1.0.41
+ARG TARGETARCH
+RUN set -eux; \
+    arch="${TARGETARCH}"; \
+    if [ -z "$arch" ]; then \
+      case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) arch="$(uname -m)" ;; esac; \
+    fi; \
+    case "$arch" in \
+      amd64) pkg=grok-linux-x64 ;; \
+      arm64) pkg=grok-linux-arm64 ;; \
+      *) echo "unsupported TARGETARCH: $arch" >&2; exit 1 ;; \
+    esac; \
+    npm pack "@xai-official/${pkg}@${GROK_VERSION}"; \
+    tar -xzf "xai-official-${pkg}-${GROK_VERSION}.tgz"; \
+    if [ -f package/bin/grok.br ]; then \
+      node -e "const fs=require('fs');const z=require('zlib');fs.writeFileSync('/usr/local/bin/grok', z.brotliDecompressSync(fs.readFileSync('package/bin/grok.br')));"; \
+    elif [ -f package/bin/grok ]; then \
+      cp package/bin/grok /usr/local/bin/grok; \
+    else \
+      echo "grok binary missing from ${pkg}" >&2; exit 1; \
+    fi; \
+    chmod 0755 /usr/local/bin/grok; \
+    rm -rf package "xai-official-${pkg}-${GROK_VERSION}.tgz"
 
 # /home/agent is the container HOME on a per-profile named volume and must
 # be writable by an arbitrary --user uid on Linux hosts (design 02 §6).

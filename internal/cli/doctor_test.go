@@ -31,6 +31,10 @@ func setupDoctor(t *testing.T, cliVersion, imageReply string, imageMissing bool)
 	t.Setenv("AGENTBOX_CODEX_API_KEY", "")
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
 	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("GROK_HOME", "")
+	t.Setenv("XAI_API_KEY", "")
+	t.Setenv("GROK_CONFIG", "")
+	t.Setenv("GROK_CONFIG_PATH", "")
 
 	shimDir := filepath.Join(home, ".local", "lib", "agentbox", "bin")
 	binDir := t.TempDir()
@@ -58,7 +62,7 @@ exit 0
 	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(docker), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"claude", "codex"} {
+	for _, name := range []string{"claude", "codex", "grok"} {
 		cli := fmt.Sprintf("#!/bin/sh\necho '%s'\n", cliVersion)
 		if err := os.WriteFile(filepath.Join(binDir, name), []byte(cli), 0o755); err != nil {
 			t.Fatal(err)
@@ -72,6 +76,7 @@ func TestDoctorHealthy(t *testing.T) {
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "sk-test-token")
 	t.Setenv("AGENTBOX_CODEX_BASE_URL", "https://gw.example/v1")
 	t.Setenv("AGENTBOX_CODEX_API_KEY", "sk-test-codex")
+	t.Setenv("XAI_API_KEY", "sk-test-grok")
 	aux := filepath.Join(os.Getenv("HOME"), ".config", "ccstatusline", "settings.json")
 	if err := os.MkdirAll(filepath.Dir(aux), 0o755); err != nil {
 		t.Fatal(err)
@@ -95,6 +100,8 @@ func TestDoctorHealthy(t *testing.T) {
 		"Codex\n  [ok]   host codex resolves",
 		"[ok]   image codex 2.0.5 <= host 2.0.5",
 		"[ok]   credential source: env",
+		"Grok\n  [ok]   host grok resolves",
+		"[ok]   image grok 2.0.5 <= host 2.0.5",
 		"Files\n",
 		"[ok]   image agentbox-exec aux protocol 2",
 	} {
@@ -105,7 +112,7 @@ func TestDoctorHealthy(t *testing.T) {
 	if strings.Contains(got, "[fail]") {
 		t.Errorf("unexpected failure:\n%s", got)
 	}
-	if strings.Contains(got, "sk-test-token") || strings.Contains(got, "sk-test-codex") || strings.Contains(got, "gw.example") {
+	if strings.Contains(got, "sk-test-token") || strings.Contains(got, "sk-test-codex") || strings.Contains(got, "sk-test-grok") || strings.Contains(got, "gw.example") {
 		t.Errorf("doctor leaked a credential value:\n%s", got)
 	}
 	// Summary is last, after a blank line, and lists counts without the
@@ -119,8 +126,8 @@ func TestDoctorHealthy(t *testing.T) {
 		if j := strings.Index(block, "\n\n"); j >= 0 {
 			block = block[:j]
 		}
-		if strings.Contains(block, "image claude") || strings.Contains(block, "image codex") {
-			t.Errorf("image CLI versions belong under Claude/Codex, not PATH:\n%s", block)
+		if strings.Contains(block, "image claude") || strings.Contains(block, "image codex") || strings.Contains(block, "image grok") {
+			t.Errorf("image CLI versions belong under Claude/Codex/Grok, not PATH:\n%s", block)
 		}
 	}
 	if strings.Contains(got, "\x1b[") {
@@ -350,6 +357,63 @@ func TestDoctorCodexBridge(t *testing.T) {
 				t.Errorf("doctor printed the key or endpoint:\n%s", out.String())
 			}
 		})
+	}
+}
+
+func TestDoctorGrokBridge(t *testing.T) {
+	const key = "sk-grok-SECRET"
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		want []string
+	}{
+		{name: "no key",
+			want: []string{"[warn] no XAI_API_KEY set"}},
+		{name: "key",
+			env:  map[string]string{"XAI_API_KEY": key},
+			want: []string{"[ok]   XAI_API_KEY set"}},
+		{name: "overlay",
+			env:  map[string]string{"XAI_API_KEY": key, "GROK_CONFIG": "x = 1"},
+			want: []string{"[warn] caller Grok config overlay GROK_CONFIG is not supported"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupDoctor(t, "2.0.5", "2.0.5", false)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			var out bytes.Buffer
+			if code := Run([]string{"doctor"}, &out, &out); code != 0 {
+				t.Fatalf("doctor exit = %d:\n%s", code, out.String())
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("doctor output missing %q:\n%s", want, out.String())
+				}
+			}
+			if strings.Contains(out.String(), key) || strings.Contains(out.String(), "x = 1") {
+				t.Errorf("doctor printed a value:\n%s", out.String())
+			}
+		})
+	}
+}
+
+func TestDoctorGrokConfigParseFails(t *testing.T) {
+	setupDoctor(t, "2.0.5", "2.0.5", false)
+	t.Setenv("XAI_API_KEY", "sk-x")
+	home := t.TempDir()
+	t.Setenv("GROK_HOME", home)
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("[models\nsecret-value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := Run([]string{"doctor"}, &out, &out); code != 1 {
+		t.Fatalf("doctor exit = %d, want 1:\n%s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "[fail] grok config:") {
+		t.Fatalf("want grok config parse failure:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "secret-value") {
+		t.Errorf("doctor echoed grok config content:\n%s", out.String())
 	}
 }
 

@@ -281,6 +281,9 @@ func logAdvice(e logging.Event) string {
 			if strings.Contains(e.Error, "Codex") || strings.Contains(e.Error, "/.codex/") || strings.Contains(e.Error, "profile-based provider") {
 				return "run `agentbox doctor` and fix host Codex config"
 			}
+			if strings.Contains(e.Error, "Grok") || strings.Contains(e.Error, "/.grok/") {
+				return "run `agentbox doctor` and fix host Grok config"
+			}
 			return "run `agentbox config check`"
 		case "docker", "provisioning":
 			return "run `agentbox doctor`"
@@ -292,10 +295,21 @@ func logAdvice(e logging.Event) string {
 			return "run `agentbox recreate`"
 		case "grant-error":
 			return "run `agentbox inspect`"
-		case "settings-skipped", "statusline-dropped":
+		case "statusline-dropped":
+			if strings.Contains(n.Message, "ui.status_line") {
+				return "review host Grok config"
+			}
+			return "review host Claude settings"
+		case "settings-skipped":
 			return "review host Claude settings"
 		case "codex-key-unsupported":
 			return "review host Codex config"
+		case "grok-key-unsupported":
+			return "review host Grok config"
+		case "grok-overlay-dropped":
+			return "move the overlay settings into host Grok config and [session.grok_config] keys"
+		case "grok-arg-unsupported":
+			return "run the invocation outside the managed workspace"
 		case "dropped-proxy":
 			return "use a proxy reachable from the container"
 		}

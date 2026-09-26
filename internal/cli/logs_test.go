@@ -54,6 +54,7 @@ func TestLogAdviceConfigSources(t *testing.T) {
 	for _, tc := range []struct{ message, want string }{
 		{"workspace grant: /tmp/workspaces/project.toml: unknown key mounts", "agentbox inspect"},
 		{"/tmp/codex/config.toml selects a profile; profile-based provider switching is not supported", "agentbox doctor"},
+		{"cannot parse /home/alice/.grok/config.toml:1:1 as TOML", "agentbox doctor"},
 		{"/tmp/agentbox/config.toml:2: unknown key image.tagg", "agentbox config check"},
 	} {
 		got := logAdvice(logging.Event{ErrorCategory: &cat, Error: tc.message})
@@ -61,7 +62,23 @@ func TestLogAdviceConfigSources(t *testing.T) {
 			t.Errorf("%q: got %q, want %q", tc.message, got, tc.want)
 		}
 	}
-	for _, tc := range []struct{ code, want string }{{"aux-protocol", "agentbox recreate"}, {"grant-error", "agentbox inspect"}, {"dropped-proxy", "proxy"}} {
+	for _, tc := range []struct{ message, want string }{
+		{"statusLine command names a host path that cannot run inside the container; statusLine is not projected", "Claude settings"},
+		{"ui.status_line command names a host path that cannot run inside the container; ui.status_line is not projected", "Grok config"},
+	} {
+		got := logAdvice(logging.Event{Notices: []logging.Notice{{Code: "statusline-dropped", Message: tc.message}}})
+		if !strings.Contains(got, tc.want) {
+			t.Errorf("statusline-dropped %q: got %q", tc.message, got)
+		}
+	}
+	for _, tc := range []struct{ code, want string }{
+		{"aux-protocol", "agentbox recreate"},
+		{"grant-error", "agentbox inspect"},
+		{"dropped-proxy", "proxy"},
+		{"grok-key-unsupported", "Grok config"},
+		{"grok-overlay-dropped", "Grok config"},
+		{"grok-arg-unsupported", "outside the managed workspace"},
+	} {
 		got := logAdvice(logging.Event{Notices: []logging.Notice{{Code: tc.code}}})
 		if !strings.Contains(got, tc.want) {
 			t.Errorf("%s: got %q", tc.code, got)

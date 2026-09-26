@@ -9,6 +9,9 @@ func TestDetectRole(t *testing.T) {
 	}{
 		{[]string{"claude"}, RoleClaude},
 		{[]string{"/Users/alice/.local/lib/agentbox/bin/codex"}, RoleCodex},
+		{[]string{"grok"}, RoleGrok},
+		{[]string{"/Users/alice/.local/lib/agentbox/bin/grok"}, RoleGrok},
+		{[]string{"-grok"}, RoleGrok},     // login-shell leading dash
 		{[]string{"-claude"}, RoleClaude}, // login-shell leading dash
 		{[]string{"agentbox"}, RoleAgentbox},
 		// Unknown argv[0] falls back to os.Executable(), then "agentbox".

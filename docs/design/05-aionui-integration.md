@@ -14,11 +14,11 @@ PATH 修复有两层:Electron 侧 `fix-path`,AionCore 侧读取交互式 login s
 |---|---|---|
 | Claude Code | `which claude`,PATH 解析,不使用 Claude Agent SDK,不 bundle | 可 |
 | Codex | `which codex`,`codex app-server`,追加 `-c shell_environment_policy.inherit=all` | 可 |
-| Grok Build | AionUI 自带 Node 的 `npx -y @xai-official/grok@<pinned>`,ACP over stdio | **不可** |
+| Grok Build | AionUI 自带 Node 的 `npx -y @xai-official/grok@<pinned>`,ACP over stdio | 默认不可;把 `command_override` 指到 `~/.local/lib/agentbox/bin/grok` 后可 |
 
 Claude 会话 argv 形如 `claude --print --input-format stream-json --output-format stream-json --verbose --include-partial-messages --replay-user-messages [--session-id|--resume] ...`,长驻进程,prompt 每轮从 stdin 送入。Codex app-server 同样长驻并多路复用多个 thread。
 
-AionUI 设置中支持每 agent 的 `command_override` 绝对路径。若 PATH 方案失效,可让用户把 claude/codex 指向 shim 路径作为 Plan B。
+AionUI 设置中支持每 agent 的 `command_override` 绝对路径。若 PATH 方案失效,可让用户把 claude/codex 指向 shim 路径作为 Plan B。Grok 的正式 GUI 路径就是把 `command_override` 指到 shim,参数保持 AionCore 的 ACP argv(预期 `agent stdio`)。
 
 ## 3. workspace 与 cwd
 
@@ -56,7 +56,7 @@ AionCore 的取消顺序:协议内 `control_request{subtype:"interrupt"}` → �
 * 环境变量值必须放在 Docker 客户端进程的 environment 中,argv 只使用 `docker exec -e NAME`;已在 OrbStack 实测值可正确传入且不出现在进程参数中;
 * Codex 凭据按 `02` 第 8.1 节解析:默认沿用宿主 Codex 的 endpoint 与 `$CODEX_HOME/auth.json`,AionUI 无需任何配置;需要 managed 会话使用独立凭据时,在 AionUI 自定义环境变量(或 shell 环境)中同时提供 `AGENTBOX_CODEX_BASE_URL` 与 `AGENTBOX_CODEX_API_KEY`;
 * AionCore 为 Codex 追加的 legacy `shell_environment_policy.include_only=[]` 必须与 Agentbox 对 `AGENTBOX_CODEX_API_KEY` 的 legacy `exclude` 兼容;两者迁移到 filters map 时需同步迁移;
-* Grok 移出 MVP;
+* Grok:GUI 经 `command_override` 指向 shim;终端经 PATH shim。默认 npx 仍不进容器;
 * host 与容器两套 `$HOME`,`--session-id/--resume` 在 managed/unmanaged 间切换时会失效,记为已知限制。
 
 ## 7. 未验证事项

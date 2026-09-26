@@ -37,6 +37,13 @@ func TestPassthroughEnv(t *testing.T) {
 		"OPENAI_API_KEY=sk-openai",                // no longer whitelisted
 		"CODEX_INTERNAL_ORIGINATOR_OVERRIDE=aion", // prefix CODEX_
 		"CLAUDE_CONFIG_DIR=/Users/alice/.claude",  // never, despite CLAUDE_ prefix
+		"GROK_HOME=/Users/alice/.grok",            // never, despite GROK_ prefix
+		"GROK_CONFIG=inline",                      // never: overlay unsupported
+		"GROK_CONFIG_PATH=/tmp/g.toml",            // never
+		"GROK_AUTH_PROVIDER_COMMAND=/bin/auth",    // never
+		"GROK_LOG_FILE=/tmp/grok.log",             // never
+		"XAI_API_KEY=sk-xai",                      // prefix XAI_, like ANTHROPIC_API_KEY
+		"GROK_XAI_API_BASE_URL=https://gw/v1",     // prefix GROK_
 		"UNRELATED=x",                             // not whitelisted
 		"NO_EQUALS_SIGN",                          // malformed, skipped
 	}
@@ -48,13 +55,17 @@ func TestPassthroughEnv(t *testing.T) {
 		"AIONUI_SESSION=abc",
 		"TERM=xterm-256color",
 		"CODEX_INTERNAL_ORIGINATOR_OVERRIDE=aion",
+		"XAI_API_KEY=sk-xai",
+		"GROK_XAI_API_BASE_URL=https://gw/v1",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("passthroughEnv missing %q: %v", want, got)
 		}
 	}
 	for _, banned := range []string{"PATH=", "HOME=", "SHELL=", "NODE_OPTIONS=", "AGENTBOX_",
-		"CODEX_HOME=", "CODEX_API_KEY=", "CODEX_ACCESS_TOKEN=", "OPENAI_", "CLAUDE_CONFIG_DIR="} {
+		"CODEX_HOME=", "CODEX_API_KEY=", "CODEX_ACCESS_TOKEN=", "OPENAI_", "CLAUDE_CONFIG_DIR=",
+		"GROK_HOME=", "GROK_CONFIG=", "GROK_CONFIG_PATH=", "GROK_AUTH_PROVIDER_COMMAND=",
+		"GROK_LOG_FILE="} {
 		for _, kv := range got {
 			if strings.HasPrefix(kv, banned) {
 				t.Errorf("passthroughEnv forwarded %q", kv)

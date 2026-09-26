@@ -20,6 +20,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/grokbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
 	"github.com/KeithCoreDumped/agentbox/internal/shim"
@@ -35,7 +36,7 @@ const (
 )
 
 // managedCLIs are the CLIs agentbox can shim (design 00 §1).
-var managedCLIs = []string{"claude", "codex"}
+var managedCLIs = []string{"claude", "codex", "grok"}
 
 // doctor accumulates check results; any failure sets the exit code.
 // Output is grouped under section headings; empty sections are omitted.
@@ -142,10 +143,10 @@ func statusTag(color bool, kind string) string {
 // cmdDoctor implements `agentbox doctor` (design 04 §3): docker and the
 // managed image are reachable, the shim dir sits early on PATH, host CLIs
 // resolve to real binaries, image CLIs are not newer than the host's
-// (design 01 §8; reported under Claude/Codex), a Claude credential env
-// var is present, the Codex config bridge inputs are usable, and loopback
-// proxy vars (withheld from sessions) are flagged. Warnings do not fail
-// the check; failures exit 1.
+// (design 01 §8; reported under Claude/Codex/Grok), Claude and Grok
+// credential env vars are present, the Codex and Grok config bridge inputs
+// are usable, and loopback proxy vars (withheld from sessions) are
+// flagged. Warnings do not fail the check; failures exit 1.
 func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		fmt.Fprintf(stderr, "Agentbox: doctor takes no arguments\n")
@@ -186,7 +187,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 
 	// 3. Shim dir on PATH, and ahead of every real CLI it shadows.
 	// Host binary identity and image-vs-host versions belong with the
-	// Claude/Codex sections; PATH only reports lookup order.
+	// Claude/Codex/Grok sections; PATH only reports lookup order.
 	d.begin("PATH")
 	pathEnv := os.Getenv("PATH")
 	shimIdx := dirIndex(pathEnv, paths.ShimDir())
@@ -217,6 +218,10 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	d.begin("Codex")
 	d.hostCLI("codex", hostPath["codex"], imagePresent, cfg.Image.Tag)
 	d.codexBridge(cfg)
+
+	d.begin("Grok")
+	d.hostCLI("grok", hostPath["grok"], imagePresent, cfg.Image.Tag)
+	d.grokBridge(cfg, imagePresent)
 
 	// 9. Auxiliary config files (design 02 §8.4): configured host files
 	// must be usable; absent ones only warn, like the Codex inputs. The
@@ -405,6 +410,63 @@ func (d *doctor) claudeSettings(cfg config.Config, imagePresent bool) {
 		d.fail("statusLine command %q is not resolvable in image %s", fields[0], cfg.Image.Tag)
 	} else {
 		d.ok("statusLine command %q resolvable in image", fields[0])
+	}
+}
+
+// grokBridge checks the Grok credential env var and host config
+// projection (design 02 §8.5). Like Claude, the key rides the env
+// passthrough, so a missing XAI_API_KEY only warns: this shell may not
+// be the caller, and a Claude-only setup never needs it. Values are
+// never printed.
+func (d *doctor) grokBridge(cfg config.Config, imagePresent bool) {
+	if strings.TrimSpace(os.Getenv(grokbridge.APIKeyEnv)) == "" {
+		d.warn("no %s set; managed Grok sessions need it", grokbridge.APIKeyEnv)
+	} else {
+		d.ok("%s set", grokbridge.APIKeyEnv)
+	}
+	if names := grokbridge.DroppedOverlays(os.Getenv); len(names) > 0 {
+		d.warn("%s", grokbridge.OverlayWarning(names))
+	}
+
+	path := grokbridge.ConfigPath(os.Getenv)
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		d.ok("host Grok config %s absent; generated auth block only", path)
+		return
+	}
+	host, err := grokbridge.ReadConfig(path)
+	if err != nil {
+		d.fail("grok config: %v", err)
+		return
+	}
+	root, projected, warnings := grokbridge.Project(host, cfg.Session.GrokConfig.Keys)
+	for _, w := range warnings {
+		d.warn("%s", w)
+	}
+	if len(projected) == 0 {
+		d.ok("host Grok config: no whitelisted keys present")
+	} else {
+		d.ok("host Grok config projects %s", strings.Join(projected, ", "))
+	}
+	if !imagePresent {
+		return
+	}
+	ui, _ := root["ui"].(map[string]any)
+	sl, _ := ui["status_line"].(map[string]any)
+	typeStr, _ := sl["type"].(string)
+	if sl == nil || grokbridge.StatusLineTypeUnrestricted(typeStr) {
+		return
+	}
+	cmd, _ := sl["command"].(string)
+	fields := strings.Fields(cmd)
+	if len(fields) == 0 {
+		return
+	}
+	if ok, err := container.ImageHasCommand(cfg.Image.Tag, fields[0]); err != nil {
+		d.warn("cannot check ui.status_line command in image: %v", err)
+	} else if !ok {
+		d.fail("ui.status_line command %q is not resolvable in image %s", fields[0], cfg.Image.Tag)
+	} else {
+		d.ok("ui.status_line command %q resolvable in image", fields[0])
 	}
 }
 

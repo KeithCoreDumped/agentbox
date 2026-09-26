@@ -29,3 +29,22 @@ func Codex(key string) bool {
 	}
 	return false
 }
+
+var grok = map[string]bool{
+	"auth": true, "grok_com_config": true, "endpoints": true, "mcp_servers": true,
+	"plugins": true, "sandbox": true, "permission": true, "hooks": true,
+	"skills": true, "skills.paths": true, "agent.definition": true,
+	"shell_environment_policy": true, "cursor_worker": true,
+}
+
+func Grok(key string) bool {
+	if grok[key] {
+		return true
+	}
+	for k := range grok {
+		if strings.HasPrefix(key, k+".") {
+			return true
+		}
+	}
+	return false
+}

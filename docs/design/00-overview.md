@@ -17,7 +17,7 @@
 
 ## 1. 项目定位
 
-Agentbox 是一个面向 coding agent 的轻量 workspace/container runtime。它运行在宿主机上,透明拦截 `claude`、`codex` 等 CLI 调用,在需要时为当前 workspace 自动创建或复用隔离容器,并把真实 CLI 放进容器运行。
+Agentbox 是一个面向 coding agent 的轻量 workspace/container runtime。它运行在宿主机上,透明拦截 `claude`、`codex`、`grok` 等 CLI 调用,在需要时为当前 workspace 自动创建或复用隔离容器,并把真实 CLI 放进容器运行。
 
 当前主要场景:
 
@@ -33,8 +33,9 @@ Agentbox **不是**新的 coding-agent GUI,也**不是** agent framework。
 
 * Claude Code
 * Codex CLI
+* Grok Build
 
-Grok Build 不在 MVP 范围内,原因见 `05-aionui-integration.md`:AionUI 通过自带 Node 的 `npx` 启动 Grok,PATH 上的 shim 不会被调用。
+AionUI 默认用自带 Node 的 `npx` 启动 Grok,PATH 上的 shim 拦不到;GUI 路径以 `command_override` 指向 `~/.local/lib/agentbox/bin/grok` 为正式用法。终端 `grok` 与 Claude / Codex 同形。
 
 ### 职责划分
 
@@ -145,7 +146,7 @@ agentbox manage .
 
 `manage` 只登记 workspace 并生成带说明的 grant 模板(`02` 第 15.1 节),不创建容器。需要额外挂载或设备时,用户在首次使用前编辑该文件;不需要时无须任何操作。容器在首次 managed 调用(或 `agentbox start`)时按当时的 grant 创建。未 manage 的目录不受影响,始终运行宿主 CLI。
 
-之后用户照常从 Finder 启动 AionUI,打开 `/Users/alice/src/demo-app`,选择 Claude 或 Codex。Agentbox 自动:
+之后用户照常从 Finder 启动 AionUI,打开 `/Users/alice/src/demo-app`,选择 Claude、Codex 或(经 `command_override`)Grok。Agentbox 自动:
 
 ```text
 cwd 命中 managed workspace
@@ -159,7 +160,7 @@ start / reuse container
 在容器内运行真实 CLI,并保证会话取消时容器内进程被清理
 ```
 
-AionUI 不需要知道 container、Docker、Agentbox 的存在。未 managed 的目录仍运行宿主原生 CLI。终端里的 `claude update` 继续正常更新宿主 Claude。
+AionUI 不需要知道 container、Docker、Agentbox 的存在。未 managed 的目录仍运行宿主原生 CLI。终端里的 `claude update` / `grok update` 继续正常更新宿主 CLI。
 
 首次使用前需要:
 
@@ -167,14 +168,14 @@ AionUI 不需要知道 container、Docker、Agentbox 的存在。未 managed 的
 agentbox image pull          # 预热镜像,避免首个会话超时
 ```
 
-并在环境或配置中提供 API key(见 `02` 凭据一节)。Codex 默认沿用宿主 `codex login --with-api-key` 的登录与 endpoint;也可在调用环境中同时设置 `AGENTBOX_CODEX_BASE_URL` 与 `AGENTBOX_CODEX_API_KEY`,让 managed 会话使用独立凭据。
+并在环境或配置中提供 API key(见 `02` 凭据一节)。Codex 默认沿用宿主 `codex login --with-api-key` 的登录与 endpoint;也可在调用环境中同时设置 `AGENTBOX_CODEX_BASE_URL` 与 `AGENTBOX_CODEX_API_KEY`,让 managed 会话使用独立凭据。Grok 与 Claude 相同,使用调用环境转发的 `XAI_API_KEY` 与可选 endpoint 变量(如 `GROK_XAI_API_BASE_URL`)。grok.com 浏览器登录在容器内不可用。
 
 ---
 
 ## 7. MVP 验收条件
 
 ### Host passthrough
-* unmanaged context 下 `claude --version`、`codex --version`、`claude update` 与真实宿主 CLI 行为一致,不陷入递归 shim。
+* unmanaged context 下 `claude --version`、`codex --version`、`grok --version`、`claude update` 与真实宿主 CLI 行为一致,不陷入递归 shim。
 * 宿主未安装某 CLI 时,shim 的表现与"命令不存在"一致(exit 127)。
 
 ### Workspace management
@@ -189,12 +190,12 @@ agentbox image pull          # 预热镜像,避免首个会话超时
 ### Isolation
 * 容器内 workspace 可见,`$HOME` 下其他宿主目录不可见。
 
-### Claude / Codex
-* AionUI 对 Claude 与 Codex 的原生调用经 shim 进入容器,Agentbox 不解析任何协议。
-* 终端中在 managed workspace 内直接运行 `claude` / `codex`,容器内 CLI 以正常交互界面运行(`03` 第 1.1 节)。
+### Claude / Codex / Grok
+* AionUI 对 Claude 与 Codex 的原生调用经 shim 进入容器;Grok 需把 `command_override` 指到 shim。Agentbox 不解析任何协议。
+* 终端中在 managed workspace 内直接运行 `claude` / `codex` / `grok`,容器内 CLI 以正常交互界面运行(`03` 第 1.1 节)。
 
 ### Version probe
-* `claude --version` / `codex --version` 在镜像就绪时返回镜像内 CLI 版本,stdout 与真实 CLI 完全一致,说明行只出现在 stderr。
+* `claude --version` / `codex --version` / `grok --version` 在镜像就绪时返回镜像内 CLI 版本,stdout 与真实 CLI 完全一致,说明行只出现在 stderr。
 
 ### Concurrency
 * 同一 workspace 同时启动两个 session 不会创建两个容器;两个 `docker exec` 可同时存在。
@@ -221,20 +222,20 @@ agentbox image pull          # 预热镜像,避免首个会话超时
 3. 镜像 Dockerfile、`agentbox image pull`、lazy create/start、bind mount、docker exec、env 转发。
 4. 版本探测规则。
 5. 取消机制:容器内 wrapper、flock、reaper。
-6. 分别验证 Claude、Codex。
+6. 分别验证 Claude、Codex、Grok。
 7. 并发锁、`doctor` / `list` / `inspect`。
 
 ---
 
 ## 9. 第一阶段不实现
 
-GUI、AionUI fork、ACP proxy、remote nodes、workspace sync、multi-host migration、filesystem filtering、FUSE、network proxy、permission approval UI、image builder UI、credential vault、OAuth 登录流程、profile DSL、grant 复用、GPU/CUDA 透传、glibc 兼容镜像、容器内安装内容的持久化、automatic image upgrade、idle GC、mobile client、Tailscale、Web API、Kubernetes、container snapshot migration、Grok Build。
+GUI、AionUI fork、ACP proxy、remote nodes、workspace sync、multi-host migration、filesystem filtering、FUSE、network proxy、permission approval UI、image builder UI、credential vault、OAuth 登录流程、profile DSL、grant 复用、GPU/CUDA 透传、glibc 兼容镜像、容器内安装内容的持久化、automatic image upgrade、idle GC、mobile client、Tailscale、Web API、Kubernetes、container snapshot migration。
 
 ---
 
 ## 10. 已知限制
 
-* **Grok Build** 无法经 shim 拦截。
+* **Grok Build / AionUI**:AionUI 默认经 bundled Node 执行 `npx`,PATH shim 拦不到;需把 Grok 的 `command_override` 指到 `~/.local/lib/agentbox/bin/grok`。grok.com 浏览器登录在容器内不可用,managed 会话需要调用环境提供 `XAI_API_KEY`。调用者的 `GROK_CONFIG` / `GROK_CONFIG_PATH` overlay 暂不支持;`grok agent serve` / `headless` / `leader` 与 `--leader` 暂不支持,Agentbox 不拦截,只记提示,由 grok 在容器内自然失败。
 * **Claude 订阅额度**:容器内 Claude 只能通过 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY` 走 API 计费,Pro/Max 订阅额度不可用。这同样适用于终端交互会话;`claude login` 命中 host 白名单,登录的是宿主而非容器。
 * **会话 resume**:host 与容器是两套 `$HOME`,同一 workspace 在 managed/unmanaged 之间切换后,`--resume` 找不到另一侧的会话。
 * **host 降级**:若用户手动把宿主 CLI 降到比镜像更旧的版本,AionUI 可能向宿主会话传入其不支持的 flag。
