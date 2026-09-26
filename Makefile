@@ -7,6 +7,10 @@ IMAGE     ?= ghcr.io/keithcoredumped/agentbox-base:dev
 # Debian apt mirror host for `make image`, e.g. mirrors.ustc.edu.cn;
 # empty keeps deb.debian.org. Baked into the image's apt sources.
 DEBIAN_MIRROR ?=
+# Claude Code / Codex CLI versions for `make image`; empty keeps the
+# Dockerfile default (latest). CI resolves and passes them explicitly.
+CLAUDE_CODE_VERSION ?=
+CODEX_VERSION       ?=
 
 # agentbox-exec runs inside the Linux image; build it static for the
 # container arch (OrbStack on Apple Silicon -> arm64).
@@ -30,6 +34,8 @@ build-exec:
 image: build-exec
 	docker build --platform linux/$(EXEC_GOARCH) \
 		--build-arg DEBIAN_MIRROR=$(DEBIAN_MIRROR) \
+		$(if $(CLAUDE_CODE_VERSION),--build-arg CLAUDE_CODE_VERSION=$(CLAUDE_CODE_VERSION)) \
+		$(if $(CODEX_VERSION),--build-arg CODEX_VERSION=$(CODEX_VERSION)) \
 		-t $(IMAGE) -f image/Dockerfile .
 
 # Install layout per design 01 §1: main binary in ~/.local/bin, claude/codex/grok
