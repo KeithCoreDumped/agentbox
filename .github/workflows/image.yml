@@ -24,6 +24,11 @@ permissions:
   contents: read
   packages: write
 
+# Serialize runs per ref so an older run cannot retag :dev after a newer one.
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   # Resolve the CLI versions once so both arches install the same ones.
   resolve:
