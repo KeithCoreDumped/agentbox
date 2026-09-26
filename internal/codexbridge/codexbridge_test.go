@@ -13,6 +13,16 @@ import (
 
 const testKey = "sk-test-SECRET-value"
 
+func TestSelectProviderErrorDoesNotExposeProfileValue(t *testing.T) {
+	private := "FILE_PRIVATE_PROFILE_VALUE"
+	for _, value := range []any{private, map[string]any{"secret": private}} {
+		_, err := SelectProvider(map[string]any{"profile": value}, "/tmp/config.toml", SourceEnv)
+		if err == nil || strings.Contains(err.Error(), private) {
+			t.Fatalf("unsafe profile error: %v", err)
+		}
+	}
+}
+
 func writeFile(t *testing.T, path, content string, mode os.FileMode) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), mode); err != nil {

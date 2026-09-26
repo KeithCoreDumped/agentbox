@@ -4,14 +4,20 @@
 package config
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/reserved"
 )
 
 // Config mirrors config.toml. Missing file or keys fall back to Default.
@@ -70,7 +76,8 @@ type AuxFile struct {
 	// Host is the source path; a leading ~ expands to the user home.
 	Host string `toml:"host"`
 	// Guest is the destination path relative to the container $HOME.
-	Guest string `toml:"guest"`
+	Guest    string `toml:"guest"`
+	Optional bool   `toml:"optional"`
 }
 
 // Logging controls execution logging (design 04 §§4–5).
@@ -110,8 +117,9 @@ func Default() Config {
 				"tui.status_line", "tui.status_line_use_colors",
 			}},
 			Files: []AuxFile{{
-				Host:  "~/.config/ccstatusline/settings.json",
-				Guest: ".config/ccstatusline/settings.json",
+				Host:     "~/.config/ccstatusline/settings.json",
+				Guest:    ".config/ccstatusline/settings.json",
+				Optional: true,
 			}},
 		},
 	}
@@ -130,7 +138,123 @@ func Load() (Config, error) {
 		return cfg, err
 	}
 	// Decoding into the pre-populated struct leaves unset keys at their
-	// defaults; a decode error still returns whatever merged so far.
-	_, err = toml.Decode(string(data), &cfg)
-	return cfg, err
+	// defaults. Callers must not use the merged result after an error.
+	md, err := toml.Decode(string(data), &cfg)
+	if err != nil {
+		var parse toml.ParseError
+		if errors.As(err, &parse) {
+			return cfg, fmt.Errorf("%s:%d:%d: invalid TOML", path, parse.Position.Line, parse.Position.Col)
+		}
+		return cfg, fmt.Errorf("%s: invalid configuration value type", path)
+	}
+	// Array-of-table entries must not inherit fields from the built-in
+	// first element. In particular, omitted optional means false.
+	if md.IsDefined("session", "files") {
+		var supplied Config
+		if _, err := toml.Decode(string(data), &supplied); err != nil {
+			return cfg, fmt.Errorf("%s: invalid configuration value type", path)
+		}
+		cfg.Session.Files = supplied.Session.Files
+	}
+	var problems []string
+	for _, k := range md.Undecoded() {
+		line := keyLine(data, k)
+		problems = append(problems, fmt.Sprintf("%s:%d: unknown key %s", path, line, k.String()))
+	}
+	for _, e := range Validate(cfg) {
+		problems = append(problems, fmt.Sprintf("%s: %v", path, e))
+	}
+	if len(problems) > 0 {
+		return cfg, errors.New(strings.Join(problems, "\n"))
+	}
+	return cfg, nil
+}
+
+func keyLine(data []byte, key toml.Key) int {
+	if len(key) == 0 {
+		return 0
+	}
+	section := ""
+	for i, line := range strings.Split(string(data), "\n") {
+		s := strings.TrimSpace(line)
+		if strings.HasPrefix(s, "[") {
+			section = strings.Trim(strings.SplitN(s, "#", 2)[0], " []")
+			if section == key.String() {
+				return i + 1
+			}
+			continue
+		}
+		j := strings.IndexByte(s, '=')
+		if j < 0 {
+			continue
+		}
+		name := strings.TrimSpace(s[:j])
+		if strings.HasPrefix(name, "\"") {
+			if v, err := strconv.Unquote(name); err == nil {
+				name = v
+			}
+		} else if strings.HasPrefix(name, "'") && strings.HasSuffix(name, "'") {
+			name = strings.Trim(name, "'")
+		}
+		wantSection := strings.Join(key[:len(key)-1], ".")
+		if section == wantSection && name == key[len(key)-1] {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// Validate checks rules shared by loading, config check, and doctor.
+func Validate(c Config) []error {
+	var errs []error
+	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	if strings.TrimSpace(c.Image.Tag) == "" {
+		add("image.tag is empty")
+	}
+	for _, k := range c.Session.ClaudeSettings.Keys {
+		if reserved.Claude(k) {
+			add("session.claude_settings key %q is reserved", k)
+		}
+	}
+	for _, k := range c.Session.CodexConfig.Keys {
+		if reserved.Codex(k) {
+			add("session.codex_config key %q is reserved", k)
+		}
+	}
+	for _, k := range c.Session.EnvPassthrough.Keys {
+		if k == "" {
+			add("session.env_passthrough.keys contains an empty name")
+		}
+	}
+	for _, p := range c.Session.EnvPassthrough.Prefixes {
+		if p == "" {
+			add("session.env_passthrough.prefixes contains an empty prefix")
+		}
+	}
+	seen := map[string]bool{}
+	for i, f := range c.Session.Files {
+		if !filepath.IsAbs(f.Host) && f.Host != "~" && !strings.HasPrefix(f.Host, "~/") {
+			add("session.files[%d].host must be absolute or start with ~/", i)
+		}
+		if !auxfiles.ValidGuestPath(f.Guest) {
+			add("session.files[%d].guest is not a safe relative path", i)
+		}
+		if seen[f.Guest] {
+			add("session.files[%d].guest %q is duplicated", i, f.Guest)
+		}
+		seen[f.Guest] = true
+	}
+	return errs
+}
+
+// Template keeps every default commented so later built-in changes still apply.
+func Template() (string, error) {
+	var b bytes.Buffer
+	if err := toml.NewEncoder(&b).Encode(Default()); err != nil {
+		return "", err
+	}
+	return "# Agentbox configuration. Uncomment a setting to override its built-in default.\n" +
+		"# Lists replace their complete built-in list. Image changes require recreate.\n" +
+		"# Other settings apply on the next invocation. files.optional defaults to false.\n" +
+		"# " + strings.ReplaceAll(strings.TrimSuffix(b.String(), "\n"), "\n", "\n# ") + "\n", nil
 }

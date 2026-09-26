@@ -86,7 +86,7 @@ Agentbox 不做代理地址改写,也不为此改变容器网络模式。规则:
 1. 名字以 `_proxy` 结尾(大小写不敏感,`NO_PROXY` / `no_proxy` 除外)且已通过白名单的变量,若值的 host 是 loopback 字面量,则**不转发**,容器内该变量不存在,CLI 直连;
 2. loopback 判定仅看字面量,不做 DNS 解析:`127.0.0.0/8`、`::1`(含 IPv4-mapped)、`localhost`、`*.localhost`、`0.0.0.0` / `::`。无 scheme 的值(`127.0.0.1:7890`)按 `http://` 解析;无法解析的值原样转发;
 3. 逐变量判定:同一环境中非 loopback 的代理变量照常转发;`NO_PROXY` 永远照常转发;
-4. 不以错误结束会话。被丢弃的变量**名**记入执行日志 `droppedEnv` 字段(`04` 第 4 节),`agentbox doctor` 给出 warning;值不进日志、不进 doctor 输出,也不写 stderr(避免在会话正常运行时向 CLI 的 stderr 掺入 Agentbox 提示)。同一策略适用于被拒绝的配置键与被丢弃的 `statusLine`(`02` 第 8.3 节,日志字段 `configWarnings`);
+4. 不以错误结束会话。被丢弃的变量**名**记为提示(第 6 节)并记入执行日志 `droppedEnv` 字段(`04` 第 4 节),`agentbox doctor` 给出 warning;值不进日志、不进提示、不进 doctor 输出。不想看到该提示的用户可从 `[session.env_passthrough] keys` 中移除对应变量;
 5. 需要让容器走代理的用户,应把代理变量写成容器可达的非 loopback 地址(宿主局域网 IP 且代理允许 LAN 连接;Docker Desktop / OrbStack 上可用 `host.docker.internal`,Linux Docker Engine 上 Agentbox 不添加 `--add-host`,该名字不可解析)。可达性由用户负责。
 
 同类问题 `ANTHROPIC_BASE_URL` 等 endpoint 变量指向 loopback 时同样不可达,但它们不是代理变量,本节不处理,原样转发。
@@ -95,7 +95,16 @@ Agentbox 不做代理地址改写,也不为此改变容器网络模式。规则:
 
 * 真实 CLI 正常启动后返回 non-zero,原样转发,不篡改 stderr;
 * docker client 自身失败返回 125/126/127,与 CLI 同值不可区分。处理:exec 前先 `docker inspect` 确认容器 running;exec 返回 125/126/127 且 stderr 或 stdout 开头为 docker 特征信息(`Error response from daemon`、`OCI runtime exec failed`、`exec: "..."`)时判为 provisioning 错误。交互终端模式不采样 stdout,见第 1.1 节;
-* Agentbox 自身错误使用独立退出码 **90–99**,并以 `Agentbox:` 前缀输出到 stderr。
+* Agentbox 自身错误使用独立退出码 **90–99**,并以 `Agentbox:` 前缀输出到 stderr:
+
+| 退出码 | 含义 |
+|---|---|
+| 90 | 未实现 / 用法错误 |
+| 91 | 递归护栏触发 |
+| 92 | provisioning 或 Docker 错误 |
+| 93 | 宿主状态文件错误(`workspaces.json` 等) |
+| 94 | 显式 managed 但 cwd 不在 managed workspace 内 |
+| 95 | 配置错误:`config.toml`、workspace grant、宿主 Claude settings 不可读或无效,必需的附属文件缺失 |
 
 ## 4. 取消与孤儿清理
 
@@ -148,6 +157,47 @@ workspace: /Users/alice/src/demo-app
 container: demo-app-managed-a84d21c7e2f1
 cause: docker: Error response from daemon: ...
 hint: run `agentbox doctor`
+details: agentbox logs a1b2c3d4
 ```
 
-同时写详细 host 侧日志。
+同时写详细 host 侧日志,错误信息记入 `error` 字段(`04` 第 4 节)。所有致命错误都发生在 `docker exec` 之前,此时 CLI 尚未接管终端,错误留在屏幕上可见。
+
+配置错误同样给出文件、位置与下一步:
+
+```text
+Agentbox: config error: ~/.config/agentbox/config.toml:12: unknown key session.env_passthroug
+hint: run `agentbox config check`
+details: agentbox logs a1b2c3d4
+```
+
+## 6. 提示(notices)
+
+提示用于配置有效、会话照常进行,但用户需要知道的情况。与之相对:配置无效是致命错误(第 5 节);可选项按设计不存在(白名单环境变量未设置、宿主 config 缺少某个白名单键、`optional` 附属文件缺失)既不是错误也不是提示,只在日志中可查。
+
+| code | 来源 |
+|---|---|
+| `stale-image` | 容器镜像 label 与当前配置不一致(`02` 第 5 节) |
+| `stale-grant` | 容器 grant 摘要与当前文件不一致(`02` 第 15.4 节) |
+| `grant-error` | 已有容器复用时 grant 文件无效(`02` 第 15.4 节) |
+| `dropped-proxy` | loopback 代理变量未转发(第 2.2 节) |
+| `settings-skipped` | 调用者自带 `--settings`,投影整份让位(`02` 第 8.3 节) |
+| `statusline-dropped` | 宿主 `statusLine` 引用宿主路径,未投影(`02` 第 8.3 节) |
+| `codex-key-unsupported` | 宿主 Codex 白名单键的值类型不受支持(`02` 第 8.1 节) |
+| `aux-protocol` | 容器内 wrapper 协议不一致,`optional` 附属文件未安装(`02` 第 8.4 节) |
+| `sudo-unavailable` | 旧镜像 wrapper 不支持 ensure-user(`02` 第 6 节) |
+
+每条提示含 code、一句说明与修复动作,只含名字与路径,不含值。
+
+显示方式取决于第 1.1 节的模式:
+
+* **交互终端模式**:会话前不向 stderr 写提示——CLI 随即全屏接管终端,提示会被覆盖。CLI 退出后,shim 在转发退出码前向 stderr 输出汇总:
+  ```text
+  agentbox: 2 notices for this session (a1b2c3d4):
+    stale-grant    grant changed since the container was created; run `agentbox recreate`
+    dropped-proxy  http_proxy points to loopback and was not forwarded
+  ```
+  shim 被信号终止时不输出汇总,提示仍在日志中;
+* **管道模式**(AionUI 等):不写 stderr,避免在协议通道旁掺入 Agentbox 输出。提示只记入日志 `notices` 字段,用户经 `agentbox list` 的 NOTE 列、`agentbox logs` 或 `logs -f` 查看;
+* `agentbox exec`、`start` 等管理命令在终端运行,直接在 stderr 输出提示。
+
+会话进行中实时显示(例如借用 Claude statusLine)需要改写用户的 statusLine 配置,侵入性过强,不采用。

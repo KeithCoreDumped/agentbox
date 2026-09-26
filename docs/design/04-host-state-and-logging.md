@@ -6,8 +6,8 @@
 
 ```text
 ~/.config/agentbox/
-    config.toml                 镜像 tag/digest、白名单、日志开关
-    workspaces/<project>-<short-hash>.toml   workspace grant(02 §15),用户手写,可选
+    config.toml                 镜像 tag/digest、白名单、日志开关;安装时由 `config init` 生成模板,可选
+    workspaces/<project>-<short-hash>.toml   workspace grant(02 §15),manage 时生成模板,用户编辑
     profiles/                   预留
 
 ~/.local/state/agentbox/
@@ -64,13 +64,67 @@ agentbox rm [PATH]
 agentbox recreate [PATH]
 agentbox exec [PATH] -- <command>
 agentbox image pull | update
+agentbox config init | path | show | check
+agentbox grant init [PATH]      manage 内部调用,用户通常无需直接使用
 agentbox logs [...]
 agentbox doctor
 ```
 
-`doctor` 至少检查:docker 可用、镜像存在、镜像 CLI 版本不比宿主新、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需 API key 环境变量是否存在、当前环境下的 Codex 凭据来源(`02` 第 8.1 节:报告 `env` 或 `host`;只设置 `AGENTBOX_CODEX_BASE_URL` / `AGENTBOX_CODEX_API_KEY` 其中之一时 fail 并指出缺失的变量名;`host` 来源下检查所选 provider 可解析出合法 endpoint、`auth.json` 为可安全读取且受支持的 API-key schema;`env` 来源下不因 `auth.json` 缺失或不受支持而 fail)、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被拒绝或丢弃的键(只列键名)、镜像内可解析 `statusLine` 命令、`[[session.files]]` 的宿主文件可读、镜像内 `agentbox-exec --aux-protocol` 与宿主清单协议一致、workspace grant 各项(`02` 第 15.6 节)。检查不得输出 key、`auth.json` 原文或任何环境变量值。
+配置无效时(第 3.2 节),`start`、`exec`、`recreate`、`image` 以退出码 95 失败;`list`、`inspect`、`doctor`、`config`、`logs`、`stop`、`rm`、`manage`、`unmanage` 报告错误但照常运行,保证用户能在配置损坏时排查与修复。
+
+`doctor` 至少检查:`config check` 的全部项目、docker 可用、镜像存在、镜像 CLI 版本不比宿主新、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需 API key 环境变量是否存在、当前环境下的 Codex 凭据来源(`02` 第 8.1 节:报告 `env` 或 `host`;只设置 `AGENTBOX_CODEX_BASE_URL` / `AGENTBOX_CODEX_API_KEY` 其中之一时 fail 并指出缺失的变量名;`host` 来源下检查所选 provider 可解析出合法 endpoint、`auth.json` 为可安全读取且受支持的 API-key schema;`env` 来源下不因 `auth.json` 缺失或不受支持而 fail)、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被丢弃的键(只列键名)、镜像内可解析 `statusLine` 命令、`[[session.files]]` 的必需宿主文件存在且可读、镜像内 `agentbox-exec --aux-protocol` 与宿主清单协议一致、workspace grant 各项(`02` 第 15.6 节)。检查不得输出 key、`auth.json` 原文或任何环境变量值。
 
 第一阶段只实现实际需要的子集。未来可增加 `profile`、`prune`。grant 以手写文件维护(`02` 第 15 节),不提供编辑子命令;`inspect` 显示 grant 文件路径与生效摘要,`list` 的 stale 原因包含 image、profile 与 grant(grant 显示为 `stale-grant` / `grant-error`,见 `02` 第 15.4 节)。
+
+### 3.1 manage
+
+`manage` 只登记 workspace 并生成 grant 模板,不创建容器;模板内容、已存在文件的警告与摘要见 `02` 第 15.1 节。容器在首次 managed 调用或可选的 `agentbox start` 时创建。
+
+### 3.2 config
+
+| 命令 | 作用 |
+|---|---|
+| `config init` | 生成带说明的模板;文件已存在时不覆盖,打印路径与修改时间,退出码 0(重装是正常操作)。`make install` 与其他安装方式在最后调用 |
+| `config path` | 打印配置文件路径 |
+| `config show` | 打印合并默认值后的生效配置,每项标注来源 `default` 或 `file` |
+| `config check` | 静态校验,列出全部错误,有错误时退出码 95 |
+
+不提供 `edit`、`set`、`get`:`set` 需要改写 TOML,会丢失模板中的注释;编辑用 `$EDITOR "$(agentbox config path)"` 后运行 `config check`。
+
+模板内容:
+
+* 所有默认值都以注释写出,取消注释才生效。写成生效值会让文件覆盖代码默认值,此后默认白名单的调整不再到达老用户;
+* 说明列表类键(`keys`、`prefixes`、`host_commands.<cli>`、`[[session.files]]`)整体替换默认值而非合并,取消注释即接管整张列表;
+* 说明本文件除 `[image]` 外每次调用生效、无需 recreate;`[image]` 变更后 `list` 显示 `stale`;
+* 附属文件条目说明 `optional` 字段(`02` 第 8.4 节)。
+
+校验规则(`config check`、`doctor` 与每次加载共用同一实现):
+
+* 文件存在但不可读或 TOML 语法错误;
+* 未知键(`MetaData.Undecoded()` 非空),报告键路径与行号;
+* 值类型错误;
+* `[session.claude_settings] keys`、`[session.codex_config] keys` 含保留键(`02` 第 8.1、8.3 节);
+* `[session.env_passthrough]` 的 `keys` 或 `prefixes` 为空字符串;
+* `[[session.files]]`:`host` 非绝对且非 `~` 开头、`guest` 非相对路径或含 `..` 逃逸、同一 `guest` 重复;
+* `[image] tag` 为空。
+
+"必需附属文件在宿主上存在"依赖宿主状态,不属于静态校验;`config check` 顺带报告,会话在投递时再判定。
+
+### 3.3 logs
+
+```text
+agentbox logs                    最近 N 次调用:时间 / CLI / 模式 / workspace / 退出码 / 错误与提示标记
+agentbox logs <exec-id>|--last   单条详情:routing 原因、错误全文、提示、修复建议
+agentbox logs --errors           只列失败或带提示的记录
+agentbox logs --workspace PATH   按 workspace 过滤
+agentbox logs -f                 持续跟随,用于在终端观察 AionUI 发起的调用
+agentbox logs --json             原样输出 JSONL
+```
+
+* 读取包括轮转出的旧文件;
+* 修复建议由 `errorCategory`、错误类型与提示 code 映射得出,不做自由推断。例如:配置错误 → 指出文件与 `agentbox config check`;grant 错误 → 指出 grant 文件与 `agentbox inspect`;docker/provisioning → `agentbox doctor`;`stale-grant` → `agentbox recreate`;
+* passthrough 记录显示 `reason` 与 cwd,回答"为什么这次没进容器"(例如 AionUI 的 cwd 不在 managed root 内)。完全没有记录说明 shim 未被调用,由 `doctor` 检查 PATH;
+* 输出遵循第 5 节隐私规则,不展示日志未记录的内容。
 
 ## 4. 执行日志
 
@@ -103,11 +157,14 @@ agentbox doctor
 
 * host passthrough 因进程替换只写 `event: "passthrough"` 的 start 记录,无 duration/exitCode;
 * `reason` 记录 routing 命中的规则(`managed-env-guard`、`mode-override`、`host-command`、`version-probe`、`workspace-match`、`no-match`);
-* `errorCategory` 取 `agentbox` / `docker` / `provisioning` / `cli` 之一;
+* `errorCategory` 取 `agentbox` / `config` / `docker` / `provisioning` / `cli` 之一;`config` 对应退出码 95(`03` 第 3 节);
 * `droppedEnv`(可选,managed session)列出因指向 loopback 而未转发的代理变量名(`03` 第 2.2 节),只记名字,不记值;为空时省略;
 * `codexCredentialSource`(managed Codex session)记录本次生效的 Codex 凭据来源 `env` 或 `host`(`02` 第 8.1 节),只记来源名,不记 endpoint 或 key;凭据来源解析失败而拒绝的会话(`event: "reject"`)不写该字段;
 * `configSkipped`(可选,managed Claude session)列出因调用者自带 `--settings` 而未应用的投影键名,不含值;为空时省略;
-* `configWarnings`(可选,managed session)列出被拒绝、被丢弃或类型不受支持的配置键及原因,不含值;为空时省略。被拒绝/被丢弃的键不写 CLI stderr,由本字段与 `doctor` 承担;例外是宿主 settings 文件整体不可读或不可解析,此时投影整体失效,同时写 stderr 警告。
+* `execId` 在所有事件中都存在,包括 `reject` 与 `passthrough`,使终端输出的 id 可在日志中查到;
+* `error`(可选)为失败原因的脱敏文本,截断至整行不超过 4 KB;为空时省略。宿主文件(Agentbox `config.toml`、grant、Claude settings、Codex config)的解析错误只记路径与行列位置,不记解析库给出的原文片段;
+* `notices`(可选)为提示列表,每项 `{"code": "...", "message": "..."}`(`03` 第 6 节),只含名字与路径,不含值;为空时省略。取代原 `configWarnings` 字段:保留键已改为配置错误,其余原 `configWarnings` 条目改记为提示;
+* `optionalMissing`(可选)列出按设计未投递的 `optional` 附属文件条目的 `guest` 路径,便于排查"为什么某个配置没进容器";为空时省略。
 
 ## 5. 隐私
 

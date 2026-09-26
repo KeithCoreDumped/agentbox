@@ -68,7 +68,7 @@ docker ps -a --filter label=agentbox.workspace-id=<id> --format '{{json .}}'
 * 镜像与宿主 CPU 架构一致:多架构 manifest 按宿主平台自动选取 amd64 或 arm64,不支持跨架构模拟运行;
 * 镜像由 CI 构建(linux/amd64 + linux/arm64)并发布到 GHCR 公开包 `ghcr.io/<owner>/agentbox-base`;`make image` 可本地构建同 tag 产物;
 * 当前镜像 tag 与 digest 记录在 `config.toml`,创建容器时写入 label;
-* 镜像内 CLI 版本冻结,不存在容器内单独升级;变更只能通过 `agentbox image update` 整体更换镜像,并把现有容器标记为 stale(`agentbox list` 显示,`agentbox rm` 后下次调用重建);
+* 镜像内 CLI 版本冻结,不存在容器内单独升级;变更只能通过 `agentbox image update` 整体更换镜像,并把现有容器标记为 stale(`agentbox list` 显示,会话中记为提示 `stale-image`,由用户执行 `agentbox recreate` 重建,不自动重建);
 * `agentbox image pull` 预热镜像;首个会话若需拉取镜像,向 stderr 输出进度;
 * 约束:镜像内 CLI 不得比宿主 CLI 新(见 `01` 第 8 节)。
 
@@ -103,7 +103,7 @@ docker create
 * **运行用户**:镜像默认用户必须非 root(`USER node`,uid/gid 1000)——Claude Code 在 euid=0 下拒绝 `--dangerously-skip-permissions`/`--allow-dangerously-skip-permissions` 并 exit 1,而 AionCore 固定会传后者。macOS 上 OrbStack 做 UID 映射,用镜像默认用户即可;Linux Docker Engine 上必须 `--user $(id -u):$(id -g)`,否则 workspace 内产生 root 文件。镜像需保证 `/home/agent` 对任意 uid 可写,并通过 `HOME` 显式指定,避免 `getpwuid` 失败;
 * **`/run/agentbox`** 是宿主目录 `~/.local/state/agentbox/run/<container>/` 的 bind mount,不是 tmpfs,内容随容器 stop/start 保留;`container.json` 在每次 create 与 start 前由宿主写入;
 * **容器内 root**:镜像安装 `sudo`,`/etc/sudoers.d/agentbox` 为 `ALL ALL=(ALL:ALL) NOPASSWD: ALL`,默认开启、不提供开关。主进程仍是非 root 用户,只有经 `sudo` 调起的子命令是 root,不触发 Claude Code 的 euid=0 限制。安全含义见 `00` 第 5 节;
-* **passwd 条目**:sudo 要求当前 uid 存在于 `/etc/passwd`。Linux 宿主的 `--user <uid>:<gid>` 未必存在于镜像中,因此每次 create 后、首个会话前,以 `docker exec -u 0 <container> agentbox-exec --ensure-user <uid> <gid>` 幂等补齐 passwd/group 条目(用户名 `agent`,重名时取 `agent-<uid>`;home `/home/agent`;uid 或 gid 已存在则不动)。条目位于容器可写层,stop/start 保留,recreate 后重新补齐。macOS 宿主使用镜像默认用户,无需补齐。镜像内旧版 `agentbox-exec` 不认识该参数、以用法错误(退出码 90)返回时,保留容器并在 stderr 警告 sudo 不可用、提示 `agentbox image update` 后 `agentbox recreate`;其他失败删除刚创建的容器并报错,下次调用重试;
+* **passwd 条目**:sudo 要求当前 uid 存在于 `/etc/passwd`。Linux 宿主的 `--user <uid>:<gid>` 未必存在于镜像中,因此每次 create 后、首个会话前,以 `docker exec -u 0 <container> agentbox-exec --ensure-user <uid> <gid>` 幂等补齐 passwd/group 条目(用户名 `agent`,重名时取 `agent-<uid>`;home `/home/agent`;uid 或 gid 已存在则不动)。条目位于容器可写层,stop/start 保留,recreate 后重新补齐。macOS 宿主使用镜像默认用户,无需补齐。镜像内旧版 `agentbox-exec` 不认识该参数、以用法错误(退出码 90)返回时,保留容器并记为提示 `sudo-unavailable`(`03` 第 6 节),提示 `agentbox image update` 后 `agentbox recreate`;其他失败删除刚创建的容器并报错,下次调用重试;
 * env、挂载、设备只在 create 时固化,profile、metadata 或 workspace grant 变更需要 recreate。
 
 ## 7. 文件系统模型
@@ -169,7 +169,7 @@ tui.status_line
 tui.status_line_use_colors
 ```
 
-值限于 string / bool / integer / string array。以下键即使列入白名单也拒绝:`model_provider`、`model_providers.*`(由下述 provider 收敛单独处理)、`profile`、`profiles.*`、`shell_environment_policy.*`、`mcp_servers.*`、`projects.*`,以及保留给后续容器内审批/沙箱设置层的 `approval_policy`、`approvals_reviewer`、`sandbox_mode`、`sandbox_workspace_write.*`。
+值限于 string / bool / integer / string array;宿主值类型不受支持时不投影该键,记为提示(`03` 第 6 节)。宿主 config 中不存在的白名单键按设计不投影,不提示。以下保留键不得列入白名单,列入即为 Agentbox 配置错误,`config check` 与 managed 调用均失败(`04` 第 3.2 节):`model_provider`、`model_providers.*`(由下述 provider 收敛单独处理)、`profile`、`profiles.*`、`shell_environment_policy.*`、`mcp_servers.*`、`projects.*`,以及保留给后续容器内审批/沙箱设置层的 `approval_policy`、`approvals_reviewer`、`sandbox_mode`、`sandbox_workspace_write.*`。
 
 #### Provider 收敛
 
@@ -205,11 +205,11 @@ Codex 本身需要该变量,但它启动的 shell/tool 子进程不应继承它�
 
 ### 8.3 Claude settings 投影
 
-* 输入:宿主 `$CLAUDE_CONFIG_DIR/settings.json`,未设置时 `~/.claude/settings.json`;缺失即空投影。JSON 解析失败不阻断会话:降为警告加空投影,`agentbox doctor` 继续报 fail;
-* 只取 `[session.claude_settings] keys` 列出的顶层键,默认 `model`、`statusLine`、`theme`;
-* 硬拒绝:`env`、`hooks` 及 hook 相关键、`permissions`、`apiKeyHelper`、`awsAuthRefresh`、`awsCredentialExport`、`otelHeadersHelper`;被拒绝的键与被丢弃的 `statusLine` 只记执行日志 `configWarnings` 并由 `doctor` 提示,不写 CLI stderr(与 `03` 第 2.2 节同一策略);
+* 输入:宿主 `$CLAUDE_CONFIG_DIR/settings.json`,未设置时 `~/.claude/settings.json`;缺失即空投影。存在但不可读或 JSON 解析失败时会话以退出码 95 失败:宿主 Claude 读同一文件同样会出错,空投影只会掩盖问题。错误信息与日志只含文件路径与行列位置,不含原文片段(文件的 `env` 键可能含 key,`04` 第 5 节);
+* 只取 `[session.claude_settings] keys` 列出的顶层键,默认 `model`、`statusLine`、`theme`;宿主 settings 中不存在的白名单键按设计不投影,不提示;
+* 保留键:`env`、`hooks` 及 hook 相关键、`permissions`、`apiKeyHelper`、`awsAuthRefresh`、`awsCredentialExport`、`otelHeadersHelper`。保留键不得列入白名单,列入即为 Agentbox 配置错误,`config check` 与 managed 调用均失败(`04` 第 3.2 节)。被丢弃的 `statusLine`(见下)记为提示(`03` 第 6 节);
 * 投影写入宿主 `run/<container>/exec/<exec-id>.claude-settings.json`,以 `--settings /run/agentbox/exec/<exec-id>.claude-settings.json` 前置于调用者参数;会话结束后删除,reaper 按 `<exec-id>.*` 兜底清理。内容不进 Docker argv;
-* 调用者 argv 自带 `--settings`(扫描到 `--` 为止)时调用者优先:不读宿主 settings 文件、不注入投影,整份让位,并在 stderr 警告被跳过的白名单键名(不含值)。按 `05` 第 2 节记录,AionCore 的 Claude argv 不含 `--settings`,该警告预期不进入 AionUI 会话(待按 AionCore 源码复核);
+* 调用者 argv 自带 `--settings`(扫描到 `--` 为止)时调用者优先:不读宿主 settings 文件、不注入投影,整份让位,被跳过的白名单键名(不含值)记为提示(`03` 第 6 节)并记入日志 `configSkipped`。按 `05` 第 2 节记录,AionCore 的 Claude argv 不含 `--settings`(待按 AionCore 源码复核);
 * `--settings` 层高于容器内用户/项目 settings、深度合并;模型优先级为 `/model` > `--model` > `ANTHROPIC_MODEL` > settings `model`,因此透传 `model` 不覆盖 AionUI 显式指定的模型;
 * `statusLine.command` 首个 token 必须是镜像内可解析的裸命令名;引用宿主路径(含 `/`、`~`、`$`)时丢弃 `statusLine`。
 
@@ -217,34 +217,43 @@ Codex 本身需要该变量,但它启动的 shell/tool 子进程不应继承它�
 
 ```toml
 [[session.files]]
-host  = "~/.config/ccstatusline/settings.json"
-guest = ".config/ccstatusline/settings.json"   # 相对容器 $HOME
+host     = "~/.config/ccstatusline/settings.json"
+guest    = ".config/ccstatusline/settings.json"   # 相对容器 $HOME
+optional = true                                  # 默认 false
 ```
+
+* `host` 须为绝对路径或 `~` 开头,`guest` 须为相对路径且不得用 `..` 逃逸;不满足即为 Agentbox 配置错误(`04` 第 3.2 节);
+* `optional = false`(默认):宿主文件必须存在且可读,否则会话以退出码 95 失败,错误指出条目与路径;
+* `optional = true`:宿主文件不存在按设计不投递,不提示;存在但不可读仍失败;
+* 内置默认条目(ccstatusline)为 `optional = true`,多数用户没有该文件。
 
 宿主每次 exec 前把文件快照到 `run/<container>/files/snapshots/<exec-id>/`,并写版本化清单 `exec/<exec-id>.files.json`(`version` 与 `agentbox-exec --aux-protocol` 对齐;当前协议为 2)。容器内 `agentbox-exec` 在启动 CLI 前原子复制到 `$HOME/<guest>`。会话结束后清理该次快照,shim 意外退出时由 reaper 清理。`guest` 必须是相对路径且不得用 `..` 逃逸;若 `$HOME` 内的父目录是符号链接,复制与删除会按正常文件系统语义跟随它。
 
 宿主为准的范围:
 
 * 宿主上**存在**的文件:下次 exec 覆盖容器 `$HOME` 内同路径副本;
-* 曾经快照过、宿主现已删除的文件:尽力删除。`files/markers/` 下的独立标记保留,每次 exec 都在清单中带 `remove`,直到某次会话确认容器内 wrapper 协议一致且已运行,才删除该标记。并发会话只可清除自己观察到的标记;
+* 曾经快照过、宿主现已删除的文件(只可能是 `optional` 条目,必需条目缺失时会话已失败):尽力删除。`files/markers/` 下的独立标记保留,每次 exec 都在清单中带 `remove`,直到某次会话确认容器内 wrapper 协议一致且已运行,才删除该标记。并发会话只可清除自己观察到的标记;
 * 宿主从未提供过的路径,或已从 `[[session.files]]` 移除的条目:容器 `$HOME` 内已有文件保持不动。
 
-协议探测对**运行中的容器**执行 `docker exec <container> agentbox-exec --aux-protocol`(而非镜像 tag:`agentbox image update` 后未重建的 stale 容器仍是旧 wrapper),结果缓存在 `run/<container>/aux-protocol`,容器 create/start 时丢弃。协议不一致时会话在 stderr 警告附属文件不会安装;探测失败单独警告且不缓存。`doctor` 对镜像 tag 做同样检查,不一致时报 fail。
+协议探测对**运行中的容器**执行 `docker exec <container> agentbox-exec --aux-protocol`(而非镜像 tag:`agentbox image update` 后未重建的 stale 容器仍是旧 wrapper),结果缓存在 `run/<container>/aux-protocol`,容器 create/start 时丢弃。协议不一致或探测失败(探测失败不缓存)时附属文件无法安装:本次有需要投递的必需条目则会话以退出码 92 失败,提示 `agentbox image update` 后 `agentbox recreate`;只有 `optional` 条目时记为提示(`03` 第 6 节)。`doctor` 对镜像 tag 做同样检查,不一致时报 fail。
 
 ## 9. Provisioning 流程
 
 ```text
 resolve cwd → canonicalize → 匹配 managed root → resolve profile
 ↓
+加载并校验 config.toml(`04` 第 3.2 节;无效即以 95 失败)
+↓
 计算 workspace-id / container name
 ↓
 acquire flock ~/.local/state/agentbox/locks/<workspace-id>.lock
 ↓
 docker ps -a --filter label=agentbox.workspace-id=<id>
-    不存在 → 读取并校验 workspace grant(第 15 节) → 写 container.json
-             → docker create → docker start → ensure-user(第 6 节)
+    不存在 → 读取并校验 workspace grant(第 15 节;无效即以 95 失败)
+             → 写 container.json → docker create → docker start → ensure-user(第 6 节)
     已停止 → 写 container.json → docker start
     运行中 → reuse
+    已存在时比较镜像与 grant 摘要,不一致收集为提示(`03` 第 6 节)
 ↓
 release lock
 ↓
@@ -257,7 +266,7 @@ docker exec
 * `docker create --name` 的名字唯一性是原子的,名字冲突时重新查询 label 作为兜底;
 * 镜像不存在时先 pull,并在 stderr 输出进度。
 
-用户正常只需 `agentbox manage .`,不需要手动 `docker run`。
+用户正常只需 `agentbox manage .`,不需要手动 `docker run`。`agentbox start` 可选:它在终端里走同一流程,使 grant 错误与镜像拉取发生在终端而非首个 AionUI 会话中。
 
 ## 10. Container metadata
 
@@ -284,7 +293,10 @@ docker exec
 
 * 容器长期存在,会话退出不删除,idle 时保持 running;
 * 暂无自动 GC,用户手动 `agentbox stop/rm`;
-* `agentbox recreate [PATH]` 在 provisioning 锁内删除并按当前镜像、profile 与 workspace grant 重建容器;存在活动会话(`run/<container>/exec/` 下仍被持有的 exec lock)时拒绝执行。删除旧容器前先校验 grant 文件并确保镜像就绪,任一失败即保留旧容器并报错;执行前提示容器内经 `sudo` 安装的内容将丢失;尚无容器时直接按当前配置创建;
+* `agentbox recreate [PATH]` 在 provisioning 锁内删除并按当前镜像、profile 与 workspace grant 重建容器;存在活动会话(`run/<container>/exec/` 下仍被持有的 exec lock)时拒绝执行。删除旧容器前先校验 grant 文件并确保镜像就绪,任一失败即保留旧容器并报错;尚无容器时直接按当前配置创建;
+* 重建只由用户显式执行 `recreate` 触发,任何 stale 状态都不自动重建。执行前的提示说明丢失与保留的范围:
+  * 丢失:容器可写层,即经 `sudo` 安装的包、对镜像内 `/etc` 等的修改(passwd 条目由 ensure-user 重新补齐)、`run/<container>/` 下的运行时文件;
+  * 保留:workspace、grant 挂载源内容、`agentbox-home-<profile>` volume(CLI 配置与会话历史)、grant 文件;
 * workspace 改名或移动后 hash 变化,新路径生成新容器,旧容器 label 中的路径不再存在,`agentbox list` 标记为 `orphan`,由 `agentbox rm` 清理;
 * 后续可加 idle stop、prune。
 
@@ -314,23 +326,70 @@ workspace grant 是对单个 workspace 显式授予的额外宿主资源:bind mo
 ~/.config/agentbox/workspaces/<project>-<short-hash>.toml
 ```
 
-`<project>` 与 `<short-hash>` 与容器名(第 3 节)取值相同,避免同名 workspace 冲突。文件可选,不存在即无 grant;`manage` 不自动生成,`agentbox inspect` 显示该 workspace 对应的文件路径。不在项目目录写任何 grant 文件(`01` 第 6 节)。
+`<project>` 与 `<short-hash>` 与容器名(第 3 节)取值相同,避免同名 workspace 冲突。文件不存在即无 grant;`agentbox inspect` 显示该 workspace 对应的文件路径。不在项目目录写任何 grant 文件(`01` 第 6 节)。
 
 ```toml
 workspace = "/home/alice/src/fpga-proj"   # 必填,canonical path
 
+# 每个 [[mount]] 块是一项,重复该块即可挂载多个路径
 [[mount]]
 path = "/opt/Xilinx"      # 宿主与容器同路径
 mode = "ro"               # "ro"(默认) | "rw"
+
+[[mount]]
+path = "/data/fpga-cache"
+mode = "rw"
 
 [[device]]
 path = "/dev/ttyUSB0"     # 仅 Linux 宿主
 ```
 
+TOML 的行内数组(`mount = [{ path = "..." }, ...]`)解析结果相同,模板与文档只示范 `[[mount]]` 块形式。
+
 * `workspace` 必须等于该 workspace 的 canonical path。hash 单向,文件内路径用于校验以及人和 `doctor` 反查归属;不一致时拒绝创建容器;
 * workspace 改名或移动后 hash 变化,旧文件成为 orphan,与旧容器同样处理(第 11 节),由 `doctor` 报告,不自动迁移;
 * `unmanage`、`rm`、`recreate` 均不删除 grant 文件;
-* 不支持 env、`/etc` 等宿主配置透传,也不处理 license、hostname、MAC 绑定。工具链所需的环境变量与配置由 agent 在容器内自行设置。
+* 不支持 env、`/etc` 等宿主配置透传,也不处理 license、hostname、MAC 绑定。工具链所需的环境变量与配置由 agent 在容器内自行设置;
+* 未知键(例如把 `[[mount]]` 写成 `[[mounts]]`、`mode` 写成 `Mode`)是校验错误。grant 是显式授权,拼错的键若被忽略会得到空 grant,摘要与"无文件"相同,`list` 也不会显示 `stale-grant`,用户无从察觉。
+
+#### 模板生成
+
+`manage` 在首次登记时生成模板(内部调用 `agentbox grant init`,用户通常无需直接调用),使插入配置的时机落在容器创建之前:manage 之后、首次 managed 调用或 `agentbox start` 之前编辑即可。不需要 grant 时无须任何操作,容器按空 grant 创建。
+
+模板内容:
+
+* 已填好的 `workspace` 字段(注明不要修改);
+* 说明:只在容器创建时读取、修改后需 `agentbox recreate` 以及 recreate 丢失的内容、`stale-grant` 的含义;env、Claude/Codex 设置、附属文件不在此处而在全局 `config.toml`;
+* `[[mount]]` 段:两个注释掉的示例块(表明可重复)、常见限制摘要(绝对 canonical 路径、不含 `:`、默认 `ro`、主要拒绝的源与目标关系),完整规则指向本节;
+* `[[device]]` 段:Linux 宿主写两个注释掉的示例块与属组说明;macOS 宿主只写一行"本平台不支持设备透传";
+* 示例全部注释,模板解析结果为空 grant,摘要与无文件相同:生成模板不会使已有容器变为 `stale-grant`。
+
+模板以原子写入、`0600` 创建。已存在的文件一律不覆盖,也不改写。用户未必记得何时写过该文件,因此 `manage` 遇到已存在的文件时,登记照常成功,同时在 stderr 输出警告与摘要:
+
+```text
+managed /home/alice/src/fpga-proj
+warning: grant file already exists, not overwritten:
+  ~/.config/agentbox/workspaces/fpga-proj-a84d21c7.toml
+  modified 2026-08-14 10:32, 2 mounts, 1 device:
+    mount  /opt/Xilinx        ro
+    mount  /data/fpga-cache   rw
+    device /dev/ttyUSB0
+  this grant will be applied when the container is created
+```
+
+* 只有注释的文件同样警告,摘要为 `0 mounts, 0 devices`;
+* 校验失败时以 `error:` 前缀给出原因,并说明容器创建会被拒绝;manage 仍成功——宿主状态(第 15.4 节)在创建前还可能变化,创建时会再次校验;
+* 已有容器且摘要与文件不一致时追加 `container differs from this grant (stale-grant); run agentbox recreate`;
+* 已 manage 的 workspace 再次 `manage`:文件存在时同样输出上述警告与摘要,文件缺失时重新生成模板;
+* 不提供 `--force` 覆盖:重新生成只需删除文件后再 `manage`。
+
+新建模板时输出:
+
+```text
+managed /home/alice/src/fpga-proj
+grant file: ~/.config/agentbox/workspaces/fpga-proj-a84d21c7.toml (template created)
+edit it before first use if the agent needs extra mounts or devices
+```
 
 ### 15.2 挂载规则
 
@@ -354,8 +413,9 @@ path = "/dev/ttyUSB0"     # 仅 Linux 宿主
 ### 15.4 变更与 stale
 
 * grant 只在 docker create 时读取。规范化后的 grant(挂载按 `path` 排序,含 `mode`;设备按 `path` 排序,含宿主属组 gid)计算 sha256,写入 label `agentbox.grants-digest`;无 grant 文件时为空集合的摘要。缺少该 label 的旧容器视为空集合,不因升级而整体变为 stale;
-* grant 摘要与当前文件不一致(含设备属组变化)时 `agentbox list` 标记 `stale-grant`(区别于镜像的 `stale`),grant 文件不可读或校验失败时标记 `grant-error`;不自动 recreate,由用户执行 `agentbox recreate`(第 11 节);
-* grant 文件读取或校验失败时:容器不存在则拒绝创建并报错;容器已存在则照常复用,`list` 与 `doctor` 报告错误;
+* grant 摘要与当前文件不一致(含设备属组变化)时 `agentbox list` 标记 `stale-grant`(区别于镜像的 `stale`),grant 文件不可读或校验失败时标记 `grant-error`;会话中两者都记为提示(`03` 第 6 节)。不自动 recreate,由用户执行 `agentbox recreate`(第 11 节),避免丢失容器内安装的内容;
+* grant 文件读取或校验失败时:容器不存在则以退出码 95 拒绝创建;容器已存在则照常复用——grant 只在 create 时使用,已有容器的配置本身有效——并记为提示,`list` 与 `doctor` 报告错误;
+* 校验失败有两类来源。文件内容错误:TOML 语法、未知键、`workspace` 不匹配(多为从其他 workspace 复制)、路径为空或非绝对、含 `:`、非 canonical(例如 `/opt/xilinx` 是指向 `/tools/Xilinx` 的 symlink,macOS 上 `/tmp` 解析为 `/private/tmp`)、`mode` 非法、命中第 15.2/15.3 节的拒绝规则、设备重复、macOS 上存在 `[[device]]`。宿主状态变化:挂载源被删除或重命名、NAS 或移动硬盘未挂载、USB 设备拔出或重新枚举为其他节点、目录被换成 symlink、权限变化。后一类意味着同一文件可能今天有效、明天失效,校验只以创建那一刻为准;
 * Docker 不支持对已存在容器增删挂载,因此修改挂载列表只能 recreate。经宿主 root 的 mount propagation 或 `nsenter` 热挂载只适用于 Linux、需要宿主 root,且须借 symlink 维持路径一致而破坏 realpath 一致性,不采用;
 * 挂载源**目录内容**的变化实时可见,无需 recreate。例外是源目录本身被替换(删除后重建、重命名、升级时换新目录):bind mount 绑定的是 create 时的目录,容器会继续看到旧目录。create 时把每个挂载源的 `(dev, inode)` 记入 `run/<container>/grants.json`,`doctor` 与当前宿主 stat 比较,不一致时提示 recreate。
 

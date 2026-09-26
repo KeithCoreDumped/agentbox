@@ -13,6 +13,8 @@ Agentbox 不修改真实 CLI 的二进制,不覆盖其安装位置。
 
 shim 用 symlink 或 hardlink 指向 Agentbox binary(Windows 用 `.exe` 副本)。用户把 shim 目录放到 login shell PATH 的靠前位置;AionCore 会读取 login shell PATH,因此同样生效。
 
+安装流程最后执行 `agentbox config init`,生成带说明的 `~/.config/agentbox/config.toml` 模板;文件已存在时不覆盖(`04` 第 3.2 节)。模板缺失不是错误,运行时使用内置默认值。
+
 **禁止**在 `~/.local/bin` 或其他 PATH 目录放置 `claude`、`codex` 的 shim,只允许存在于私有 shim 目录。这是递归护栏的前提。
 
 ## 2. 角色判定
@@ -72,6 +74,18 @@ shim 收到调用后按以下顺序决定,命中即停止:
 6. 其余 → host。
 
 不做基于进程祖先的来源推断。实测表明 AionCore 的探测调用不带 workspace cwd,真实会话以 workspace 为 cwd,仅凭 cwd 即可区分。
+
+### 配置无效时
+
+`config.toml` 不可读、语法错误、含未知键或规则不满足(`04` 第 3.2 节)时,不回退默认值。按调用分三种情况:
+
+| 调用 | 行为 |
+|---|---|
+| canonical cwd 不命中 managed root,且不是版本探测 | host passthrough,不读取配置。Agentbox 配置错误不应波及未 manage 的目录 |
+| 版本探测(第 8 节) | 无法确定镜像,按"镜像不存在"处理:host passthrough,日志记录配置错误。探测失败会让 AionUI 把 CLI 判为不可用,而此时 managed 会话本来就会失败并给出原因 |
+| cwd 命中 managed root,或 `AGENTBOX_MODE=managed` | 以退出码 95 失败,stderr 输出配置错误与 `agentbox logs` 提示(`03` 第 5 节),包括本应命中 host-management 白名单的调用——白名单本身来自无效配置 |
+
+因此 routing 先做不依赖配置的判定(第 1、2 步与 managed root 匹配),只有结果可能是 managed 或版本探测时才加载配置。
 
 ### host-management 白名单
 

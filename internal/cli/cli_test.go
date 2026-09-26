@@ -17,6 +17,7 @@ import (
 
 func TestManageUnmanageList(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	// No docker on PATH: `list` must still print the registry.
 	t.Setenv("PATH", t.TempDir())
 
@@ -65,6 +66,7 @@ func TestManageUnmanageList(t *testing.T) {
 
 func TestManageSymlinkReportsCanonical(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
 	tmp := t.TempDir()
 	real := filepath.Join(tmp, "real")

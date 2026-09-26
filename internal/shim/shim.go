@@ -14,6 +14,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/codexbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
+	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/logging"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
@@ -21,6 +22,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/session"
 	"github.com/KeithCoreDumped/agentbox/internal/version"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
+	"golang.org/x/term"
 )
 
 // Exit codes. 90–99 are reserved for agentbox itself so they can be told
@@ -31,6 +33,7 @@ const (
 	exitProvisioning   = 92
 	exitStateError     = 93
 	exitNotManaged     = 94
+	exitConfig         = 95
 	exitCannotExec     = 126
 	exitNotFound       = 127
 
@@ -58,7 +61,6 @@ func Run(role Role, argv []string) int {
 		return exitRecursion
 	}
 
-	cfg, _ := config.Load() // defaults are fine if unreadable
 	roots, err := workspace.ManagedRoots()
 	if err != nil {
 		// Fail closed: with the registry unreadable we cannot tell a
@@ -68,7 +70,31 @@ func Run(role Role, argv []string) int {
 		fmt.Fprintf(os.Stderr, "Agentbox: cannot read workspace state: %v\n", err)
 		return exitStateError
 	}
-	decision := routing.Decide(name, argv[1:], os.Getenv, cwd, cfg.Routing.HostCommands[name], roots)
+	defaultCfg := config.Default()
+	decision := routing.Decide(name, argv[1:], os.Getenv, cwd, defaultCfg.Routing.HostCommands[name], roots)
+	if decision.Reason == routing.ReasonManagedEnvGuard || (decision.Reason == routing.ReasonModeOverride && decision.Mode == routing.ModeHost) {
+		return passthrough(name, argv, decision, cwd, "")
+	}
+	matchedRoot := workspace.MatchManagedRoot(cwd, roots)
+	if canonical, err := workspace.Canonicalize(cwd); err == nil {
+		matchedRoot = workspace.MatchManagedRoot(canonical, roots)
+	}
+	if decision.Mode == routing.ModeHost && decision.Reason != routing.ReasonVersionProbe && matchedRoot == "" {
+		return passthrough(name, argv, decision, cwd, "")
+	}
+	if decision.Mode == routing.ModeManaged && matchedRoot == "" {
+		return managed(name, argv, decision, cwd, roots, defaultCfg)
+	}
+	cfg, cfgErr := config.Load()
+	if cfgErr != nil {
+		if decision.Reason == routing.ReasonVersionProbe {
+			return passthrough(name, argv, decision, cwd, cfgErr.Error())
+		}
+		id := recordError(name, argv, cwd, "reject", "managed", string(decision.Reason), decision.Workspace, "config", cfgErr.Error())
+		fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `agentbox config check`\ndetails: agentbox logs %s\n", cfgErr, id)
+		return exitConfig
+	}
+	decision = routing.Decide(name, argv[1:], os.Getenv, cwd, cfg.Routing.HostCommands[name], roots)
 
 	if decision.Mode == routing.ModeManaged {
 		return managed(name, argv, decision, cwd, roots, cfg)
@@ -81,7 +107,7 @@ func Run(role Role, argv []string) int {
 			return code
 		}
 	}
-	return passthrough(name, argv, decision, cwd)
+	return passthrough(name, argv, decision, cwd, "")
 }
 
 // managed runs the CLI inside the workspace's container (design 02 §9,
@@ -119,12 +145,12 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	if name == "codex" {
 		b, err := codexBridge(argv[1:], cfg)
 		if err != nil {
-			record(name, argv, cwd, "reject", d.Mode.String(), string(d.Reason), root, "agentbox")
-			fmt.Fprintf(os.Stderr, "Agentbox: cannot configure managed Codex session\ncause: %v\nhint: run `agentbox doctor`\n", err)
-			return exitProvisioning
+			id := recordError(name, argv, cwd, "reject", d.Mode.String(), string(d.Reason), root, "config", err.Error())
+			fmt.Fprintf(os.Stderr, "Agentbox: cannot configure managed Codex session\ncause: %v\nhint: run `agentbox doctor`\ndetails: agentbox logs %s\n", err, id)
+			return exitConfig
 		}
 		for _, w := range b.Warnings {
-			fmt.Fprintf(os.Stderr, "agentbox: warning: %s\n", w)
+			configWarnings = append(configWarnings, w)
 		}
 		configWarnings = append(configWarnings, b.ConfigWarnings...)
 		bridgeArgs = b.Args
@@ -136,9 +162,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 
 	// Claude settings: if the caller already passed --settings, yield
 	// without reading the host file (the projection would not be used).
-	// A broken host settings.json is a warning plus an empty projection
-	// so the session still starts; doctor keeps reporting fail
-	// (design 02 §8.3).
+	// A broken host settings.json is a fatal configuration error.
 	var claudeProj map[string]any
 	var skippedKeys []string
 	if name == "claude" {
@@ -148,8 +172,9 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			proj, warnings, err := claudebridge.Project(
 				claudebridge.SettingsPath(os.Getenv), cfg.Session.ClaudeSettings.Keys)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "agentbox: warning: %v; Claude settings projection not applied\n", err)
-				configWarnings = append(configWarnings, err.Error())
+				id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
+				fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: fix Claude settings and run `agentbox doctor`\ndetails: agentbox logs %s\n", err, id)
+				return exitConfig
 			} else {
 				claudeProj = proj
 				configWarnings = append(configWarnings, warnings...)
@@ -160,6 +185,12 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	start := time.Now()
 	c, created, err := container.Ensure(root, profile, cfg.Image.Tag, os.Stderr)
 	if err != nil {
+		var grantErr *grants.FileError
+		if errors.As(err, &grantErr) {
+			id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
+			fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `agentbox inspect`\ndetails: agentbox logs %s\n", err, id)
+			return exitConfig
+		}
 		logSession(sessionLog{
 			name: name, argv: argv, cwd: cwd, decision: d,
 			root: root, profile: profile, start: start, err: err,
@@ -194,16 +225,34 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	// in-container installer (design 02 §8.4). Applies to both CLIs.
 	runDir := paths.RunDir(c.Name)
 	var install, remove []string
+	var optionalMissing []string
+	requiredAux := false
 	removeMarkers := map[string]string{}
 	defer auxfiles.CleanupSnapshot(runDir, execID)
 	for _, f := range cfg.Session.Files {
 		action, marker, warn := auxfiles.Snapshot(f.Host, f.Guest, runDir, execID)
+		if action != auxfiles.ActionInstall && !f.Optional {
+			reason := warn
+			if reason == "" {
+				reason = "required host file is missing"
+			}
+			cause := fmt.Sprintf("auxiliary file %s: %s", f.Host, reason)
+			id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", cause)
+			fmt.Fprintf(os.Stderr, "Agentbox: config error: %s\nhint: run `agentbox config check`\ndetails: agentbox logs %s\n", cause, id)
+			return exitConfig
+		}
+		if action != auxfiles.ActionInstall && f.Optional && warn == "" {
+			optionalMissing = append(optionalMissing, f.Guest)
+		}
 		if warn != "" {
-			fmt.Fprintf(os.Stderr, "agentbox: warning: %s\n", warn)
+			configWarnings = append(configWarnings, warn)
 		}
 		switch action {
 		case auxfiles.ActionInstall:
 			install = append(install, f.Guest)
+			if !f.Optional {
+				requiredAux = true
+			}
 		case auxfiles.ActionRemove:
 			remove = append(remove, f.Guest)
 			removeMarkers[f.Guest] = marker
@@ -217,12 +266,19 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		proto, perr := containerAuxProtocol(runDir, c.Name)
 		switch {
 		case perr != nil:
-			fmt.Fprintf(os.Stderr,
-				"agentbox: warning: cannot check the container's agentbox-exec aux protocol (%v); auxiliary files may not be installed\n", perr)
+			if requiredAux {
+				recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "provisioning", "cannot check required auxiliary file protocol")
+				fmt.Fprintf(os.Stderr, "Agentbox: cannot check required auxiliary file protocol: %v\n", perr)
+				return exitProvisioning
+			}
+			configWarnings = append(configWarnings, "aux protocol unavailable")
 		case proto != auxfiles.ProtocolVersion:
-			fmt.Fprintf(os.Stderr,
-				"agentbox: warning: container agentbox-exec aux protocol %d (host %d); auxiliary files will not be installed — run `agentbox image update`, then `agentbox rm` this workspace's container\n",
-				proto, auxfiles.ProtocolVersion)
+			if requiredAux {
+				recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "provisioning", "required auxiliary file protocol mismatch")
+				fmt.Fprintf(os.Stderr, "Agentbox: required auxiliary files need container agentbox-exec protocol %d (found %d); run `agentbox recreate`\n", auxfiles.ProtocolVersion, proto)
+				return exitProvisioning
+			}
+			configWarnings = append(configWarnings, "aux protocol mismatch")
 		default:
 			confirmRemove = true
 		}
@@ -248,9 +304,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	// with the skipped key names (never values) (design 02 §8.3).
 	var injectArgs []string
 	if len(skippedKeys) > 0 {
-		fmt.Fprintf(os.Stderr,
-			"agentbox: warning: caller passed --settings; host Claude settings projection (%s) not applied\n",
-			strings.Join(skippedKeys, ", "))
+		configWarnings = append(configWarnings, "caller passed --settings; host Claude settings projection not applied")
 	} else if len(claudeProj) > 0 {
 		hostPath, err := claudebridge.WriteFile(runDir, execID, claudeProj)
 		if err != nil {
@@ -283,12 +337,13 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		}
 	}
 	dropped := session.DroppedLoopbackProxies(os.Environ(), cfg.Session.EnvPassthrough)
+	notices := collectNotices(*c, cfg, dropped, skippedKeys, configWarnings)
 	logSession(sessionLog{
 		name: name, argv: argv, cwd: cwd, decision: d,
 		root: root, profile: profile, container: c, created: created,
 		execID: execID, start: start, code: code, err: err,
 		dropped: dropped, skipped: skippedKeys, warnings: configWarnings,
-		credSource: credSource,
+		credSource: credSource, notices: notices, optionalMissing: optionalMissing,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr,
@@ -296,7 +351,51 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			root, c.Name, err)
 		return exitProvisioning
 	}
+	if term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) && len(notices) > 0 {
+		fmt.Fprintf(os.Stderr, "agentbox: %d notices for this session (%s):\n", len(notices), execID)
+		for _, n := range notices {
+			fmt.Fprintf(os.Stderr, "  %-20s %s\n", n.Code, n.Message)
+		}
+	}
 	return code
+}
+
+func collectNotices(c container.Info, cfg config.Config, dropped, skipped, warnings []string) []logging.Notice {
+	var out []logging.Notice
+	add := func(code, message string) { out = append(out, logging.Notice{Code: code, Message: message}) }
+	if _, err := os.Stat(filepath.Join(paths.RunDir(c.Name), "sudo-unavailable")); err == nil {
+		add("sudo-unavailable", "container wrapper lacks ensure-user; run `agentbox recreate` after updating the image")
+	}
+	wantDigest := cfg.Image.Digest
+	if wantDigest == "" {
+		wantDigest = container.ImageDigest(cfg.Image.Tag)
+	}
+	if container.ImageStale(c, cfg.Image.Tag, wantDigest) {
+		add("stale-image", "container image differs from config; run `agentbox recreate`")
+	}
+	for _, code := range container.GrantNotes(c) {
+		if code == "grant-error" {
+			add(code, "grant file is invalid; run `agentbox inspect`")
+		} else {
+			add(code, "grant changed since container creation; run `agentbox recreate`")
+		}
+	}
+	for _, name := range dropped {
+		add("dropped-proxy", name+" points to loopback and was not forwarded")
+	}
+	if len(skipped) > 0 {
+		add("settings-skipped", "caller passed --settings; host Claude settings projection was not applied")
+	}
+	for _, w := range warnings {
+		if strings.Contains(w, "statusLine") {
+			add("statusline-dropped", w)
+		} else if strings.Contains(w, "unsupported") {
+			add("codex-key-unsupported", w)
+		} else if strings.Contains(w, "aux protocol") {
+			add("aux-protocol", "container wrapper cannot install optional auxiliary files; run `agentbox recreate`")
+		}
+	}
+	return out
 }
 
 // codexBridge loads the Codex config bridge from the host environment
@@ -321,10 +420,15 @@ type sessionLog struct {
 	code                             int
 	err                              error
 	dropped, skipped, warnings       []string
+	optionalMissing                  []string
+	notices                          []logging.Notice
 	credSource                       codexbridge.Source
 }
 
 func logSession(s sessionLog) {
+	if s.execID == "" {
+		s.execID = session.NewExecID()
+	}
 	e := logging.Event{
 		Event:                 "session",
 		CLI:                   s.name,
@@ -342,7 +446,8 @@ func logSession(s sessionLog) {
 		DroppedEnv:            s.dropped,
 		CodexCredentialSource: string(s.credSource),
 		ConfigSkipped:         s.skipped,
-		ConfigWarnings:        s.warnings,
+		Notices:               s.notices,
+		OptionalMissing:       s.optionalMissing,
 	}
 	if s.container != nil {
 		e.Container = s.container.Name
@@ -350,6 +455,7 @@ func logSession(s sessionLog) {
 	if s.err != nil {
 		cat := "provisioning"
 		e.ErrorCategory = &cat
+		e.Error = s.err.Error()
 	} else {
 		e.ExitCode = &s.code
 		if s.code != 0 {
@@ -434,6 +540,7 @@ func probeImageVersion(name string, argv []string, cwd string, cfg config.Config
 func probeLog(name string, argv []string, cwd string, code int, start time.Time, errCat string) {
 	e := logging.Event{
 		Event:      "probe",
+		ExecID:     session.NewExecID(),
 		CLI:        name,
 		Mode:       routing.ModeManaged.String(),
 		Reason:     string(routing.ReasonVersionProbe),
@@ -495,7 +602,7 @@ func warnIfImageCLIOutdatesHost(name, imageTag string) {
 }
 
 // passthrough resolves the real host CLI and execs it, per design 01 §3.
-func passthrough(name string, argv []string, d routing.Decision, cwd string) int {
+func passthrough(name string, argv []string, d routing.Decision, cwd, configError string) int {
 	self, _ := os.Executable()
 	dirs := sanitizePath(os.Getenv("PATH"), paths.ShimDir())
 	real := resolveCLI(name, dirs, self)
@@ -515,7 +622,11 @@ func passthrough(name string, argv []string, d routing.Decision, cwd string) int
 		markUpdateCheck(name)
 	}
 
-	record(name, argv, cwd, "passthrough", routing.ModeHost.String(), string(d.Reason), d.Workspace, "")
+	cat := ""
+	if configError != "" {
+		cat = "config"
+	}
+	recordError(name, argv, cwd, "passthrough", routing.ModeHost.String(), string(d.Reason), d.Workspace, cat, configError)
 	env := childEnv(os.Environ(), strings.Join(dirs, string(os.PathListSeparator)), shimDepth())
 	if err := platform.ExecReplace(real, argv, env); err != nil {
 		fmt.Fprintf(os.Stderr, "Agentbox: cannot execute %s: %v\n", real, err)
@@ -529,6 +640,10 @@ func passthrough(name string, argv []string, d routing.Decision, cwd string) int
 // exec there is no process left to log the exit (design 01 §3). Logging
 // failures are ignored by design — they must never break a CLI call.
 func record(name string, argv []string, cwd, event, mode, reason, ws, errCategory string) {
+	recordError(name, argv, cwd, event, mode, reason, ws, errCategory, "")
+}
+
+func recordError(name string, argv []string, cwd, event, mode, reason, ws, errCategory, cause string) string {
 	e := logging.Event{
 		Event:     event,
 		CLI:       name,
@@ -538,11 +653,14 @@ func record(name string, argv []string, cwd, event, mode, reason, ws, errCategor
 		Workspace: ws,
 		ArgShape:  logging.ArgShape(argv[1:]),
 		Argc:      len(argv) - 1,
+		ExecID:    session.NewExecID(),
+		Error:     cause,
 	}
 	if errCategory != "" {
 		e.ErrorCategory = &errCategory
 	}
 	_ = logging.Append(e)
+	return e.ExecID
 }
 
 // firstNonFlagArg returns the first argv element that is not a flag

@@ -483,11 +483,12 @@ func ensureContainerUser(nameOrID string, progress io.Writer) error {
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == wrapperUsageExit {
-			fmt.Fprintf(progress, "agentbox: warning: image agentbox-exec does not support --ensure-user; sudo is unavailable in %s until `agentbox image update` and `agentbox recreate`\n", nameOrID)
+			_ = os.WriteFile(filepath.Join(paths.RunDir(nameOrID), "sudo-unavailable"), []byte("1\n"), 0o600)
 			return nil
 		}
 		return fmt.Errorf("ensure-user: %w", dockerError(err, stderr.String()))
 	}
+	_ = os.Remove(filepath.Join(paths.RunDir(nameOrID), "sudo-unavailable"))
 	return nil
 }
 

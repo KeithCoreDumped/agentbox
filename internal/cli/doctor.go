@@ -60,6 +60,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	if cfgErr != nil {
 		d.fail("cannot read %s: %v (checks below run on defaults)",
 			filepath.Join(paths.ConfigDir(), "config.toml"), cfgErr)
+		cfg = config.Default()
 	}
 
 	// 1. Docker CLI + daemon.
@@ -326,7 +327,11 @@ func (d *doctor) auxFiles(cfg config.Config) {
 		fi, err := os.Stat(host)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			d.warn("%s not found; skipped in managed sessions", host)
+			if f.Optional {
+				d.warn("%s not found; skipped in managed sessions", host)
+			} else {
+				d.fail("required auxiliary file %s not found", host)
+			}
 		case err != nil:
 			d.fail("cannot stat %s: %v", host, err)
 		case !fi.Mode().IsRegular():

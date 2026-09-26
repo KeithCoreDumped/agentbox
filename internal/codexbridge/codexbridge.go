@@ -24,6 +24,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/reserved"
 )
 
 const (
@@ -52,43 +53,10 @@ const (
 	openAIProviderID = "OpenAI"
 )
 
-// deniedExact and deniedPrefixes list the config keys that are never
-// projected even when whitelisted in [session.codex_config] (design 02
-// §8.1): provider selection and profile switching are the bridge's own
-// job, shell_environment_policy carries the key-exclusion guardrail, and
-// the approval/sandbox keys are reserved for a future in-container
-// layer.
-var deniedExact = map[string]bool{
-	"model_provider":           true,
-	"model_providers":          true,
-	"profile":                  true,
-	"profiles":                 true,
-	"shell_environment_policy": true,
-	"approval_policy":          true,
-	"approvals_reviewer":       true,
-	"sandbox_mode":             true,
-	"sandbox_workspace_write":  true,
-	"mcp_servers":              true,
-	"projects":                 true,
-}
-
-var deniedPrefixes = []string{
-	"model_providers.", "profiles.", "shell_environment_policy.",
-	"sandbox_workspace_write.", "mcp_servers.", "projects.",
-}
-
 // DeniedKey reports whether a whitelist key is reserved and must not be
 // projected.
 func DeniedKey(key string) bool {
-	if deniedExact[key] {
-		return true
-	}
-	for _, p := range deniedPrefixes {
-		if strings.HasPrefix(key, p) {
-			return true
-		}
-	}
-	return false
+	return reserved.Codex(key)
 }
 
 // builtinProviders are Codex's built-in provider ids. A user table with
@@ -221,7 +189,7 @@ func Endpoint(getenv func(string) string, src Source, host map[string]any, p Pro
 	}
 	s, _ := p.table["base_url"].(string)
 	if s == "" {
-		return "", fmt.Errorf("%s: [model_providers.%s] has no base_url; set it, or set both %s and %s", configPath, p.ID, BaseURLEnv, APIKeyEnv)
+		return "", fmt.Errorf("%s: selected model_providers table has no base_url; set it, or set both %s and %s", configPath, BaseURLEnv, APIKeyEnv)
 	}
 	return validateEndpoint(s, fmt.Sprintf("%s: [model_providers.%s] base_url", configPath, p.ID))
 }
@@ -359,7 +327,11 @@ func ReadConfig(configPath string) (map[string]any, error) {
 		return nil, fmt.Errorf("cannot read %s: %v", configPath, err)
 	default:
 		if _, err := toml.Decode(string(data), &host); err != nil {
-			return nil, fmt.Errorf("cannot parse %s: %v", configPath, err)
+			var parse toml.ParseError
+			if errors.As(err, &parse) {
+				return nil, fmt.Errorf("cannot parse %s:%d:%d as TOML", configPath, parse.Position.Line, parse.Position.Col)
+			}
+			return nil, fmt.Errorf("cannot parse %s as TOML", configPath)
 		}
 	}
 	return host, nil
@@ -460,7 +432,7 @@ type Provider struct {
 // §8.1).
 func SelectProvider(host map[string]any, configPath string, src Source) (Provider, error) {
 	if p, ok := host["profile"]; ok && p != "" {
-		return Provider{}, fmt.Errorf("%s selects profile %v; profile-based provider switching is not supported by the Codex bridge", configPath, p)
+		return Provider{}, fmt.Errorf("%s selects a profile; profile-based provider switching is not supported by the Codex bridge", configPath)
 	}
 	hostID, _ := host["model_provider"].(string)
 	if v, ok := host["model_provider"]; ok && hostID == "" {
@@ -470,18 +442,18 @@ func SelectProvider(host map[string]any, configPath string, src Source) (Provide
 		return Provider{ID: openAIProviderID, Name: "OpenAI", builtin: true}, nil
 	}
 	if builtinProviders[hostID] {
-		return Provider{}, fmt.Errorf("%s: built-in provider %q is not supported; use an OpenAI Responses-compatible provider", configPath, hostID)
+		return Provider{}, fmt.Errorf("%s: selected built-in provider is not supported; use an OpenAI Responses-compatible provider", configPath)
 	}
 	if !providerIDRe.MatchString(hostID) {
-		return Provider{}, fmt.Errorf("%s: provider id %q must match [A-Za-z0-9_-]+", configPath, hostID)
+		return Provider{}, fmt.Errorf("%s: model_provider id must match [A-Za-z0-9_-]+", configPath)
 	}
 	providers, _ := host["model_providers"].(map[string]any)
 	table, ok := providers[hostID].(map[string]any)
 	if !ok {
-		return Provider{}, fmt.Errorf("%s: model_provider %q has no [model_providers.%s] table", configPath, hostID, hostID)
+		return Provider{}, fmt.Errorf("%s: selected model_provider has no model_providers table", configPath)
 	}
 	if wire, _ := table["wire_api"].(string); wire != "responses" {
-		return Provider{}, fmt.Errorf("%s: [model_providers.%s] must set wire_api = \"responses\"; other wire APIs are not supported", configPath, hostID)
+		return Provider{}, fmt.Errorf("%s: selected model_providers table must set wire_api = \"responses\"", configPath)
 	}
 	if src == SourceHost {
 		authCommand := false
@@ -492,11 +464,11 @@ func SelectProvider(host map[string]any, configPath string, src Source) (Provide
 			authCommand = true
 		}
 		if authCommand {
-			return Provider{}, fmt.Errorf("%s: [model_providers.%s] uses auth.command; command-based token acquisition is not supported by the Codex bridge (set both %s and %s to use separate credentials)", configPath, hostID, BaseURLEnv, APIKeyEnv)
+			return Provider{}, fmt.Errorf("%s: selected model_providers table uses auth.command; set both %s and %s to use separate credentials", configPath, BaseURLEnv, APIKeyEnv)
 		}
 	}
 	if qp, ok := table["query_params"]; ok && qp != nil {
-		return Provider{}, fmt.Errorf("%s: [model_providers.%s] uses query_params (Azure-style); not supported by the Codex bridge", configPath, hostID)
+		return Provider{}, fmt.Errorf("%s: selected model_providers table uses query_params; not supported by the Codex bridge", configPath)
 	}
 	name := hostID
 	if n, ok := table["name"].(string); ok && n != "" {
@@ -504,7 +476,7 @@ func SelectProvider(host map[string]any, configPath string, src Source) (Provide
 	}
 	if strings.Contains(strings.ToLower(name+" "+hostID), "azure") ||
 		strings.Contains(strings.ToLower(name+" "+hostID), "bedrock") {
-		return Provider{}, fmt.Errorf("%s: provider %q looks like Azure/Bedrock; not supported by the Codex bridge", configPath, hostID)
+		return Provider{}, fmt.Errorf("%s: selected provider looks like Azure/Bedrock; not supported by the Codex bridge", configPath)
 	}
 	return Provider{ID: hostID, Name: name, table: table}, nil
 }

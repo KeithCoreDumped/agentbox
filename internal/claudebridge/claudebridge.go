@@ -17,29 +17,15 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/reserved"
 )
 
 // maxSettingsSize bounds the host settings.json read; a real file is far
 // under this.
 const maxSettingsSize = 1 << 20
 
-// deniedKeys are never projected even when listed in
-// [session.claude_settings] (design 02 §8.3): env and apiKeyHelper carry
-// credentials, hooks execute host paths, and the permissions layer is
-// reserved for a future in-container approval mode.
-var deniedKeys = map[string]bool{
-	"env":                    true,
-	"hooks":                  true,
-	"disableAllHooks":        true,
-	"allowManagedHooksOnly":  true,
-	"allowedHttpHookUrls":    true,
-	"httpHookAllowedEnvVars": true,
-	"permissions":            true,
-	"apiKeyHelper":           true,
-	"awsAuthRefresh":         true,
-	"awsCredentialExport":    true,
-	"otelHeadersHelper":      true,
-}
+// DeniedKey reports a setting reserved by Agentbox.
+func DeniedKey(key string) bool { return reserved.Claude(key) }
 
 // SettingsPath resolves the host settings file: $CLAUDE_CONFIG_DIR/
 // settings.json, else ~/.claude/settings.json. CLAUDE_CONFIG_DIR is read
@@ -76,7 +62,7 @@ func CallerSettings(args []string) bool {
 func ProjectableKeys(keys []string) []string {
 	var out []string
 	for _, k := range keys {
-		if !deniedKeys[k] {
+		if !DeniedKey(k) {
 			out = append(out, k)
 		}
 	}
@@ -88,8 +74,7 @@ func ProjectableKeys(keys []string) []string {
 // projection) and returns the whitelisted top-level keys. Denied
 // whitelist entries and an unusable statusLine produce warnings — key
 // names only, never values. A parse
-// error is actionable and never echoes file content; callers that must
-// not fail the session demote it to a warning and an empty projection.
+// error is fatal for managed sessions and never echoes file content.
 func Project(path string, keys []string) (projection map[string]any, warnings []string, err error) {
 	data, err := os.ReadFile(path)
 	switch {
@@ -102,12 +87,20 @@ func Project(path string, keys []string) (projection map[string]any, warnings []
 		return nil, nil, fmt.Errorf("%s is larger than %d bytes", path, maxSettingsSize)
 	}
 	var host map[string]any
-	if err := json.Unmarshal(data, &host); err != nil || host == nil {
+	if err := json.Unmarshal(data, &host); err != nil {
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			line, col := jsonPosition(data, syntax.Offset)
+			return nil, nil, fmt.Errorf("cannot parse %s:%d:%d as JSON", path, line, col)
+		}
+		return nil, nil, fmt.Errorf("cannot parse %s as JSON", path)
+	}
+	if host == nil {
 		return nil, nil, fmt.Errorf("cannot parse %s as a JSON object", path)
 	}
 	projection = map[string]any{}
 	for _, k := range keys {
-		if deniedKeys[k] {
+		if DeniedKey(k) {
 			warnings = append(warnings, fmt.Sprintf("session.claude_settings key %q is reserved by Agentbox and is not projected", k))
 			continue
 		}
@@ -124,6 +117,19 @@ func Project(path string, keys []string) (projection map[string]any, warnings []
 		projection[k] = v
 	}
 	return projection, warnings, nil
+}
+
+func jsonPosition(data []byte, offset int64) (int, int) {
+	line, col := 1, 1
+	for i := int64(0); i < offset && i < int64(len(data)); i++ {
+		if data[i] == '\n' {
+			line++
+			col = 1
+		} else {
+			col++
+		}
+	}
+	return line, col
 }
 
 // checkStatusLine rejects a statusLine whose command's first token names

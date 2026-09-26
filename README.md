@@ -16,3 +16,11 @@
 进行中的实施计划放在 `docs/plans/`,例如 [260926-workspace-grants.md](docs/plans/260926-workspace-grants.md)(workspace grants 与容器内 sudo)、[260925-agent-config-passthrough.md](docs/plans/260925-agent-config-passthrough.md)(Claude/Codex 配置与附属文件透传)。
 
 实现者应先读 `00`,再按 `00` 第 8 节的开发顺序逐个模块阅读对应文档。
+
+## 使用
+
+`make install` 会安装 CLI 和 shim，并在首次安装时生成注释形式的全局配置模板；再次安装不会覆盖已编辑的配置。用 `agentbox config path` 查看路径，编辑后运行 `agentbox config check`。`agentbox config show` 会显示生效配置及默认值或文件来源。
+
+在工作目录执行 `agentbox manage .` 会登记 workspace 并生成 grant 模板。需要额外挂载或设备时，在首次运行前编辑输出的 grant 文件。已有容器的 grant 变更需运行 `agentbox recreate`。
+
+managed 会话遇到配置错误会以状态码 95 退出，并提示 `agentbox config check` 或 `agentbox inspect`。未登记的目录仍运行宿主 CLI。用 `agentbox logs --last` 查看最近调用，`agentbox logs <exec-id>` 查看详情，`agentbox logs -f` 跟随 AionUI 等后台调用。

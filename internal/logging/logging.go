@@ -8,11 +8,13 @@ package logging
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
@@ -51,7 +53,14 @@ type Event struct {
 	DroppedEnv            []string `json:"droppedEnv,omitempty"`            // names of loopback proxy vars withheld; never values
 	CodexCredentialSource string   `json:"codexCredentialSource,omitempty"` // env|host; never the endpoint or key
 	ConfigSkipped         []string `json:"configSkipped,omitempty"`         // Claude settings keys not applied (caller --settings won); names only
-	ConfigWarnings        []string `json:"configWarnings,omitempty"`        // reserved/dropped/unusable config keys; names and reasons, never values
+	Error                 string   `json:"error,omitempty"`
+	Notices               []Notice `json:"notices,omitempty"`
+	OptionalMissing       []string `json:"optionalMissing,omitempty"`
+}
+
+type Notice struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 // safeValueFlags are the only flags whose values may be recorded in
@@ -128,17 +137,43 @@ func Append(e Event) error {
 	if e.Time == "" {
 		e.Time = time.Now().Format(time.RFC3339)
 	}
+	e.Error = Redact(e.Error)
 	line, err := json.Marshal(e)
 	if err != nil {
 		return err
 	}
-	if len(line) > maxLineBytes {
+	if len(line) >= maxLineBytes {
 		// Keep the line under the atomic-append limit; argShape is the
 		// only field that can plausibly blow it.
 		e.ArgShape = nil
 		if line, err = json.Marshal(e); err != nil {
 			return err
 		}
+	}
+	if len(line) >= maxLineBytes {
+		e.Error = "[truncated]"
+		e.Notices = nil
+		e.ConfigSkipped = nil
+		e.DroppedEnv = nil
+		e.OptionalMissing = nil
+		if line, err = json.Marshal(e); err != nil {
+			return err
+		}
+	}
+	if len(line) >= maxLineBytes {
+		// Extremely long paths or CLI names can still exceed the limit.
+		// Retain identity and outcome while bounding every free-form field.
+		e.Cwd = truncate(e.Cwd, 256)
+		e.Workspace = truncate(e.Workspace, 256)
+		e.Container = truncate(e.Container, 128)
+		e.Reason = truncate(e.Reason, 128)
+		e.CLI = truncate(e.CLI, 64)
+		if line, err = json.Marshal(e); err != nil {
+			return err
+		}
+	}
+	if len(line) >= maxLineBytes {
+		return fmt.Errorf("log record exceeds %d bytes", maxLineBytes)
 	}
 
 	path := paths.LogFile()
@@ -155,6 +190,28 @@ func Append(e Event) error {
 	defer f.Close()
 	_, err = f.Write(append(line, '\n'))
 	return err
+}
+
+// Redact removes credential values inherited by the logging process.
+func Redact(message string) string {
+	for _, entry := range os.Environ() {
+		name, value, _ := strings.Cut(entry, "=")
+		name = strings.ToUpper(name)
+		if value != "" && (strings.Contains(name, "KEY") || strings.Contains(name, "TOKEN") || strings.Contains(name, "SECRET") || strings.Contains(name, "PASSWORD")) {
+			message = strings.ReplaceAll(message, value, "<redacted>")
+		}
+	}
+	return message
+}
+
+func truncate(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	for limit > 0 && !utf8.ValidString(s[:limit]) {
+		limit--
+	}
+	return s[:limit] + "…"
 }
 
 // rotate shifts agentbox.jsonl.N aside and moves the current file to .1.

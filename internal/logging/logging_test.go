@@ -66,3 +66,25 @@ func TestAppendWritesLine(t *testing.T) {
 		t.Errorf("bad record: %+v", decoded)
 	}
 }
+
+func TestAppendBoundsLargeError(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	e := Event{Event: "reject", CLI: "claude", Reason: "config", ExecID: "abc", Error: strings.Repeat("x", 10000)}
+	if err := Append(e); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "agentbox", "logs", "agentbox.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) >= maxLineBytes {
+		t.Fatalf("record %d bytes", len(data))
+	}
+	var got Event
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ExecID != "abc" || got.Error != "[truncated]" {
+		t.Fatalf("record lost identity: %+v", got)
+	}
+}

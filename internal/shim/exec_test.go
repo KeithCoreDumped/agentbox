@@ -565,7 +565,7 @@ func TestManagedCodexBridgeFailsBeforeStart(t *testing.T) {
 			ws, _, _, _, stubDir := setupManaged(t, &h)
 			env := append([]string{"AGENTBOX_TEST_ROLE=codex", "CODEX_HOME=" + t.TempDir()}, tc.env...)
 			stdout, stderr, code := h.runCwd(t, ws, []string{"codex", "app-server"}, env...)
-			if code != 92 || stdout != "" || !strings.Contains(stderr, tc.want) {
+			if code != 95 || stdout != "" || !strings.Contains(stderr, tc.want) {
 				t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
 			}
 			if strings.Contains(stderr, "sk-x") {
@@ -642,9 +642,8 @@ func TestManagedClaudeSettingsCallerWins(t *testing.T) {
 	if code != 0 || !strings.Contains(stdout, "in-container") {
 		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
 	}
-	if !strings.Contains(stderr, "caller passed --settings") ||
-		!strings.Contains(stderr, "(model, statusLine, theme)") {
-		t.Fatalf("missing yield warning: %s", stderr)
+	if strings.Contains(stderr, "caller passed --settings") {
+		t.Fatalf("piped mode must keep notices off stderr: %s", stderr)
 	}
 	execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
 	if err != nil {
@@ -661,9 +660,8 @@ func TestManagedClaudeSettingsCallerWins(t *testing.T) {
 	}
 }
 
-// TestManagedClaudeSettingsBadJSONDoesNotBlock: a broken host
-// settings.json must not refuse the session (design 02 §8.3).
-func TestManagedClaudeSettingsBadJSONDoesNotBlock(t *testing.T) {
+// A broken host settings file is a config error before docker exec.
+func TestManagedClaudeSettingsBadJSONBlocks(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
 	ws, _, _, name, stubDir := setupManaged(t, &h)
 	settingsDir := filepath.Join(h.home, ".claude")
@@ -676,18 +674,14 @@ func TestManagedClaudeSettingsBadJSONDoesNotBlock(t *testing.T) {
 	}
 
 	stdout, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"})
-	if code != 0 || !strings.Contains(stdout, "in-container") {
+	if code != 95 || stdout != "" {
 		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
 	}
-	if !strings.Contains(stderr, "cannot parse") || !strings.Contains(stderr, "projection not applied") {
-		t.Fatalf("want parse warning, got stderr: %s", stderr)
+	if !strings.Contains(stderr, "cannot parse") {
+		t.Fatalf("want parse error, got stderr: %s", stderr)
 	}
-	execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(execArgs), "--settings") {
-		t.Fatalf("broken host settings must not inject --settings:\n%s", execArgs)
+	if _, err := os.Stat(filepath.Join(stubDir, "execargs")); err == nil {
+		t.Fatal("docker exec ran despite invalid settings")
 	}
 	matches, err := filepath.Glob(filepath.Join(
 		h.home, "state", "agentbox", "run", name, "exec", "*.claude-settings.json"))
@@ -719,8 +713,8 @@ func TestManagedClaudeSettingsCallerWinsDespiteBadJSON(t *testing.T) {
 	if strings.Contains(stderr, "cannot parse") {
 		t.Fatalf("caller --settings must not read host settings: %s", stderr)
 	}
-	if !strings.Contains(stderr, "caller passed --settings") {
-		t.Fatalf("missing yield warning: %s", stderr)
+	if strings.Contains(stderr, "caller passed --settings") {
+		t.Fatalf("piped mode must keep notices off stderr: %s", stderr)
 	}
 	execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
 	if err != nil {
@@ -731,10 +725,8 @@ func TestManagedClaudeSettingsCallerWinsDespiteBadJSON(t *testing.T) {
 	}
 }
 
-// TestManagedClaudeDeniedKeysStayOffStderr: reserved whitelist keys and
-// a dropped statusLine are logged, not printed on the CLI's stderr
-// (design 03 §2.2).
-func TestManagedClaudeDeniedKeysStayOffStderr(t *testing.T) {
+// Reserved whitelist keys invalidate config before a managed session.
+func TestManagedClaudeDeniedKeysFailConfig(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
 	ws, _, _, _, _ := setupManaged(t, &h)
 	settingsDir := filepath.Join(h.home, ".claude")
@@ -756,19 +748,18 @@ func TestManagedClaudeDeniedKeysStayOffStderr(t *testing.T) {
 	}
 
 	stdout, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"})
-	if code != 0 || !strings.Contains(stdout, "in-container") {
+	if code != 95 || stdout != "" {
 		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
 	}
-	if strings.Contains(stderr, "reserved") || strings.Contains(stderr, "statusLine") {
-		t.Fatalf("static config warnings must not reach CLI stderr: %s", stderr)
+	if !strings.Contains(stderr, "reserved") || !strings.Contains(stderr, "env") {
+		t.Fatalf("config error missing reserved key: %s", stderr)
 	}
 	data, err := os.ReadFile(h.logFile())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "configWarnings") ||
-		!strings.Contains(string(data), "env") {
-		t.Fatalf("denied keys must be logged: %s", data)
+	if !strings.Contains(string(data), "config") {
+		t.Fatalf("config rejection must be logged: %s", data)
 	}
 	if strings.Contains(string(data), "/host/ccstatusline") {
 		t.Fatalf("statusLine command value leaked into log: %s", data)
@@ -819,7 +810,7 @@ func writeAuxConfig(t *testing.T, h *helperEnv) (hostFile string) {
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfg := "[[session.files]]\nhost = \"~/cc.json\"\nguest = \"cc.json\"\n"
+	cfg := "[[session.files]]\nhost = \"~/cc.json\"\nguest = \"cc.json\"\noptional = true\n"
 	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -886,8 +877,11 @@ func TestManagedAuxOldWrapperKeepsMarker(t *testing.T) {
 	}
 
 	_, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"})
-	if code != 0 || !strings.Contains(stderr, "container agentbox-exec aux protocol 0") {
-		t.Fatalf("exit %d, missing old-wrapper warning: %s", code, stderr)
+	if code != 0 || strings.Contains(stderr, "aux protocol") {
+		t.Fatalf("exit %d, unexpected pipe warning: %s", code, stderr)
+	}
+	if data, err := os.ReadFile(h.logFile()); err != nil || !strings.Contains(string(data), "aux-protocol") {
+		t.Fatalf("missing old-wrapper notice in log: %s (%v)", data, err)
 	}
 	if err := os.Remove(hostFile); err != nil {
 		t.Fatal(err)

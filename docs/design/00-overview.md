@@ -106,6 +106,9 @@ image/
 > Prefer explicit workspace policy over guessing user intent.
 > Prefer short-lived processes over a global daemon.
 > Prefer simple local isolation over security architecture that damages normal development flexibility.
+> Prefer failing loudly over silently falling back.
+
+最后一条的含义:用户写下的配置无效时直接失败并说明原因,不回退到默认值、不跳过继续运行;配置有效但功能降级或容器落后于配置时,以提示告知用户(`03` 第 6 节),不静默吞掉。
 
 新功能若明显扩大边界,先确认它究竟属于 Agentbox,还是应由 AionUI、Docker、coding CLI 或独立工具负责。
 
@@ -139,6 +142,8 @@ grant 以 per-workspace 文件形式存放在宿主 `~/.config/agentbox/workspac
 cd ~/src/demo-app
 agentbox manage .
 ```
+
+`manage` 只登记 workspace 并生成带说明的 grant 模板(`02` 第 15.1 节),不创建容器。需要额外挂载或设备时,用户在首次使用前编辑该文件;不需要时无须任何操作。容器在首次 managed 调用(或 `agentbox start`)时按当时的 grant 创建。未 manage 的目录不受影响,始终运行宿主 CLI。
 
 之后用户照常从 Finder 启动 AionUI,打开 `/Users/alice/src/demo-app`,选择 Claude 或 Codex。Agentbox 自动:
 
@@ -202,6 +207,10 @@ agentbox image pull          # 预热镜像,避免首个会话超时
 
 ### Logging
 * 每次 invocation 有 host 侧记录;默认不含 prompt、源码、stdout/stderr、secret。
+* 失败的 invocation 可经 `agentbox logs <exec-id>` 查到原因与修复建议。
+
+### 配置
+* `config.toml` 或 grant 文件无效(语法错误、未知键、规则不满足)时 managed 调用直接失败,不回退默认值;未 manage 的目录不受影响。
 
 ---
 

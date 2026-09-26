@@ -611,8 +611,8 @@ func TestEnsureOldWrapperKeepsContainer(t *testing.T) {
 	if !created || c.Name != name {
 		t.Fatalf("Ensure = %v, created=%v", c, created)
 	}
-	if !strings.Contains(progress.String(), "agentbox image update") {
-		t.Fatalf("progress = %q", progress.String())
+	if _, err := os.Stat(filepath.Join(paths.RunDir(name), "sudo-unavailable")); err != nil {
+		t.Fatalf("sudo-unavailable marker missing: %v", err)
 	}
 	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
 	if strings.Contains(string(calls), "rm ") {

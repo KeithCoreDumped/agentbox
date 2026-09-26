@@ -34,6 +34,7 @@ install: build
 	install -m 0755 $(BIN)/agentbox $(BIN_DIR)/agentbox
 	ln -sf $(BIN_DIR)/agentbox $(SHIM_DIR)/claude
 	ln -sf $(BIN_DIR)/agentbox $(SHIM_DIR)/codex
+	$(BIN_DIR)/agentbox config init
 	@echo "Add $(SHIM_DIR) early in your login-shell PATH."
 
 uninstall:

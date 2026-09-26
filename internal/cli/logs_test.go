@@ -1,0 +1,70 @@
+package cli
+
+import (
+	"bytes"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/KeithCoreDumped/agentbox/internal/logging"
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
+)
+
+func TestLogsFilterAndDetail(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	for _, e := range []logging.Event{
+		{Event: "passthrough", CLI: "claude", Mode: "host", Reason: "no-match", ExecID: "first", Workspace: "/a"},
+		{Event: "reject", CLI: "claude", Mode: "managed", Reason: "workspace-match", ExecID: "second", Workspace: "/b", Error: "invalid config", ErrorCategory: stringPtr("config")},
+	} {
+		if err := logging.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, errb bytes.Buffer
+	if code := cmdLogs([]string{"second", "--json"}, &out, &errb); code != 0 || !strings.Contains(out.String(), `"execId":"second"`) || strings.Contains(out.String(), `"execId":"first"`) {
+		t.Fatalf("filtered JSON: %d %s %s", code, out.String(), errb.String())
+	}
+	out.Reset()
+	if code := cmdLogs([]string{"--last", "--errors"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "run `agentbox config check`") {
+		t.Fatalf("detail: %d %s %s", code, out.String(), errb.String())
+	}
+}
+
+func stringPtr(s string) *string { return &s }
+
+func TestLogsReadRotatedFiles(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	if err := logging.Append(logging.Event{Event: "passthrough", ExecID: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(paths.LogFile(), paths.LogFile()+".1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := logging.Append(logging.Event{Event: "reject", ExecID: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := readLogs()
+	if err != nil || len(lines) != 2 || lines[0].event.ExecID != "old" || lines[1].event.ExecID != "new" {
+		t.Fatalf("rotated logs: %#v (%v)", lines, err)
+	}
+}
+
+func TestLogAdviceConfigSources(t *testing.T) {
+	cat := "config"
+	for _, tc := range []struct{ message, want string }{
+		{"workspace grant: /tmp/workspaces/project.toml: unknown key mounts", "agentbox inspect"},
+		{"/tmp/codex/config.toml selects a profile; profile-based provider switching is not supported", "agentbox doctor"},
+		{"/tmp/agentbox/config.toml:2: unknown key image.tagg", "agentbox config check"},
+	} {
+		got := logAdvice(logging.Event{ErrorCategory: &cat, Error: tc.message})
+		if !strings.Contains(got, tc.want) {
+			t.Errorf("%q: got %q, want %q", tc.message, got, tc.want)
+		}
+	}
+	for _, tc := range []struct{ code, want string }{{"aux-protocol", "agentbox recreate"}, {"grant-error", "agentbox inspect"}, {"dropped-proxy", "proxy"}} {
+		got := logAdvice(logging.Event{Notices: []logging.Notice{{Code: tc.code}}})
+		if !strings.Contains(got, tc.want) {
+			t.Errorf("%s: got %q", tc.code, got)
+		}
+	}
+}

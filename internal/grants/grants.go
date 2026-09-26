@@ -120,8 +120,20 @@ type deviceTOML struct {
 // canonical is the workspace path the file must name.
 func Parse(data []byte, canonical string) (Grant, error) {
 	var f fileTOML
-	if err := toml.Unmarshal(data, &f); err != nil {
-		return Grant{}, fmt.Errorf("parsing grant file: %w", err)
+	md, err := toml.Decode(string(data), &f)
+	if err != nil {
+		var parse toml.ParseError
+		if errors.As(err, &parse) {
+			return Grant{}, fmt.Errorf("invalid TOML at line %d, column %d", parse.Position.Line, parse.Position.Col)
+		}
+		return Grant{}, fmt.Errorf("invalid grant value type")
+	}
+	if keys := md.Undecoded(); len(keys) > 0 {
+		var problems []string
+		for _, key := range keys {
+			problems = append(problems, "unknown grant key "+key.String())
+		}
+		return Grant{}, errors.New(strings.Join(problems, "; "))
 	}
 	if f.Workspace != canonical {
 		return Grant{}, fmt.Errorf("workspace field %q does not match %s", f.Workspace, canonical)
