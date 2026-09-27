@@ -293,6 +293,10 @@ func logAdvice(e logging.Event) string {
 		switch n.Code {
 		case "stale-grant", "stale-image", "aux-protocol":
 			return "run `agentbox recreate`"
+		case "legacy-shared-home":
+			return "run `agentbox recreate` to use isolated HOME; old history will not carry over"
+		case "home-error":
+			return "run `agentbox doctor`"
 		case "grant-error":
 			return "run `agentbox inspect`"
 		case "statusline-dropped":

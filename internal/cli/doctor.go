@@ -21,6 +21,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/grokbridge"
+	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
@@ -240,6 +241,9 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 		d.fail("host user: %v", hostErr)
 	}
 	d.workspaceGrants(cfg, imagePresent, hostHome)
+
+	d.begin("Home")
+	d.homeVolume(cfg, imagePresent)
 
 	// 11. Loopback proxies are withheld from managed sessions (design 03
 	// §2.2): the container would reach its own loopback, not the host
@@ -583,6 +587,83 @@ func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool, hostHome 
 		}
 		d.warn("orphan grant file %s (no matching managed workspace)", filepath.Join(paths.WorkspacesConfigDir(), f.Name()))
 	}
+}
+
+func (d *doctor) homeVolume(cfg config.Config, imagePresent bool) {
+	if v, err := container.DockerVersion(); err == nil && !homes.DockerSupportsSubpath(v) {
+		d.fail("docker engine %s does not support volume-subpath (need 26.1+)", v)
+	}
+	labels, err := container.HomeVolumeInfo()
+	switch {
+	case container.IsHomeVolumeAbsent(err):
+		d.ok("home volume %s not created yet", homes.VolumeName)
+	case err != nil:
+		d.fail("home volume: %v", err)
+		return
+	default:
+		if err := homes.CheckVolumeLabels(labels); err != nil {
+			d.fail("%v", err)
+			return
+		}
+		d.ok("home volume %s layout %s", homes.VolumeName, homes.LayoutVersion)
+	}
+
+	infos, _ := container.List()
+	referenced := map[string]bool{}
+	for _, c := range infos {
+		for _, n := range container.HomeNotes(c) {
+			switch n {
+			case homes.NoteLegacy:
+				d.warn("container %s uses an old shared profile HOME; run `agentbox recreate` to use isolated HOME; old history will not carry over", c.Name)
+			case homes.NoteError:
+				d.fail("container %s HOME layout is invalid", c.Name)
+			}
+		}
+		if c.HomeID() != "" {
+			referenced[c.HomeID()] = true
+		}
+	}
+
+	if !imagePresent {
+		d.ok("named volume %s is not protected from docker volume prune --all", homes.VolumeName)
+		return
+	}
+	ents, err := container.ListHomeEntries(cfg.Image.Tag)
+	if err != nil {
+		if !container.IsHomeVolumeAbsent(err) {
+			d.warn("cannot list HOME directories: %v", err)
+		}
+		d.ok("named volume %s is not protected from docker volume prune --all", homes.VolumeName)
+		return
+	}
+	registry, _ := workspace.Entries()
+	roots := map[string]string{}
+	for root, e := range registry {
+		roots[root] = e.Profile
+	}
+	for _, e := range ents {
+		if e.Error != "" {
+			d.fail("homes/%s: %s", e.ID, e.Error)
+			continue
+		}
+		if !e.Home {
+			d.fail("homes/%s/home is missing or invalid", e.ID)
+			continue
+		}
+		kind := homes.ClassifyEntry(e, roots, referenced[e.ID], func(p string) bool {
+			_, err := os.Stat(p)
+			return err == nil
+		})
+		switch kind {
+		case homes.OrphanUnmanaged:
+			d.warn("home-orphan homes/%s workspace %s is not managed", e.ID, e.Identity.Workspace)
+		case homes.OrphanPathGone:
+			d.warn("home-orphan homes/%s path %s no longer exists", e.ID, e.Identity.Workspace)
+		case homes.OrphanNoContainer:
+			d.warn("homes/%s has no container; data is kept until `agentbox home rm` or docker volume prune", e.ID)
+		}
+	}
+	d.ok("named volume %s is not protected from docker volume prune --all", homes.VolumeName)
 }
 
 func (d *doctor) grantWorkspace(cfg config.Config, root, path string, g grants.Grant, gerr error, c container.Info, hasContainer, imagePresent bool, glibc *glibcCheck) {

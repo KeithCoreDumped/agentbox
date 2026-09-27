@@ -14,6 +14,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/logging"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
@@ -41,6 +42,7 @@ Usage:
   agentbox grant init [PATH]   create a workspace grant template
   agentbox logs               show execution logs
   agentbox doctor             check environment health
+  agentbox home ...           workspace CLI HOME volume (list, export, backup)
   agentbox version            print version
   agentbox help               show this help
 `
@@ -87,6 +89,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdGrant(args[1:], stdout, stderr)
 	case "logs":
 		return cmdLogs(args[1:], stdout, stderr)
+	case "home":
+		return cmdHome(args[1:], stdout, stderr)
 	// Hidden internal entrypoints spawned detached by the container
 	// provisioning path (design 03 §4); never user-facing.
 	case "__reaper-spawn", "__reaper":
@@ -141,6 +145,10 @@ func cmdManage(args []string, stdout, stderr io.Writer) int {
 	}
 	if workspace.Covers(canonical, home) {
 		fmt.Fprintf(stderr, "Agentbox: workspace %s covers host HOME %s\n", canonical, home)
+		return 1
+	}
+	if homes.CoversCLIState(canonical, home) {
+		fmt.Fprintf(stderr, "Agentbox: workspace %s covers CLI state under %s\n", canonical, home)
 		return 1
 	}
 	if dirs := platform.DockerShareableDirs(); len(dirs) > 0 && !underAny(canonical, dirs) {
@@ -220,6 +228,7 @@ func cmdUnmanage(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stdout, "unmanaged %s\n", key)
+	fmt.Fprintf(stderr, "agentbox: %s\n", homes.PruneWarning)
 	return 0
 }
 
@@ -258,6 +267,37 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 	// containers stale; "" when docker/the image is unavailable, in
 	// which case only the tag comparison applies.
 	currentDigest := container.ImageDigest(cfg.Image.Tag)
+	homeEntries, _ := container.ListHomeEntries(cfg.Image.Tag)
+	homeByID := map[string]homes.Entry{}
+	registryProfiles := map[string]string{}
+	referencedHomes := map[string]bool{}
+	for root, entry := range entries {
+		registryProfiles[root] = entry.Profile
+	}
+	for _, c := range infos {
+		if c.HomeID() != "" {
+			referencedHomes[c.HomeID()] = true
+		}
+	}
+	for _, entry := range homeEntries {
+		homeByID[entry.ID] = entry
+	}
+	homeNote := func(id string) string {
+		entry, ok := homeByID[id]
+		if !ok {
+			return ""
+		}
+		if entry.Error != "" || !entry.Home {
+			return homes.NoteError
+		}
+		switch homes.ClassifyEntry(entry, registryProfiles, referencedHomes[id], pathExists) {
+		case homes.OrphanUnmanaged, homes.OrphanPathGone:
+			return homes.NoteOrphan
+		case homes.OrphanNoContainer:
+			return "home-retained"
+		}
+		return ""
+	}
 
 	roots := make([]string, 0, len(entries))
 	for root := range entries {
@@ -269,17 +309,22 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintln(tw, "WORKSPACE\tPROFILE\tCONTAINER\tSTATE\tNOTE")
 	for _, root := range roots {
 		e := entries[root]
+		id := workspace.ID(root, e.Profile)
 		name, state := "-", "-"
 		var notes []string
-		if c, ok := byID[workspace.ID(root, e.Profile)]; ok {
+		if c, ok := byID[id]; ok {
 			name, state = c.Name, c.State
 			if cfgErr == nil {
 				notes = append(notes, staleNote(c, cfg, currentDigest)...)
 			}
 			notes = append(notes, grantNotes(c)...)
+			notes = append(notes, container.HomeNotes(c)...)
 			delete(byID, c.WorkspaceID())
 		} else {
 			notes = append(notes, grantFileNotes(root, e.Profile)...)
+		}
+		if note := homeNote(id); note != "" {
+			notes = append(notes, note)
 		}
 		notes = append(notes, pathNote(root))
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", root, e.Profile, name, state, joinNotes(notes))
@@ -296,8 +341,27 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 			notes = append(notes, staleNote(c, cfg, currentDigest)...)
 		}
 		notes = append(notes, grantNotes(c)...)
+		notes = append(notes, container.HomeNotes(c)...)
+		if note := homeNote(c.WorkspaceID()); note != "" {
+			notes = append(notes, note)
+		}
 		notes = append(notes, pathNote(c.Workspace()))
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", c.Workspace(), c.Profile(), c.Name, c.State, joinNotes(notes))
+	}
+	for _, entry := range homeEntries {
+		if entry.Error == "" {
+			managedProfile, managed := registryProfiles[entry.Identity.Workspace]
+			if (managed && workspace.ID(entry.Identity.Workspace, managedProfile) == entry.ID) || referencedHomes[entry.ID] {
+				continue
+			}
+		}
+		if note := homeNote(entry.ID); note != "" {
+			location := entry.Identity.Workspace
+			if location == "" {
+				location = "homes/" + entry.ID
+			}
+			fmt.Fprintf(tw, "%s\t%s\t-\tretained\t%s\n", location, entry.Identity.Profile, note)
+		}
 	}
 	tw.Flush()
 	return 0
@@ -415,8 +479,16 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 	switch {
 	case err != nil:
 		fmt.Fprintf(tw, "container:\tunknown (docker error: %v)\n", err)
+		fmt.Fprintf(tw, "home layout:\t%s\n", homes.LayoutVersion)
+		fmt.Fprintf(tw, "home volume:\t%s\n", homes.VolumeName)
+		fmt.Fprintf(tw, "home subpath:\t%s\n", homes.HomeRel(id))
+		fmt.Fprintf(tw, "home backup:\t%s\n", homes.PruneWarning)
 	case c == nil:
 		fmt.Fprintf(tw, "container:\tnot created\n")
+		fmt.Fprintf(tw, "home layout:\t%s\n", homes.LayoutVersion)
+		fmt.Fprintf(tw, "home volume:\t%s\n", homes.VolumeName)
+		fmt.Fprintf(tw, "home subpath:\t%s\n", homes.HomeRel(id))
+		fmt.Fprintf(tw, "home backup:\t%s\n", homes.PruneWarning)
 	default:
 		fmt.Fprintf(tw, "container id:\t%s\n", c.ID)
 		fmt.Fprintf(tw, "container state:\t%s\n", c.State)
@@ -429,9 +501,26 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 		if cfgErr == nil {
 			stale = staleNote(*c, cfg, container.ImageDigest(cfg.Image.Tag))
 		}
-		if notes := joinNotes(append(append(stale, grantNotes(*c)...), pathNote(root))); notes != "" {
+		if notes := joinNotes(append(append(append(stale, grantNotes(*c)...), container.HomeNotes(*c)...), pathNote(root))); notes != "" {
 			fmt.Fprintf(tw, "notes:\t%s\n", notes)
 		}
+		layout := c.HomeLayout()
+		if layout == "" {
+			layout = "legacy-shared-home (" + homes.LegacyVolumeName(entry.Profile) + ")"
+		}
+		fmt.Fprintf(tw, "home layout:\t%s\n", layout)
+		if c.HomeVolume() != "" {
+			fmt.Fprintf(tw, "home volume:\t%s\n", c.HomeVolume())
+		} else {
+			fmt.Fprintf(tw, "home volume:\t%s\n", homes.LegacyVolumeName(entry.Profile))
+		}
+		if c.HomeID() != "" {
+			fmt.Fprintf(tw, "home id:\t%s\n", c.HomeID())
+		}
+		if c.HomeLayout() == homes.LayoutVersion {
+			fmt.Fprintf(tw, "home subpath:\t%s\n", homes.HomeRel(id))
+		}
+		fmt.Fprintf(tw, "home backup:\t%s\n", homes.PruneWarning)
 	}
 	tw.Flush()
 	return 0
@@ -553,6 +642,7 @@ func cmdRm(args []string, stdout, stderr io.Writer) int {
 	}
 	_ = os.RemoveAll(paths.RunDir(c.Name))
 	fmt.Fprintf(stdout, "removed %s\n", c.Name)
+	fmt.Fprintf(stderr, "agentbox: CLI history is kept in %s; %s\n", homes.VolumeName, homes.PruneWarning)
 	return 0
 }
 

@@ -24,6 +24,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/metadata"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
@@ -43,6 +44,9 @@ const (
 	LabelImageDigest  = "agentbox.image-digest"
 	LabelGrantsDigest = "agentbox.grants-digest"
 	LabelCreatedBy    = "agentbox.created-by"
+	LabelHomeLayout   = homes.LabelHomeLayout
+	LabelHomeVolume   = homes.LabelHomeVolume
+	LabelHomeID       = homes.LabelHomeID
 )
 
 // ErrActiveExec is returned by Recreate when an exec-id flock is still
@@ -59,11 +63,12 @@ var ErrDockerNotFound = errors.New("docker CLI not found in PATH")
 
 // Info is one agentbox container discovered via docker inspect.
 type Info struct {
-	ID     string
-	Name   string
-	Image  string
-	State  string // created | running | exited | ...
-	Labels map[string]string
+	ID         string
+	Name       string
+	Image      string
+	State      string // created | running | exited | ...
+	Labels     map[string]string
+	HostMounts []homes.Mount
 }
 
 // WorkspaceID returns the container's discovery key ("" for foreign
@@ -88,6 +93,16 @@ func (i Info) GrantsDigest() string {
 	}
 	return grants.EmptyDigest()
 }
+
+// HomeLayout is the HOME volume layout recorded at create. Empty means
+// the pre-isolation shared profile volume.
+func (i Info) HomeLayout() string { return i.Labels[LabelHomeLayout] }
+
+// HomeVolume is the named volume mounted as HOME.
+func (i Info) HomeVolume() string { return i.Labels[LabelHomeVolume] }
+
+// HomeID is the workspace ID whose volume subdirectory is mounted.
+func (i Info) HomeID() string { return i.Labels[LabelHomeID] }
 
 // Find returns the container carrying label agentbox.workspace-id=id,
 // or nil when none exists. Discovery is by label, not name, so a user's
@@ -153,6 +168,20 @@ type inspectContainer struct {
 		Image  string            `json:"Image"`
 		Labels map[string]string `json:"Labels"`
 	} `json:"Config"`
+	HostConfig struct {
+		Mounts []inspectMount `json:"Mounts"`
+		Binds  []string       `json:"Binds"`
+	} `json:"HostConfig"`
+}
+
+type inspectMount struct {
+	Type          string `json:"Type"`
+	Source        string `json:"Source"`
+	Target        string `json:"Target"`
+	VolumeOptions *struct {
+		NoCopy  bool   `json:"NoCopy"`
+		Subpath string `json:"Subpath"`
+	} `json:"VolumeOptions"`
 }
 
 func inspect(ids []string) ([]Info, error) {
@@ -171,14 +200,28 @@ func inspect(ids []string) ([]Info, error) {
 			labels = map[string]string{}
 		}
 		infos = append(infos, Info{
-			ID:     c.ID,
-			Name:   strings.TrimPrefix(c.Name, "/"),
-			Image:  c.Config.Image,
-			State:  c.State.Status,
-			Labels: labels,
+			ID:         c.ID,
+			Name:       strings.TrimPrefix(c.Name, "/"),
+			Image:      c.Config.Image,
+			State:      c.State.Status,
+			Labels:     labels,
+			HostMounts: hostMounts(c.HostConfig.Mounts),
 		})
 	}
 	return infos, nil
+}
+
+func hostMounts(raw []inspectMount) []homes.Mount {
+	out := make([]homes.Mount, 0, len(raw))
+	for _, m := range raw {
+		hm := homes.Mount{Type: m.Type, Source: m.Source, Target: m.Target}
+		if m.VolumeOptions != nil {
+			hm.Subpath = m.VolumeOptions.Subpath
+			hm.NoCopy = m.VolumeOptions.NoCopy
+		}
+		out = append(out, hm)
+	}
+	return out
 }
 
 func runDocker(args ...string) ([]byte, error) {
@@ -242,12 +285,19 @@ func ensureLocked(root, profile, id, name, imageTag string, progress io.Writer) 
 	if err != nil {
 		return nil, false, err
 	}
-	if c != nil && c.Running() {
-		startReaper(c.Name, progress)
-		return c, false, nil
-	}
-
 	if c != nil {
+		if err := checkExistingHome(*c, id); err != nil {
+			return nil, false, err
+		}
+		if c.HomeLayout() == homes.LayoutVersion {
+			if err := statWorkspaceHome(root, profile, id, imageTag); err != nil {
+				return nil, false, err
+			}
+		}
+		if c.Running() {
+			startReaper(c.Name, progress)
+			return c, false, nil
+		}
 		// Stopped: refresh container.json, then start (design 02 §9).
 		if err := writeRunMetadata(paths.RunDir(c.Name), root, profile, id, imageTag); err != nil {
 			return nil, false, err
@@ -287,6 +337,17 @@ func createLocked(root, profile, id, name, imageTag string, g grants.Grant, prog
 	if err != nil {
 		return nil, false, err
 	}
+	if homes.CoversCLIState(root, home) {
+		return nil, false, fmt.Errorf("workspace %s covers CLI state under %s", root, home)
+	}
+	for _, m := range g.Mounts {
+		if homes.CoversCLIState(m.Path, home) {
+			return nil, false, fmt.Errorf("grant mount %s covers CLI state under %s", m.Path, home)
+		}
+	}
+	if err := ensureWorkspaceHome(root, profile, id, imageTag); err != nil {
+		return nil, false, err
+	}
 	runDir := paths.RunDir(name)
 	if err := writeRunMetadata(runDir, root, profile, id, imageTag); err != nil {
 		return nil, false, err
@@ -324,6 +385,10 @@ func createLocked(root, profile, id, name, imageTag string, g grants.Grant, prog
 	}
 	if c == nil {
 		return nil, false, fmt.Errorf("container %s was created but could not be found", name)
+	}
+	if err := homes.CheckWorkspaceMounts(c.HostMounts, home, id); err != nil {
+		_ = Remove(name)
+		return nil, false, fmt.Errorf("home mount: %w", err)
 	}
 	startReaper(c.Name, progress)
 	return c, true, nil
@@ -367,6 +432,9 @@ func Recreate(root, profile, imageTag string, progress io.Writer) (*Info, error)
 			return nil, err
 		}
 		fmt.Fprintf(progress, "agentbox: recreating %s; packages installed inside the container with sudo will be lost\n", c.Name)
+		if c.HomeLayout() == "" || c.HomeLayout() != homes.LayoutVersion {
+			fmt.Fprintf(progress, "agentbox: old shared HOME history will not appear in the new container; remove the old %s volume separately when no old containers use it\n", homes.LegacyVolumeName(profile))
+		}
 		if err := Remove(c.ID); err != nil {
 			return nil, err
 		}
@@ -378,8 +446,12 @@ func Recreate(root, profile, imageTag string, progress io.Writer) (*Info, error)
 	return info, err
 }
 
-// heldExecLocks returns exec-id lock files under run/<container>/exec/
+// HeldExecLocks returns exec-id lock files under run/<container>/exec/
 // that are currently held by a live session.
+func HeldExecLocks(containerName string) ([]string, error) {
+	return heldExecLocks(containerName)
+}
+
 func heldExecLocks(containerName string) ([]string, error) {
 	dir := paths.RunExecDir(containerName)
 	entries, err := os.ReadDir(dir)
@@ -410,7 +482,7 @@ func heldExecLocks(containerName string) ([]string, error) {
 
 // createArgs builds the `docker create` invocation of design 02 §6:
 // --init for tini reaping, the full label set, fixed container env,
-// workspace + run-dir bind mounts, the per-profile home volume, and
+// workspace + run-dir bind mounts, the per-workspace HOME subpath, and
 // `sleep infinity` as the long-lived main process.
 func createArgs(name, root, profile, id, imageTag, digest, runDir, user, home string, g grants.Grant) []string {
 	project := workspace.Project(root)
@@ -426,6 +498,9 @@ func createArgs(name, root, profile, id, imageTag, digest, runDir, user, home st
 		{LabelImageDigest, digest},
 		{LabelGrantsDigest, grants.Digest(g)},
 		{LabelCreatedBy, "agentbox"},
+		{LabelHomeLayout, homes.LayoutVersion},
+		{LabelHomeVolume, homes.VolumeName},
+		{LabelHomeID, id},
 	} {
 		args = append(args, "--label", l[0]+"="+l[1])
 	}
@@ -450,7 +525,7 @@ func createArgs(name, root, profile, id, imageTag, digest, runDir, user, home st
 		// path, never /workspace (design 02 §1).
 		"-v", root+":"+root,
 		"-v", runDir+":"+paths.GuestRunDir,
-		"-v", "agentbox-home-"+profile+":"+home)
+		"--mount", homes.CreateMountSpec(home, id))
 	for _, m := range g.Mounts {
 		spec := m.Path + ":" + m.Path
 		if m.Mode == grants.MountModeRO {

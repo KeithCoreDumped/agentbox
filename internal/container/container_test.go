@@ -4,6 +4,7 @@ package container
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
@@ -117,7 +119,21 @@ func TestDockerMissing(t *testing.T) {
 // ensureStub is a stateful docker: the container appears in `ps`/`inspect`
 // only after `create` ran; create/start invocations are logged to a file
 // for assertion.
+const homesVolumeJSON = `[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]`
+
 func ensureStub(inspectJSON string) string {
+	var details []struct {
+		Config struct {
+			Labels map[string]string `json:"Labels"`
+		} `json:"Config"`
+	}
+	_ = json.Unmarshal([]byte(inspectJSON), &details)
+	entryJSON := "{}"
+	if len(details) > 0 {
+		l := details[0].Config.Labels
+		entry, _ := json.Marshal(homes.Entry{ID: l[LabelWorkspaceID], Identity: homes.NewIdentity(l[LabelWorkspace], l[LabelProfile], l[LabelWorkspaceID]), Home: true})
+		entryJSON = string(entry)
+	}
 	return `#!/bin/sh
 dir="$(dirname "$0")"
 case "$1" in
@@ -131,6 +147,16 @@ case "$1" in
     fi ;;
   image)
     if [ "$3" = "--format" ]; then echo "sha256:deadbeef"; fi ;;
+  version)
+    echo "27.1.0" ;;
+  volume)
+    echo "$@" >> "$dir/calls"
+    if [ "$2" = "inspect" ]; then
+      printf '%s\n' '` + homesVolumeJSON + `'
+    fi ;;
+  run)
+    echo "$@" >> "$dir/calls"
+    case " $* " in *" --home-stat "*) printf '%s\n' '` + entryJSON + `' ;; esac ;;
   create)
     echo "$@" >> "$dir/calls"; touch "$dir/created"; echo "cid123" ;;
   start)
@@ -145,8 +171,12 @@ exit 0
 }
 
 func ensureInspectJSON(name, id, root string) string {
-	return fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.workspace-id":"%s","agentbox.workspace":"%s","agentbox.profile":"default"}}}]`,
-		name, id, root)
+	_, home, err := platform.HostUser()
+	if err != nil {
+		home = "/home/test"
+	}
+	return fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.workspace-id":"%s","agentbox.workspace":"%s","agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+		name, id, root, id, home, homes.HomeRel(id))
 }
 
 func TestEnsureCreatesStartsAndReuses(t *testing.T) {
@@ -158,7 +188,9 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 	name := workspace.ContainerName(root, "default")
 	fakeDocker(t, ensureStub(ensureInspectJSON(name, id, root)))
 	hostUser, hostHome, err := platform.HostUser()
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	c, created, err := Ensure(root, "default", "ghcr.io/keithcoredumped/agentbox-base:dev", io.Discard)
 	if err != nil {
@@ -183,7 +215,7 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 		"--label agentbox.workspace-id=" + id,
 		"-v " + root + ":" + root,
 		"-v " + paths.RunDir(name) + ":" + paths.GuestRunDir,
-		"-v agentbox-home-default:" + hostHome,
+		"--mount " + homes.CreateMountSpec(hostHome, id),
 		"-e HOME=" + hostHome,
 		"-e USER=" + hostUser,
 		"ghcr.io/keithcoredumped/agentbox-base:dev sleep infinity",
@@ -405,6 +437,8 @@ func TestCreateArgsLayout(t *testing.T) {
 		"--label agentbox.workspace-id=id123",
 		"--label agentbox.image-digest=sha256:x",
 		"--label agentbox.grants-digest=" + grants.EmptyDigest(),
+		"--label agentbox.home-layout=" + homes.LayoutVersion,
+		"--label agentbox.home-volume=" + homes.VolumeName,
 		"-e HOME=/Users/alice",
 		"-e USER=alice",
 		"-e AGENTBOX_MANAGED=1",
@@ -412,7 +446,7 @@ func TestCreateArgsLayout(t *testing.T) {
 		"-e AGENTBOX_GUEST_PLATFORM=linux",
 		"-v /Users/alice/src/proj:/Users/alice/src/proj",
 		"-v /host/run/proj-managed-abc:" + paths.GuestRunDir,
-		"-v agentbox-home-default:/Users/alice",
+		"--mount " + homes.CreateMountSpec("/Users/alice", "id123"),
 		"img:tag sleep infinity",
 	} {
 		if !strings.Contains(joined, want) {
@@ -659,7 +693,7 @@ func TestRecreateInvalidGrantKeepsContainer(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
-	if strings.Contains(string(calls), "rm ") {
+	if strings.Contains(string(calls), "rm -f") {
 		t.Fatalf("invalid grant must not remove the container:\n%s", calls)
 	}
 	if _, err := os.Stat(filepath.Join(paths.RunDir(name), "container.json")); err != nil {

@@ -69,10 +69,12 @@ func main() {
 		os.Exit(killSession(args[1]))
 	case len(args) == 3 && args[0] == "--ensure-user":
 		os.Exit(ensureUserMain(args[1], args[2]))
+	case len(args) >= 1 && strings.HasPrefix(args[0], "--home-"):
+		os.Exit(homeMain(args))
 	case len(args) >= 1 && args[0] == "--":
 		os.Exit(runWrapped(args[1:]))
 	default:
-		fmt.Fprintln(os.Stderr, "agentbox-exec: usage: agentbox-exec -- CMD [ARGS...] | agentbox-exec --kill EXEC-ID | agentbox-exec --aux-protocol | agentbox-exec --ensure-user UID GID")
+		fmt.Fprintln(os.Stderr, "agentbox-exec: usage: agentbox-exec -- CMD [ARGS...] | agentbox-exec --kill EXEC-ID | agentbox-exec --aux-protocol | agentbox-exec --ensure-user UID GID | agentbox-exec --home-ensure ROOT ID WORKSPACE PROFILE LAYOUT")
 		os.Exit(90)
 	}
 }

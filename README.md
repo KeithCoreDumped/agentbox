@@ -13,7 +13,7 @@
 | [04-host-state-and-logging.md](docs/design/04-host-state-and-logging.md) | host 侧状态布局、锁、执行日志与隐私 |
 | [05-aionui-integration.md](docs/design/05-aionui-integration.md) | 对 AionUI/AionCore 的实测结论及其对设计的约束 |
 
-进行中的实施计划放在 `docs/plans/`,例如 [260926-workspace-grants.md](docs/plans/260926-workspace-grants.md)(workspace grants 与容器内 sudo)、[260925-agent-config-passthrough.md](docs/plans/260925-agent-config-passthrough.md)(Claude/Codex 配置与附属文件透传)、[260926-grok-build.md](docs/plans/260926-grok-build.md)(Grok Build 与 Claude / Codex 对齐)、[260926-image-toolchain.md](docs/plans/260926-image-toolchain.md)(managed 镜像补齐常用工具)。
+进行中的实施计划放在 `docs/plans/`,例如 [260927-workspace-cli-home.md](docs/plans/260927-workspace-cli-home.md)(按 workspace 隔离容器 CLI HOME)、[260926-workspace-grants.md](docs/plans/260926-workspace-grants.md)(workspace grants 与容器内 sudo)、[260925-agent-config-passthrough.md](docs/plans/260925-agent-config-passthrough.md)(Claude/Codex 配置与附属文件透传)、[260926-grok-build.md](docs/plans/260926-grok-build.md)(Grok Build 与 Claude / Codex 对齐)、[260926-image-toolchain.md](docs/plans/260926-image-toolchain.md)(managed 镜像补齐常用工具)。
 
 实现者应先读 `00`,再按 `00` 第 8 节的开发顺序逐个模块阅读对应文档。
 
@@ -24,3 +24,5 @@
 在工作目录执行 `agentbox manage .` 会登记 workspace 并生成 grant 模板。需要额外挂载或设备时，在首次运行前编辑输出的 grant 文件。已有容器的 grant 变更需运行 `agentbox recreate`。
 
 managed 会话遇到配置错误会以状态码 95 退出，并提示 `agentbox config check` 或 `agentbox inspect`。未登记的目录仍运行宿主 CLI。用 `agentbox logs --last` 查看最近调用，`agentbox logs <exec-id>` 查看详情，`agentbox logs -f` 跟随 AionUI 等后台调用。
+
+每个 managed workspace 的 Claude / Codex / Grok 历史写在 Docker volume `agentbox-homes-v1` 的独立子目录里，`agentbox rm` 只删容器。`inspect` 显示卷名与子路径。旧共享 profile 卷不迁移；`agentbox recreate` 后旧历史不会出现在新容器。确认无需旧历史后，先用 `docker ps -a --filter volume=agentbox-home-<profile>` 确认没有容器引用，再运行 `docker volume rm agentbox-home-<profile>`；见 [清理步骤](docs/plans/260927-workspace-cli-home.md#5-旧共享卷清理未发布版本)。先停止相关容器；备份单个 workspace 用 `agentbox home export`，整卷用 `agentbox home backup`。`agentbox home import --replace --id ID` 可整份替换已停止 workspace 的 HOME，归档中没有的旧文件会消失，不合并。最后一个容器删除后，`docker volume prune --all` 仍可能删掉全部历史。

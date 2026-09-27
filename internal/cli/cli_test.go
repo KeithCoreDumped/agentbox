@@ -249,6 +249,46 @@ func TestListMarksGrantFileError(t *testing.T) {
 	}
 }
 
+func TestInspectShowsHomeLayout(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+
+	root := t.TempDir()
+	canonical, err := workspace.Canonicalize(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Manage(canonical, workspace.DefaultProfile); err != nil {
+		t.Fatal(err)
+	}
+	id := workspace.ID(canonical, workspace.DefaultProfile)
+	var out, errb bytes.Buffer
+	if code := Run([]string{"inspect", root}, &out, &errb); code != 0 {
+		t.Fatalf("inspect exit = %d, stderr = %s", code, errb.String())
+	}
+	for _, want := range []string{
+		"home layout:", "shared-volume-subpath-v1",
+		"home volume:", "agentbox-homes-v1",
+		"home subpath:", "homes/" + id + "/home",
+		"docker volume prune",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("inspect output missing %q:\n%s", want, out.String())
+		}
+	}
+}
+
+func TestHomeUsage(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := Run([]string{"home"}, &out, &errb); code != 2 {
+		t.Fatalf("exit = %d", code)
+	}
+	if !strings.Contains(errb.String(), "home export") {
+		t.Fatalf("stderr = %q", errb.String())
+	}
+}
+
 func TestInspectShowsGrant(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -295,14 +335,21 @@ func TestRecreateCLI(t *testing.T) {
 	name := workspace.ContainerName(canonical, workspace.DefaultProfile)
 	dockerDir := t.TempDir()
 	created := filepath.Join(t.TempDir(), "created")
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}}}]`,
-		name, id, canonical)
+	_, home, err := platform.HostUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+		name, id, canonical, id, home, "homes/"+id+"/home")
 	stub := fmt.Sprintf(`#!/bin/sh
 case "$1" in
   ps) [ -f '%[1]s' ] && echo cid123 ;;
   inspect)
     if [ -f '%[1]s' ]; then printf '%%s\n' '%[2]s'; else exit 1; fi ;;
   image) [ "$3" = "--format" ] && echo sha256:x ;;
+  version) echo 27.1.0 ;;
+  volume) printf '[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]\n' ;;
+  run) : ;;
   create) : > '%[1]s' ;;
   start|exec) ;;
   rm) rm -f '%[1]s' ;;

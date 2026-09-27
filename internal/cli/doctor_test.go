@@ -35,6 +35,10 @@ func setupDoctor(t *testing.T, cliVersion, imageReply string, imageMissing bool)
 	t.Setenv("XAI_API_KEY", "")
 	t.Setenv("GROK_CONFIG", "")
 	t.Setenv("GROK_CONFIG_PATH", "")
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("http_proxy", "")
+	t.Setenv("https_proxy", "")
 
 	shimDir := filepath.Join(home, ".local", "lib", "agentbox", "bin")
 	binDir := t.TempDir()
@@ -50,9 +54,14 @@ func setupDoctor(t *testing.T, cliVersion, imageReply string, imageMissing bool)
 case "$1" in
   version) echo "28.4.0" ;;
   image) %s ;;
+  volume)
+    echo "Error: No such volume: agentbox-homes-v1" >&2
+    exit 1
+    ;;
   run)
     for a in "$@"; do
       [ "$a" = "--aux-protocol" ] && { echo 2; exit 0; }
+      [ "$a" = "--home-list" ] && { echo '[]'; exit 0; }
     done
     echo "%s"
     ;;
@@ -119,7 +128,7 @@ func TestDoctorHealthy(t *testing.T) {
 	// warning/failure clauses when everything passed.
 	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
 	if last := lines[len(lines)-1]; !strings.HasSuffix(last, " ok") || strings.Contains(last, "warning") || strings.Contains(last, "fail") {
-		t.Errorf("want a trailing ok-only summary, got %q", last)
+		t.Errorf("want a trailing ok-only summary, got %q\n%s", last, got)
 	}
 	if i := strings.Index(got, "PATH\n"); i >= 0 {
 		block := got[i:]

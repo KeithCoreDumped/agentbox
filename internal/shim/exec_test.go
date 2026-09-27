@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -356,13 +357,22 @@ func setupManaged(t *testing.T, h *helperEnv) (ws, canonical, id, name, stubDir 
 		t.Fatal(err)
 	}
 
-	inspectJSON := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Labels":{"agentbox.workspace-id":"%s"}}}]`, name, id)
+	home := h.home
+	if canon, err := workspace.Canonicalize(home); err == nil {
+		home = canon
+	}
+	inspectJSON := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Labels":{"agentbox.workspace-id":"%s","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`, name, id, id, home, "homes/"+id+"/home")
+	entryJSON, _ := json.Marshal(homes.Entry{ID: id, Identity: homes.NewIdentity(canonical, "default", id), Home: true})
 	stubDir = t.TempDir()
 	stub := `#!/bin/sh
 dir="` + stubDir + `"
 case "$1" in
   ps) [ -f "$dir/created" ] && echo "cid123" ;;
   image) : ;;
+  version) echo "27.1.0" ;;
+  volume)
+    printf '%s\n' '[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]' ;;
+  run) case " $* " in *" --home-stat "*) printf '%s\n' '` + string(entryJSON) + `' ;; esac ;;
   inspect)
     if [ -f "$dir/created" ]; then printf '%s\n' '` + inspectJSON + `'; else exit 1; fi ;;
   create) : > "$dir/created"; echo "cid123" ;;

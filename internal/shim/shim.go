@@ -418,6 +418,16 @@ func collectNotices(c container.Info, cfg config.Config, dropped, skipped, warni
 			add(code, "grant changed since container creation; run `agentbox recreate`")
 		}
 	}
+	for _, code := range container.HomeNotes(c) {
+		switch code {
+		case "legacy-shared-home":
+			add(code, "container HOME is the old shared profile volume; run `agentbox recreate` to use isolated HOME; old history will not carry over")
+		case "home-error":
+			add(code, "container HOME layout is invalid; run `agentbox doctor`")
+		default:
+			add(code, "container HOME needs attention; run `agentbox inspect`")
+		}
+	}
 	for _, name := range dropped {
 		add("dropped-proxy", name+" points to loopback and was not forwarded")
 	}

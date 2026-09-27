@@ -49,6 +49,9 @@ agentbox.image=<image tag>
 agentbox.image-digest=<sha256>
 agentbox.grants-digest=<sha256>
 agentbox.created-by=agentbox
+agentbox.home-layout=shared-volume-subpath-v1
+agentbox.home-volume=agentbox-homes-v1
+agentbox.home-id=<full-workspace-id>
 ```
 
 容器发现一律用:
@@ -94,7 +97,7 @@ docker create
   -e AGENTBOX_GUEST_PLATFORM=linux
   -v <canonical>:<canonical>
   -v <host-run-dir>:/run/agentbox
-  -v agentbox-home-<profile>:<host-home>
+  --mount type=volume,src=agentbox-homes-v1,dst=<host-home>,volume-subpath=homes/<workspace-id>/home,volume-nocopy
   -v <mount>:<mount>[:ro]       每个 workspace grant 挂载(第 15 节)
   --device <dev>                每个 workspace grant 设备,仅 Linux 宿主
   --group-add <gid>             设备属组,仅 Linux 宿主
@@ -113,17 +116,19 @@ docker create
 
 ## 7. 文件系统模型
 
-默认只 bind mount workspace root 与 `/run/agentbox`。容器 `$HOME` 的路径与宿主 HOME 相同,但内容来自 profile named volume,**不**自动挂载宿主 HOME、SSH 目录、cloud credentials、browser profile、keychain。workspace root 不得等于宿主 HOME 或为其祖先,避免 bind mount 与 home volume 冲突或覆盖 home volume。容器自身的 Linux root filesystem 正常可见。
+默认只 bind mount workspace root 与 `/run/agentbox`。容器 `$HOME` 的路径与宿主 HOME 相同,但内容来自共享 named volume `agentbox-homes-v1` 的子路径 `homes/<workspace-id>/home`,**不**自动挂载宿主 HOME、SSH 目录、cloud credentials、browser profile、keychain,也**不**把卷根或 `homes/` 挂给普通 workspace 容器。workspace root 不得等于宿主 HOME 或为其祖先,也不得覆盖该 workspace 的 CLI 状态路径(`~/.claude`、`~/.claude.json`、`~/.codex`、`~/.grok`)。容器自身的 Linux root filesystem 正常可见。
+
+卷由 Agentbox 打标签(`agentbox.managed`、`agentbox.home-layout=shared-volume-subpath-v1`、`agentbox.created-by=agentbox`);已存在的同名卷若缺这些标签则拒绝接管。创建 workspace 容器前,短命 root 辅助操作初始化卷顶层 `homes/` 的属主,随后宿主 UID/GID 的辅助容器把整卷挂在 `/agentbox-homes`,创建并校验 `homes/<id>/home` 与 `identity.json`(不含凭据或对话)。`volume-subpath` 要求该子目录预先存在;当前 Docker Engine 不支持此参数时创建前失败,不回退到共享 HOME 或宿主 bind mount。缺 `agentbox.home-layout` 的旧容器显示 `legacy-shared-home`,继续使用旧的 `agentbox-home-<profile>` 卷。`recreate` 后改用新 HOME,旧历史不会随之转移;确认不再使用后按计划文档第 5 节显式清理旧卷。
 
 额外的宿主路径与设备只能经 workspace grant(第 15 节)显式授予。
 
 容器自身的 root filesystem(可写层)可由 agent 经 `sudo` 修改,例如 `sudo apt-get install` 补齐工具链所需的动态库。这些修改随容器 stop/start 保留,recreate(镜像更新、grant 变更、`agentbox rm` / `recreate`)后丢失,不做持久化,也不提前在 create 时声明。
 
-workspace 或 grant 挂载位于宿主 HOME 内时,Docker 会在共享 home volume 中创建嵌套挂载点目录。同一 profile 的各 workspace 可能留下各自的空目录;在另一个 workspace 的容器内 `ls ~` 可见这些目录名,但不可见其原挂载内容。这些空目录属主为 root,agent 不能在其中新建文件。不影响当前容器已挂载 workspace 或 grant 内的正常操作。
+workspace 或 grant 挂载位于宿主 HOME 内时,Docker 会在本 workspace 的 HOME 子目录中创建嵌套挂载点。普通容器只挂载自己的 `homes/<id>/home`,看不到其他 workspace 的 HOME。不影响当前容器已挂载 workspace 或 grant 内的正常操作。
 
 ## 8. Agent config 与凭据
 
-* 容器内 `$HOME` 与宿主 HOME 路径相同,由 **per-profile 共享 named volume** `agentbox-home-<profile>` 承载,内容不同于宿主 HOME。Claude 的 `~/.claude`、Codex 的 `~/.codex`、Grok 的 `~/.grok` 都落在这里,同一 profile 下所有 workspace 共享,会话状态与配置只需维护一份。这是刻意取舍,见 `00` 安全模型;
+* 容器内 `$HOME` 与宿主 HOME 路径相同,由 **共享 named volume** `agentbox-homes-v1` 中 `homes/<workspace-id>/home` 承载,内容不同于宿主 HOME。Claude 的 `~/.claude`、Codex 的 `~/.codex`、Grok 的 `~/.grok` 都落在该 workspace 自己的 HOME 里,重建容器后仍可用,其他 workspace 看不到。宿主配置仍按白名单每次 exec 投影进去;
 * 不 bind mount 宿主 `~/.claude`、`~/.codex`、`~/.grok`、`~/.config`,也不整份复制宿主配置文件;
 * 宿主 agent 配置按三类**透传项目**进入容器,均由 Agentbox `config.toml` 的白名单控制,每次 `docker exec` 重新计算:
   1. **环境变量**:`[session.env_passthrough]`,规则与默认白名单见 `03` 第 2 节。Claude 凭据只走这一类,变量值不写进容器 env、label、Docker argv 或日志;
@@ -300,7 +305,7 @@ exclude = ["XAI_API_KEY"]
 
 **调用者 overlay 暂不支持:** Grok 在基础 `config.toml` 之上合并环境变量 overlay:`GROK_CONFIG`(内联 TOML/JSON)与 `GROK_CONFIG_PATH`(另一文件)。managed 会话不转发二者(`GROK_CONFIG_PATH` 是宿主路径;`GROK_CONFIG` 可改写保留键,会绕过白名单)。调用环境设置了其中任一时,投影照常写入与安装,提示 `grok-overlay-dropped`(只含变量名,不含内容),`doctor` 同样警告。overlay 也不作为投影的载体:它盖不住 `ui.status_line`。
 
-容器内 `.grok/config.toml` 保留在 profile volume 上,不随会话结束删除:同一容器的并发 Grok 会话共用该路径,结束时删除会影响仍在运行的会话,SIGKILL 下也无法保证;文件不含 key,每次 exec 整文件覆盖,内容确定。
+容器内 `.grok/config.toml` 保留在该 workspace 的 HOME 上,不随会话结束删除:同一容器的并发 Grok 会话共用该路径,结束时删除会影响仍在运行的会话,SIGKILL 下也无法保证;文件不含 key,每次 exec 整文件覆盖,内容确定。
 
 `GROK_HOME`、`GROK_CONFIG`、`GROK_CONFIG_PATH`、`GROK_AUTH_PROVIDER_COMMAND`、`GROK_LOG_FILE` 加入 `envNever`(`03` 第 2 节):前者携带宿主路径或宿主命令,`GROK_CONFIG` 是不支持的 overlay。
 
@@ -328,6 +333,7 @@ acquire flock ~/.local/state/agentbox/locks/<workspace-id>.lock
 ↓
 docker ps -a --filter label=agentbox.workspace-id=<id>
     不存在 → 读取并校验 workspace grant(第 15 节;无效即以 95 失败)
+             → 确保 `agentbox-homes-v1` 与 `homes/<id>/home`(第 7 节)
              → 写 container.json → docker create → docker start → ensure-user(第 6 节)
     已停止 → 写 container.json → docker start
     运行中 → reuse
@@ -374,17 +380,18 @@ docker exec
 * `agentbox recreate [PATH]` 在 provisioning 锁内删除并按当前镜像、profile 与 workspace grant 重建容器;存在活动会话(`run/<container>/exec/` 下仍被持有的 exec lock)时拒绝执行。删除旧容器前先校验 grant 文件并确保镜像就绪,任一失败即保留旧容器并报错;尚无容器时直接按当前配置创建;
 * 重建只由用户显式执行 `recreate` 触发,任何 stale 状态都不自动重建。执行前的提示说明丢失与保留的范围:
   * 丢失:容器可写层,即经 `sudo` 安装的包、对镜像内 `/etc` 等的修改(passwd 条目由 ensure-user 重新补齐)、`run/<container>/` 下的运行时文件;
-  * 保留:workspace、grant 挂载源内容、`agentbox-home-<profile>` volume(CLI 配置与会话历史)、grant 文件;
-* workspace 改名或移动后 hash 变化,新路径生成新容器,旧容器 label 中的路径不再存在,`agentbox list` 标记为 `orphan`,由 `agentbox rm` 清理;
+  * 保留:workspace、grant 挂载源内容、`agentbox-homes-v1` 中该 workspace 的 HOME 子目录(CLI 配置与会话历史)、grant 文件;`agentbox rm` 与 `unmanage` 也不删除这份 HOME;
+* workspace 改名或移动后 hash 变化,新路径生成新容器,旧容器 label 中的路径不再存在,`agentbox list` 标记为 `orphan`,由 `agentbox rm` 清理;旧 `homes/<id>/` 成为 volume 内孤立目录,`list` / `doctor` 标 `home-orphan`,由 `agentbox home rm` 或 `home export` 处理,不自动合并;
+* `docker volume prune --all` 在最后一个容器引用消失后可能删除整卷 `agentbox-homes-v1`;`rm` / `unmanage` / `doctor` / `inspect` 提示此风险,不创建占位容器来阻止 prune;
 * 后续可加 idle stop、prune。
 
 ## 12. Profiles
 
-第一版只有 `default`。profile **名**参与 identity hash;profile 内容摘要记录在 label `agentbox.profile-digest`,变更时 `list` 标记 stale,不自动 recreate。
+第一版只有 `default`。profile **名**参与 identity hash,因此同一路径在不同 profile 下仍有独立 HOME;profile 内容摘要记录在 label `agentbox.profile-digest`,变更时 `list` 标记 stale,不自动 recreate。
 
 未来 profile 可决定镜像、network(`offline` = `--network none`)、GPU、env、资源限制。不实现 profile DSL。
 
-extra mounts 与设备改为 per-workspace grant(第 15 节):profile 同时决定 identity hash 与共享 home volume,仅为一个额外挂载新建 profile 会分裂 home volume。多个 workspace 复用同一组 grant 暂不支持,grant 的结构保持可平移进 profile。
+extra mounts 与设备改为 per-workspace grant(第 15 节)。HOME 按 workspace ID 隔离,不再随 profile 共享整卷。多个 workspace 复用同一组 grant 暂不支持,grant 的结构保持可平移进 profile。旧的 `agentbox-home-<profile>` 卷只供旧容器使用,不接收新容器;其数据不迁移。
 
 ## 13. 并发
 
