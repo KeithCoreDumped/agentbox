@@ -1,14 +1,47 @@
 package container
 
 import (
+	"github.com/KeithCoreDumped/agentbox/internal/envstate"
+	"github.com/KeithCoreDumped/agentbox/internal/envver"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 )
 
-// ImageStale compares configured image identity with creation labels.
+// ImageStale is kept for grant/image identity checks that are not
+// versioned. Versioned environments use UpgradeNotes instead of digest
+// mismatch.
 func ImageStale(c Info, tag, digest string) bool {
+	if c.Version().Versioned() {
+		return false
+	}
 	image, actual := c.Labels[LabelImage], c.Labels[LabelImageDigest]
 	return (image != "" && image != tag) || (digest != "" && actual != "" && digest != actual)
+}
+
+// UpgradeNotes describes how applied compares to latest.
+func UpgradeNotes(applied, latest envver.Version) []string {
+	if !applied.Versioned() {
+		return []string{"unversioned"}
+	}
+	if !latest.Versioned() {
+		return nil
+	}
+	if latest.Epoch > applied.Epoch {
+		return []string{"rebuild-required"}
+	}
+	if latest.Epoch == applied.Epoch && latest.Revision > applied.Revision {
+		return []string{"upgrade"}
+	}
+	return nil
+}
+
+// AppliedVersion prefers envstate over container labels.
+func AppliedVersion(workspaceID string, c Info) envver.Version {
+	st, err := envstate.Load(workspaceID)
+	if err == nil && st != nil && (st.CompatEpoch > 0 || st.Revision > 0) {
+		return st.Version()
+	}
+	return c.Version()
 }
 
 // GrantNotes is shared by session notices and management diagnostics.

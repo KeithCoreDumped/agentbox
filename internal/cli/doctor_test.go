@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
@@ -545,10 +546,10 @@ func TestInspectShowsContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := workspace.ID(canonical, workspace.DefaultProfile)
-	name := workspace.ContainerName(canonical, workspace.DefaultProfile)
+	name := workspace.GenerationName(canonical, workspace.DefaultProfile, 1)
 
 	dockerDir := t.TempDir()
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.image":"ghcr.io/keithcoredumped/agentbox-base:dev"}}}]`,
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.image":"ghcr.io/keithcoredumped/agentbox-base:dev"}}}]`,
 		name, id, canonical)
 	stub := fmt.Sprintf(`#!/bin/sh
 case "$1" in
@@ -560,6 +561,9 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dockerDir)
+	if err := envstate.SeedActive(id, "cid123", name, 1); err != nil {
+		t.Fatal(err)
+	}
 
 	var out, errb bytes.Buffer
 	if code := Run([]string{"inspect", root}, &out, &errb); code != 0 {

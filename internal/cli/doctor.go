@@ -19,6 +19,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/codexbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
+	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/grokbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
@@ -233,6 +234,9 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	if imagePresent {
 		d.auxProtocol(cfg)
 	}
+
+	d.begin("Environment")
+	d.environmentState(cfg)
 
 	// 10. Workspace grants (design 02 §15.6).
 	d.begin("Workspaces")
@@ -527,6 +531,46 @@ func (d *doctor) auxFiles(cfg config.Config) {
 		default:
 			d.ok("%s -> ~/%s will be snapshotted into sessions", host, f.Guest)
 		}
+	}
+}
+
+func (d *doctor) environmentState(cfg config.Config) {
+	infos, _ := container.List()
+	seen := map[string]bool{}
+	for _, c := range infos {
+		id := c.WorkspaceID()
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if c.OldFormat() {
+			d.fail("workspace %s has old-format container %s; see docs/install-fresh.md", c.Workspace(), c.Name)
+			continue
+		}
+		st, err := envstate.Load(id)
+		if err != nil {
+			d.fail("%v", err)
+			continue
+		}
+		if st != nil && st.Operation != nil {
+			d.fail("workspace %s has unfinished %s (%s); run the matching maintenance command", c.Workspace(), st.Operation.Kind, st.Operation.Status)
+			continue
+		}
+		applied := container.AppliedVersion(id, c)
+		latest := container.LatestVersion(cfg.Image.Tag)
+		for _, n := range container.UpgradeNotes(applied, latest) {
+			switch n {
+			case "upgrade":
+				d.warn("%s: compatible upgrade %s -> %s; run `agentbox upgrade`", c.Workspace(), applied, latest)
+			case "rebuild-required":
+				d.warn("%s: breaking upgrade %s -> %s; run `agentbox upgrade --rebuild`", c.Workspace(), applied, latest)
+			case "unversioned":
+				d.warn("%s: container environment is unversioned", c.Workspace())
+			}
+		}
+	}
+	if len(seen) == 0 {
+		d.ok("no managed containers")
 	}
 }
 

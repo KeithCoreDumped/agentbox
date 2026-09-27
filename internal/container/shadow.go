@@ -1,0 +1,170 @@
+package container
+
+import (
+	"errors"
+	"fmt"
+	"os/exec"
+	"path"
+	"strings"
+
+	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/homes"
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
+)
+
+// ShadowConflict is a new or changed mount that would hide files the
+// old container can see.
+type ShadowConflict struct {
+	Path      string
+	OldSource string
+	NewSource string
+	Reason    string
+}
+
+func (c ShadowConflict) String() string {
+	s := c.Path
+	if c.OldSource != "" || c.NewSource != "" {
+		s += fmt.Sprintf(" (old %s -> new %s)", emptyDash(c.OldSource), emptyDash(c.NewSource))
+	}
+	if c.Reason != "" {
+		s += ": " + c.Reason
+	}
+	return s
+}
+
+func emptyDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// LiveMount is one bind/volume mount visible inside a container.
+type LiveMount struct {
+	Type        string
+	Source      string
+	Destination string
+	Mode        string
+}
+
+func (m LiveMount) key() string { return path.Clean(m.Destination) }
+
+// CheckShadow compares old container mounts with the mounts a recreate
+// would apply. exists reports whether guestPath currently has content.
+func CheckShadow(old []LiveMount, g grants.Grant, workspace, runDir, home string, exists func(guestPath string) (bool, error)) ([]ShadowConflict, error) {
+	newMounts := plannedMounts(g, workspace, runDir, home)
+	oldByDest := map[string]LiveMount{}
+	for _, m := range old {
+		oldByDest[m.key()] = m
+	}
+	var conflicts []ShadowConflict
+	add := func(c ShadowConflict) { conflicts = append(conflicts, c) }
+
+	for _, n := range newMounts {
+		dest := n.key()
+		o, had := oldByDest[dest]
+		changed := !had || o.Source != n.Source || o.Type != n.Type
+		if !changed {
+			continue
+		}
+		if safety := mountSafety(dest, n, home); safety != "" {
+			add(ShadowConflict{Path: dest, OldSource: o.Source, NewSource: n.Source, Reason: safety})
+			continue
+		}
+		ok, err := exists(dest)
+		if err != nil {
+			return nil, fmt.Errorf("cannot check %s for mount shadowing: %w", dest, err)
+		}
+		if ok {
+			reason := "would hide existing files"
+			if !had {
+				reason = "new mount would hide existing files"
+			} else {
+				reason = "changed mount would hide existing files"
+			}
+			add(ShadowConflict{Path: dest, OldSource: o.Source, NewSource: n.Source, Reason: reason})
+		}
+	}
+
+	// Parent/child overlap: a new mount at a parent of an old destination
+	// hides that subtree unless the old dest is itself being remounted
+	// identically.
+	for _, n := range newMounts {
+		nd := n.key()
+		for _, o := range old {
+			od := o.key()
+			if od == nd {
+				continue
+			}
+			if !isParent(nd, od) {
+				continue
+			}
+			if o.Source == n.Source && o.Type == n.Type {
+				continue
+			}
+			add(ShadowConflict{
+				Path:      od,
+				OldSource: o.Source,
+				NewSource: n.Source,
+				Reason:    "parent mount " + nd + " would hide this path",
+			})
+		}
+	}
+	return conflicts, nil
+}
+
+func plannedMounts(g grants.Grant, workspace, runDir, home string) []LiveMount {
+	out := []LiveMount{
+		{Type: "bind", Source: workspace, Destination: workspace},
+		{Type: "bind", Source: runDir, Destination: paths.GuestRunDir},
+		{Type: "volume", Source: homes.VolumeName, Destination: home},
+	}
+	for _, m := range g.Mounts {
+		out = append(out, LiveMount{Type: "bind", Source: m.Path, Destination: m.Path, Mode: m.Mode})
+	}
+	return out
+}
+
+func mountSafety(dest string, n LiveMount, home string) string {
+	dest = path.Clean(dest)
+	home = path.Clean(home)
+	guestRun := path.Clean(paths.GuestRunDir)
+	if dest == home && (n.Type != "volume" || n.Source != homes.VolumeName) {
+		return "unsafe: replaces workspace HOME"
+	}
+	if dest != home && strings.HasPrefix(dest, home+"/") {
+		return "unsafe: mount covers workspace HOME"
+	}
+	if dest == guestRun && n.Type != "bind" {
+		return "unsafe: replaces /run/agentbox"
+	}
+	if dest != guestRun && strings.HasPrefix(dest, guestRun+"/") {
+		return "unsafe: mount covers /run/agentbox"
+	}
+	return ""
+}
+
+func isUnsafeShadow(c ShadowConflict) bool {
+	return strings.HasPrefix(c.Reason, "unsafe:")
+}
+
+func isParent(parent, child string) bool {
+	parent = path.Clean(parent)
+	child = path.Clean(child)
+	return child != parent && strings.HasPrefix(child, parent+"/")
+}
+
+func pathExistsIn(nameOrID, guestPath string) (bool, error) {
+	_, err := runDocker("exec", nameOrID, "test", "-e", guestPath)
+	if err == nil {
+		return true, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return false, nil
+	}
+	if strings.Contains(err.Error(), "exit status 1") {
+		return false, nil
+	}
+	return false, err
+}

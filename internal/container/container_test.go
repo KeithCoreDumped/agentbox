@@ -15,11 +15,14 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/envstate"
+	"github.com/KeithCoreDumped/agentbox/internal/envver"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/release"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -66,27 +69,77 @@ case "$1" in
 esac
 `
 
-func TestFindParsesInspectOutput(t *testing.T) {
+func TestFindRejectsOldFormat(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	fakeDocker(t, stubDocker)
 
-	info, err := Find("a84d21c7e2f1ffff")
+	_, err := Find("a84d21c7e2f1ffff")
+	var old *OldFormatError
+	if !errors.As(err, &old) {
+		t.Fatalf("Find old container = %v, want OldFormatError", err)
+	}
+}
+
+func TestFindUsesEnvState(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := "/Users/alice/src/a,b"
+	id := "a84d21c7e2f1ffff"
+	name := "demo-app-managed-a84d21c7e2f1-g7"
+	tmpl := ensureInspectTemplate(id, root)
+	script := ensureStub()
+	fakeDocker(t, script)
+	dir := filepath.Dir(dockerBin)
+	if err := os.WriteFile(filepath.Join(dir, "template.json"), []byte(tmpl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := strings.NewReplacer("__CID__", "abc123def456", "__NAME__", name, "__GEN__", "7", "__STATE__", "running").Replace(tmpl)
+	if err := os.WriteFile(filepath.Join(dir, "json", "abc123def456"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ps"), []byte("abc123def456\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st := &envstate.File{ActiveGeneration: 7, ContainerID: "abc123def456", CompatEpoch: 1, Revision: 1}
+	st.PutGeneration(7, envstate.Generation{ContainerID: "abc123def456", Name: name, CompatEpoch: 1, Revision: 1})
+	if err := envstate.Save(id, st); err != nil {
+		t.Fatal(err)
+	}
+	info, err := Find(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info == nil {
-		t.Fatal("Find returned nil")
+	if info == nil || info.Name != name || info.Generation() != 7 {
+		t.Fatalf("Find = %+v", info)
 	}
-	if info.Name != "demo-app-managed-a84d21c7e2f1" {
-		t.Fatalf("Name = %q", info.Name)
-	}
-	if !info.Running() {
-		t.Fatalf("State = %q, want running", info.State)
-	}
-	if info.Workspace() != "/Users/alice/src/a,b" {
+	if info.Workspace() != root {
 		t.Fatalf("Workspace = %q", info.Workspace())
 	}
-	if info.WorkspaceID() != "a84d21c7e2f1ffff" || info.Profile() != "default" {
-		t.Fatalf("labels = %v", info.Labels)
+}
+
+func TestSessionLockBlocksExclusive(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	unlock, err := LockSession("ws1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if _, err := LockExclusive("ws1"); !errors.Is(err, ErrActiveExec) {
+		t.Fatalf("exclusive while session held = %v", err)
+	}
+}
+
+func TestExclusiveBlocksSession(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	unlock, err := LockExclusive("ws1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if _, err := LockSession("ws1"); !errors.Is(err, ErrMaintenance) {
+		t.Fatalf("session while exclusive held = %v", err)
 	}
 }
 
@@ -121,32 +174,45 @@ func TestDockerMissing(t *testing.T) {
 // for assertion.
 const homesVolumeJSON = `[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]`
 
-func ensureStub(inspectJSON string) string {
-	var details []struct {
-		Config struct {
-			Labels map[string]string `json:"Labels"`
-		} `json:"Config"`
-	}
-	_ = json.Unmarshal([]byte(inspectJSON), &details)
-	entryJSON := "{}"
-	if len(details) > 0 {
-		l := details[0].Config.Labels
-		entry, _ := json.Marshal(homes.Entry{ID: l[LabelWorkspaceID], Identity: homes.NewIdentity(l[LabelWorkspace], l[LabelProfile], l[LabelWorkspaceID]), Home: true})
-		entryJSON = string(entry)
-	}
+func ensureStub() string {
 	return `#!/bin/sh
 dir="$(dirname "$0")"
+mkdir -p "$dir/json" "$dir/names"
+entry="{}"
+if [ -f "$dir/entry.json" ]; then entry=$(cat "$dir/entry.json"); fi
 case "$1" in
   ps)
-    [ -f "$dir/created" ] && echo "cid123" ;;
+    if [ -f "$dir/ps" ]; then cat "$dir/ps"; fi ;;
   inspect)
-    if [ -f "$dir/created" ]; then
-      printf '%s\n' '` + inspectJSON + `'
-    else
-      exit 1
-    fi ;;
+    first=1
+    printf '['
+    shift
+    for target in "$@"; do
+      file=""
+      if [ -f "$dir/json/$target" ]; then
+        file="$dir/json/$target"
+      elif [ -f "$dir/names/$target" ]; then
+        file="$dir/json/$(cat "$dir/names/$target")"
+      fi
+      if [ -z "$file" ] || [ ! -f "$file" ]; then
+        echo "Error: no such object: $target" >&2
+        exit 1
+      fi
+      [ $first -eq 1 ] || printf ','
+      first=0
+      # template is a JSON array; strip brackets
+      tr -d '\n' < "$file" | sed 's/^\[//;s/\]$//'
+    done
+    printf ']\n'
+    ;;
   image)
-    if [ "$3" = "--format" ]; then echo "sha256:deadbeef"; fi ;;
+    echo "$@" >> "$dir/calls"
+    if [ "$3" = "--format" ]; then
+      case "$4" in
+        "{{.Id}}") echo "sha256:deadbeef" ;;
+        *) if [ -f "$dir/image-labels.json" ]; then cat "$dir/image-labels.json"; else echo '{"io.agentbox.compat-epoch":"1"}'; fi ;;
+      esac
+    fi ;;
   version)
     echo "27.1.0" ;;
   volume)
@@ -156,27 +222,115 @@ case "$1" in
     fi ;;
   run)
     echo "$@" >> "$dir/calls"
-    case " $* " in *" --home-stat "*) printf '%s\n' '` + entryJSON + `' ;; esac ;;
+    case " $* " in *" --home-stat "*) printf '%s\n' "$entry" ;; esac ;;
   create)
-    echo "$@" >> "$dir/calls"; touch "$dir/created"; echo "cid123" ;;
-  start)
-    echo "$@" >> "$dir/calls" ;;
+    echo "$@" >> "$dir/calls"
+    name=""; gen=1; prev=""
+    for a in "$@"; do
+      if [ "$prev" = "--name" ]; then name="$a"; fi
+      case "$a" in
+        agentbox.generation=*) gen="${a#agentbox.generation=}" ;;
+      esac
+      prev="$a"
+    done
+    n=$(cat "$dir/seq" 2>/dev/null || echo 0)
+    n=$((n+1))
+    echo "$n" > "$dir/seq"
+    cid="cid$n"
+    sed -e "s|__CID__|$cid|g" -e "s|__NAME__|$name|g" -e "s|__GEN__|$gen|g" -e "s|__STATE__|running|g" \
+      "$dir/template.json" > "$dir/json/$cid"
+    shift
+    /usr/bin/python3 - "$dir/json/$cid" "$@" <<'PY'
+import json, sys
+path, *args = sys.argv[1:]
+with open(path) as f: doc = json.load(f)
+c = doc[0]
+labels = c['Config']['Labels']
+mounts = [m for m in c['HostConfig']['Mounts'] if m['Type'] == 'volume']
+for i, arg in enumerate(args):
+    if arg == '--label':
+        key, value = args[i+1].split('=', 1)
+        labels[key] = value
+    if arg == '-v':
+        parts = args[i+1].split(':')
+        mounts.append({'Type':'bind', 'Source':parts[0], 'Target':parts[1], 'ReadOnly':len(parts)>2 and parts[2]=='ro'})
+c['HostConfig']['Mounts'] = mounts
+c['Config']['Image'] = args[-3]
+with open(path, 'w') as f: json.dump(doc, f)
+PY
+    echo "$cid" > "$dir/names/$name"
+    echo "$cid" >> "$dir/ps"
+    echo "$cid"
+    ;;
+  commit)
+    echo "$@" >> "$dir/calls"
+    echo "sha256:snapshot1" ;;
+  stop|start)
+    echo "$@" >> "$dir/calls"
+    target="$2"
+    cid="$target"
+    if [ ! -f "$dir/json/$target" ] && [ -f "$dir/names/$target" ]; then
+      cid=$(cat "$dir/names/$target")
+    fi
+    if [ -f "$dir/json/$cid" ]; then
+      tmp="$dir/json/$cid.tmp"
+      if [ "$1" = start ]; then
+        sed 's/"Status"[[:space:]]*:[[:space:]]*"[^"]*"/"Status":"running"/' "$dir/json/$cid" > "$tmp"
+      else
+        sed 's/"Status"[[:space:]]*:[[:space:]]*"[^"]*"/"Status":"exited"/' "$dir/json/$cid" > "$tmp"
+      fi
+      mv "$tmp" "$dir/json/$cid"
+    fi
+    ;;
   exec)
-    echo "$@" >> "$dir/calls" ;;
+    echo "$@" >> "$dir/calls"
+    case " $* " in
+      *" test -e "*)
+        if [ -f "$dir/exists-yes" ]; then exit 0; fi
+        exit 1 ;;
+    esac
+    ;;
   rm)
-    echo "$@" >> "$dir/calls"; rm -f "$dir/created" ;;
+    echo "$@" >> "$dir/calls" ;;
 esac
 exit 0
 `
 }
 
-func ensureInspectJSON(name, id, root string) string {
+func ensureInspectTemplate(id, root string) string {
 	_, home, err := platform.HostUser()
 	if err != nil {
 		home = "/home/test"
 	}
-	return fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.workspace-id":"%s","agentbox.workspace":"%s","agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
-		name, id, root, id, home, homes.HomeRel(id))
+	return fmt.Sprintf(`[{"Id":"__CID__","Name":"/__NAME__","State":{"Status":"__STATE__"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","agentbox.generation":"__GEN__","agentbox.compat-epoch":"1","agentbox.workspace-id":"%s","agentbox.workspace":"%s","agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]},"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Destination":%q}]}]`,
+		id, root, id, home, homes.HomeRel(id), home)
+}
+
+func startEnsureDocker(t *testing.T, id, root string) {
+	t.Helper()
+	fakeDocker(t, ensureStub())
+	dir := filepath.Dir(dockerBin)
+	if err := os.WriteFile(filepath.Join(dir, "template.json"), []byte(ensureInspectTemplate(id, root)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	entry, _ := json.Marshal(homes.Entry{ID: id, Identity: homes.NewIdentity(root, "default", id), Home: true})
+	if err := os.WriteFile(filepath.Join(dir, "entry.json"), entry, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const testPublishedImage = "ghcr.io/keithcoredumped/agentbox-base:dev"
+
+func setImageVersion(t *testing.T, revision int) {
+	t.Helper()
+	data := fmt.Sprintf(`{"io.agentbox.compat-epoch":"1","io.agentbox.revision":"%d"}`, revision)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(dockerBin), "image-labels.json"), []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ensureInspectJSON(name, id, root string) string {
+	return strings.NewReplacer("__CID__", "cid123", "__NAME__", name, "__GEN__", "1", "__STATE__", "running").Replace(ensureInspectTemplate(id, root))
 }
 
 func TestEnsureCreatesStartsAndReuses(t *testing.T) {
@@ -185,8 +339,8 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 	fakeReaper(t)
 	root := "/Users/alice/src/demo-app"
 	id := workspace.ID(root, "default")
-	name := workspace.ContainerName(root, "default")
-	fakeDocker(t, ensureStub(ensureInspectJSON(name, id, root)))
+	name := workspace.GenerationName(root, "default", 1)
+	startEnsureDocker(t, id, root)
 	hostUser, hostHome, err := platform.HostUser()
 	if err != nil {
 		t.Fatal(err)
@@ -401,8 +555,7 @@ func TestEnsureConcurrentCreatesOnce(t *testing.T) {
 	fakeReaper(t)
 	root := "/Users/alice/src/demo-app"
 	id := workspace.ID(root, "default")
-	name := workspace.ContainerName(root, "default")
-	fakeDocker(t, ensureStub(ensureInspectJSON(name, id, root)))
+	startEnsureDocker(t, id, root)
 
 	const n = 8
 	errs := make(chan error, n)
@@ -428,12 +581,20 @@ func TestEnsureConcurrentCreatesOnce(t *testing.T) {
 }
 
 func TestCreateArgsLayout(t *testing.T) {
-	args := createArgs("proj-managed-abc", "/Users/alice/src/proj", "default",
-		"id123", "img:tag", "sha256:x", "/host/run/proj-managed-abc", "alice", "/Users/alice", grants.Grant{})
+	args := createArgs(createOpts{
+		Name: "proj-managed-abc-g1", Root: "/Users/alice/src/proj", Profile: "default",
+		ID: "id123", ImageTag: "img:tag", Digest: "sha256:x", BaseImage: "img:tag", BaseDigest: "sha256:x",
+		RunDir: "/host/run/proj-managed-abc-g1", User: "alice", Home: "/Users/alice",
+		Generation: 1, Version: envver.Version{Epoch: 1, Revision: 2},
+	})
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
-		"create --name proj-managed-abc --init",
+		"create --name proj-managed-abc-g1 --init",
 		"--label agentbox.managed=true",
+		"--label agentbox.schema=2",
+		"--label agentbox.generation=1",
+		"--label agentbox.compat-epoch=1",
+		"--label agentbox.revision=2",
 		"--label agentbox.workspace-id=id123",
 		"--label agentbox.image-digest=sha256:x",
 		"--label agentbox.grants-digest=" + grants.EmptyDigest(),
@@ -445,7 +606,7 @@ func TestCreateArgsLayout(t *testing.T) {
 		"-e AGENTBOX_WORKSPACE=/Users/alice/src/proj",
 		"-e AGENTBOX_GUEST_PLATFORM=linux",
 		"-v /Users/alice/src/proj:/Users/alice/src/proj",
-		"-v /host/run/proj-managed-abc:" + paths.GuestRunDir,
+		"-v /host/run/proj-managed-abc-g1:" + paths.GuestRunDir,
 		"--mount " + homes.CreateMountSpec("/Users/alice", "id123"),
 		"img:tag sleep infinity",
 	} {
@@ -466,7 +627,10 @@ func TestCreateArgsGrantMountsAndDevices(t *testing.T) {
 			{Path: "/dev/ttyUSB1", GID: 20},
 		},
 	}
-	args := createArgs("n", "/ws", "default", "id", "img", "dig", "/run", "alice", "/home/alice", g)
+	args := createArgs(createOpts{
+		Name: "n", Root: "/ws", Profile: "default", ID: "id", ImageTag: "img", Digest: "dig",
+		RunDir: "/run", User: "alice", Home: "/home/alice", Grant: g, Generation: 1,
+	})
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"-v /opt/Xilinx:/opt/Xilinx:ro",
@@ -495,7 +659,7 @@ func TestEnsureCreateIncludesGrantMount(t *testing.T) {
 	fakeReaper(t)
 	root := "/home/alice/src/fpga-proj"
 	id := workspace.ID(root, "default")
-	name := workspace.ContainerName(root, "default")
+	startEnsureDocker(t, id, root)
 	mount := grantMountFixture(t)
 	path := grants.FilePath(root, "default")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -505,7 +669,6 @@ func TestEnsureCreateIncludesGrantMount(t *testing.T) {
 	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fakeDocker(t, ensureStub(ensureInspectJSON(name, id, root)))
 	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +720,7 @@ func TestEnsureRejectsInvalidGrant(t *testing.T) {
 	if err := os.WriteFile(path, []byte("workspace = \"/other\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fakeDocker(t, ensureStub(ensureInspectJSON("x", "y", root)))
+	startEnsureDocker(t, "y", root)
 	_, _, err := Ensure(root, "default", "img:tag", io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "workspace grant") {
 		t.Fatalf("err = %v", err)
@@ -570,8 +733,7 @@ func TestRecreateRemovesThenCreates(t *testing.T) {
 	fakeReaper(t)
 	root := "/Users/alice/src/demo-app"
 	id := workspace.ID(root, "default")
-	name := workspace.ContainerName(root, "default")
-	fakeDocker(t, ensureStub(ensureInspectJSON(name, id, root)))
+	startEnsureDocker(t, id, root)
 
 	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
 		t.Fatal(err)
@@ -581,10 +743,11 @@ func TestRecreateRemovesThenCreates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Name != name {
-		t.Fatalf("name = %s", c.Name)
+	wantName := workspace.GenerationName(root, "default", 2)
+	if c.Name != wantName {
+		t.Fatalf("name = %s, want %s", c.Name, wantName)
 	}
-	if !strings.Contains(progress.String(), "sudo will be lost") {
+	if !strings.Contains(progress.String(), "snapshot") {
 		t.Fatalf("progress = %q", progress.String())
 	}
 	calls, err := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
@@ -594,8 +757,11 @@ func TestRecreateRemovesThenCreates(t *testing.T) {
 	if strings.Count(string(calls), "create ") != 2 {
 		t.Fatalf("want 2 creates:\n%s", calls)
 	}
-	if !strings.Contains(string(calls), "rm -f") {
-		t.Fatalf("want rm:\n%s", calls)
+	if !strings.Contains(string(calls), "commit") {
+		t.Fatalf("want commit:\n%s", calls)
+	}
+	if strings.Contains(string(calls), "rm -f") {
+		t.Fatalf("snapshot recreate must keep the old container:\n%s", calls)
 	}
 }
 
@@ -605,8 +771,8 @@ func TestRecreateRefusesActiveExec(t *testing.T) {
 	fakeReaper(t)
 	root := "/Users/alice/src/demo-app"
 	id := workspace.ID(root, "default")
-	name := workspace.ContainerName(root, "default")
-	fakeDocker(t, ensureStub(ensureInspectJSON(name, id, root)))
+	name := workspace.GenerationName(root, "default", 1)
+	startEnsureDocker(t, id, root)
 	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
 		t.Fatal(err)
 	}
@@ -625,10 +791,30 @@ func TestRecreateRefusesActiveExec(t *testing.T) {
 
 // ensureUserStub makes the stub's `docker exec` exit with code, as an
 // old or broken in-container agentbox-exec would.
-func ensureUserStub(inspectJSON string, code int) string {
-	return strings.Replace(ensureStub(inspectJSON),
-		"  exec)\n    echo \"$@\" >> \"$dir/calls\" ;;",
+func ensureUserStub(code int) string {
+	old := `  exec)
+    echo "$@" >> "$dir/calls"
+    case " $* " in
+      *" test -e "*)
+        if [ -f "$dir/exists-yes" ]; then exit 0; fi
+        exit 1 ;;
+    esac
+    ;;`
+	return strings.Replace(ensureStub(), old,
 		fmt.Sprintf("  exec)\n    echo \"$@\" >> \"$dir/calls\"; exit %d ;;", code), 1)
+}
+
+func startEnsureUserDocker(t *testing.T, id, root string, code int) {
+	t.Helper()
+	fakeDocker(t, ensureUserStub(code))
+	dir := filepath.Dir(dockerBin)
+	if err := os.WriteFile(filepath.Join(dir, "template.json"), []byte(ensureInspectTemplate(id, root)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	entry, _ := json.Marshal(homes.Entry{ID: id, Identity: homes.NewIdentity(root, "default", id), Home: true})
+	if err := os.WriteFile(filepath.Join(dir, "entry.json"), entry, 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestEnsureOldWrapperRemovesContainer(t *testing.T) {
@@ -637,15 +823,14 @@ func TestEnsureOldWrapperRemovesContainer(t *testing.T) {
 	fakeReaper(t)
 	root := "/home/alice/src/demo-app"
 	id := workspace.ID(root, "default")
-	name := workspace.ContainerName(root, "default")
-	fakeDocker(t, ensureUserStub(ensureInspectJSON(name, id, root), wrapperUsageExit))
+	startEnsureUserDocker(t, id, root, wrapperUsageExit)
 
 	_, _, err := Ensure(root, "default", "img:tag", io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "ensure-user") {
 		t.Fatalf("Ensure error = %v", err)
 	}
 	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
-	if !strings.Contains(string(calls), "rm -f "+name) {
+	if !strings.Contains(string(calls), "rm -f cid1") {
 		t.Fatalf("old wrapper must remove the container:\n%s", calls)
 	}
 }
@@ -656,8 +841,7 @@ func TestEnsureUserFailureRemovesContainer(t *testing.T) {
 	fakeReaper(t)
 	root := "/home/alice/src/demo-app"
 	id := workspace.ID(root, "default")
-	name := workspace.ContainerName(root, "default")
-	fakeDocker(t, ensureUserStub(ensureInspectJSON(name, id, root), 1))
+	startEnsureUserDocker(t, id, root, 1)
 
 	_, _, err := Ensure(root, "default", "img:tag", io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "ensure-user") {
@@ -675,8 +859,8 @@ func TestRecreateInvalidGrantKeepsContainer(t *testing.T) {
 	fakeReaper(t)
 	root := "/Users/alice/src/demo-app"
 	id := workspace.ID(root, "default")
-	name := workspace.ContainerName(root, "default")
-	fakeDocker(t, ensureStub(ensureInspectJSON(name, id, root)))
+	name := workspace.GenerationName(root, "default", 1)
+	startEnsureDocker(t, id, root)
 	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
 		t.Fatal(err)
 	}
@@ -698,5 +882,108 @@ func TestRecreateInvalidGrantKeepsContainer(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(paths.RunDir(name), "container.json")); err != nil {
 		t.Fatalf("run dir must survive: %v", err)
+	}
+}
+
+func TestUpgradeMissingChain(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	fakeReaper(t)
+	root := "/Users/alice/src/demo-app"
+	id := workspace.ID(root, "default")
+	startEnsureDocker(t, id, root)
+	setImageVersion(t, 3)
+	if _, _, err := Ensure(root, "default", testPublishedImage, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	st, err := envstate.Load(id)
+	if err != nil || st == nil {
+		t.Fatal(err)
+	}
+	st.CompatEpoch = 1
+	st.Revision = 1
+	if err := envstate.Save(id, st); err != nil {
+		t.Fatal(err)
+	}
+	if err := cacheRelease(testPublishedImage, &release.Manifest{
+		SchemaVersion: 1,
+		CompatEpoch:   1,
+		Revision:      3,
+		Migrations:    []release.Migration{{From: 2, To: 3, ID: "2to3"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Upgrade(root, "default", testPublishedImage, UpgradeOptions{}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestLoadReleaseDoesNotUseCacheForUnversionedImage(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	fakeDocker(t, ensureStub())
+	if err := release.SaveCached(&release.Manifest{SchemaVersion: 1, CompatEpoch: 1, Revision: 9}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := loadRelease("local:dev")
+	if err != nil || m != nil {
+		t.Fatalf("loadRelease local = %+v, %v; want no manifest", m, err)
+	}
+}
+
+func TestLoadReleaseRejectsCacheForDifferentImage(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	fakeDocker(t, ensureStub())
+	setImageVersion(t, 2)
+	if err := cacheRelease(testPublishedImage, &release.Manifest{SchemaVersion: 1, CompatEpoch: 1, Revision: 2,
+		Migrations: []release.Migration{{From: 1, To: 2, ID: "cached-hop"}}}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := loadRelease("ghcr.io/another/agentbox-base:dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m == nil || len(m.Migrations) != 0 || m.Version() != (envver.Version{Epoch: 1, Revision: 2}) {
+		t.Fatalf("loadRelease other image = %+v; cached migration must not be used", m)
+	}
+}
+
+func TestCandidateRetryRejectsWrongWorkspaceBeforeStart(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := "/Users/alice/src/demo-app"
+	id := workspace.ID(root, "default")
+	startEnsureDocker(t, id, root)
+	name := workspace.GenerationName(root, "default", 1)
+	o := createOpts{Name: name, Root: root, Profile: "default", ID: id, ImageTag: "img:tag", RunDir: paths.RunDir(name),
+		Home: mustHome(), Generation: 1, Version: envver.Version{Epoch: 1}, BaseImage: "img:tag", BaseDigest: "sha256:deadbeef"}
+	bad := strings.NewReplacer("__CID__", "foreign", "__NAME__", name, "__GEN__", "1", "__STATE__", "exited").Replace(ensureInspectTemplate(id, root))
+	bad = strings.Replace(bad, `"agentbox.workspace-id":"`+id+`"`, `"agentbox.workspace-id":"foreign"`, 1)
+	dir := filepath.Dir(dockerBin)
+	for _, sub := range []string{"json", "names"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "json", "foreign"), []byte(bad), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "names", name), []byte("foreign"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st := &envstate.File{Operation: &envstate.Operation{CandidateID: "foreign", CandidateName: name}}
+	_, err := ensureCandidate(st, o, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "identity") {
+		t.Fatalf("ensureCandidate = %v", err)
+	}
+	if calls, _ := os.ReadFile(filepath.Join(dir, "calls")); strings.Contains(string(calls), "start foreign") {
+		t.Fatalf("foreign candidate was started: %s", calls)
+	}
+}
+
+func TestHostMountsIncludesDockerBinds(t *testing.T) {
+	mounts := hostMounts(nil, []string{"/work:/work", "/grants:/grants:ro"})
+	if len(mounts) != 2 || mounts[0].Type != "bind" || mounts[0].Source != "/work" || mounts[0].ReadOnly ||
+		mounts[1].Target != "/grants" || !mounts[1].ReadOnly {
+		t.Fatalf("hostMounts = %+v", mounts)
 	}
 }

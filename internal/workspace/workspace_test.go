@@ -35,6 +35,9 @@ func TestContainerName(t *testing.T) {
 	if got != want {
 		t.Fatalf("ContainerName = %q, want %q", got, want)
 	}
+	if GenerationName("/Users/alice/src/Flow Scope!", "default", 7) != want+"-g7" {
+		t.Fatalf("GenerationName = %q", GenerationName("/Users/alice/src/Flow Scope!", "default", 7))
+	}
 }
 
 func TestSanitizeProjectTruncates(t *testing.T) {

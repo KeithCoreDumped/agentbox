@@ -13,7 +13,9 @@
 | [04-host-state-and-logging.md](docs/design/04-host-state-and-logging.md) | host 侧状态布局、锁、执行日志与隐私 |
 | [05-aionui-integration.md](docs/design/05-aionui-integration.md) | 对 AionUI/AionCore 的实测结论及其对设计的约束 |
 
-进行中的实施计划放在 `docs/plans/`,例如 [260927-workspace-cli-home.md](docs/plans/260927-workspace-cli-home.md)(按 workspace 隔离容器 CLI HOME)、[260926-workspace-grants.md](docs/plans/260926-workspace-grants.md)(workspace grants 与容器内 sudo)、[260925-agent-config-passthrough.md](docs/plans/260925-agent-config-passthrough.md)(Claude/Codex 配置与附属文件透传)、[260926-grok-build.md](docs/plans/260926-grok-build.md)(Grok Build 与 Claude / Codex 对齐)、[260926-image-toolchain.md](docs/plans/260926-image-toolchain.md)(managed 镜像补齐常用工具)。
+进行中的实施计划放在 `docs/plans/`,例如 [260927-retain-states.md](docs/plans/260927-retain-states.md)(容器环境升级与状态保留)、[260927-workspace-cli-home.md](docs/plans/260927-workspace-cli-home.md)(按 workspace 隔离容器 CLI HOME)、[260926-workspace-grants.md](docs/plans/260926-workspace-grants.md)(workspace grants 与容器内 sudo)、[260925-agent-config-passthrough.md](docs/plans/260925-agent-config-passthrough.md)(Claude/Codex 配置与附属文件透传)、[260926-grok-build.md](docs/plans/260926-grok-build.md)(Grok Build 与 Claude / Codex 对齐)、[260926-image-toolchain.md](docs/plans/260926-image-toolchain.md)(managed 镜像补齐常用工具)。
+
+本版本不接管旧格式容器或状态。全新安装步骤见 [docs/install-fresh.md](docs/install-fresh.md)。
 
 实现者应先读 `00`,再按 `00` 第 8 节的开发顺序逐个模块阅读对应文档。
 
@@ -21,7 +23,7 @@
 
 `make install` 会安装 CLI 和 shim，并在首次安装时生成注释形式的全局配置模板；再次安装不会覆盖已编辑的配置。用 `agentbox config path` 查看路径，编辑后运行 `agentbox config check`。`agentbox config show` 会显示生效配置及默认值或文件来源。
 
-在工作目录执行 `agentbox manage .` 会登记 workspace 并生成 grant 模板。需要额外挂载或设备时，在首次运行前编辑输出的 grant 文件。已有容器的 grant 变更需运行 `agentbox recreate`。
+在工作目录执行 `agentbox manage .` 会登记 workspace 并生成 grant 模板。需要额外挂载或设备时，在首次运行前编辑输出的 grant 文件。已有容器的 grant 或 create 参数变更需运行 `agentbox recreate`(commit 当前可写层后再创建新代)。兼容的组件升级用 `agentbox upgrade`，跨基础环境用 `agentbox upgrade --rebuild`。`agentbox status` 显示已应用版本与升级类型。
 
 managed 会话遇到配置错误会以状态码 95 退出，并提示 `agentbox config check` 或 `agentbox inspect`。未登记的目录仍运行宿主 CLI。用 `agentbox logs --last` 查看最近调用，`agentbox logs <exec-id>` 查看详情，`agentbox logs -f` 跟随 AionUI 等后台调用。
 

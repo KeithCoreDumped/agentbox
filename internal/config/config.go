@@ -275,7 +275,8 @@ func Template() (string, error) {
 		return "", err
 	}
 	return "# Agentbox configuration. Uncomment a setting to override its built-in default.\n" +
-		"# Lists replace their complete built-in list. Image changes require recreate.\n" +
+		"# Lists replace their complete built-in list. Compatible image updates use `agentbox upgrade`;\n" +
+		"# grant/create-option changes use `agentbox recreate` (writable layer is kept).\n" +
 		"# Other settings apply on the next invocation. files.optional defaults to false.\n" +
 		"# " + strings.ReplaceAll(strings.TrimSuffix(b.String(), "\n"), "\n", "\n# ") + "\n", nil
 }

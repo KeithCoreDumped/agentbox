@@ -138,6 +138,15 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		}
 	}
 
+	id := workspace.ID(root, profile)
+	unlockSession, err := container.LockSession(id)
+	if err != nil {
+		logID := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "provisioning", err.Error())
+		fmt.Fprintf(os.Stderr, "Agentbox: %v\nhint: wait for maintenance to finish or run `agentbox status`\ndetails: agentbox logs %s\n", err, logID)
+		return exitProvisioning
+	}
+	defer unlockSession()
+
 	// Codex/Grok need their config bridges resolved before anything
 	// starts, so a missing key or unsupported host config fails with an
 	// actionable message instead of a half-configured session (design 02
@@ -198,7 +207,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	}
 
 	start := time.Now()
-	c, created, err := container.Ensure(root, profile, cfg.Image.Tag, os.Stderr)
+	c, created, err := container.EnsureHeld(root, profile, cfg.Image.Tag, os.Stderr)
 	if err != nil {
 		var grantErr *grants.FileError
 		if errors.As(err, &grantErr) {
@@ -408,8 +417,20 @@ func collectNotices(c container.Info, cfg config.Config, dropped, skipped, warni
 	if wantDigest == "" {
 		wantDigest = container.ImageDigest(cfg.Image.Tag)
 	}
+	applied := container.AppliedVersion(c.WorkspaceID(), c)
+	latest := container.LatestVersion(cfg.Image.Tag)
+	for _, code := range container.UpgradeNotes(applied, latest) {
+		switch code {
+		case "upgrade":
+			add(code, "compatible in-place upgrade available; run `agentbox upgrade`")
+		case "rebuild-required":
+			add(code, "breaking environment upgrade available; run `agentbox upgrade --rebuild`")
+		case "unversioned":
+			add(code, "container image is unversioned; switching to a published environment requires `agentbox upgrade --rebuild`")
+		}
+	}
 	if container.ImageStale(c, cfg.Image.Tag, wantDigest) {
-		add("stale-image", "container image differs from config; run `agentbox recreate`")
+		add("stale-image", "container image differs from config; run `agentbox upgrade` or `agentbox recreate`")
 	}
 	for _, code := range container.GrantNotes(c) {
 		if code == "grant-error" {

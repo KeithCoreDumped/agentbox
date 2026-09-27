@@ -52,3 +52,38 @@ func TestTryLock(t *testing.T) {
 		t.Fatalf("TryLock after unlock = %v, %v; want acquired", acquired, err)
 	}
 }
+
+func TestTryLockShared(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.lock")
+
+	u1, acquired, err := TryLockShared(path)
+	if err != nil || !acquired {
+		t.Fatalf("first shared = %v, %v", acquired, err)
+	}
+	u2, acquired, err := TryLockShared(path)
+	if err != nil || !acquired {
+		t.Fatalf("second shared = %v, %v", acquired, err)
+	}
+	if _, acquired, err := TryLock(path); err != nil || acquired {
+		t.Fatalf("exclusive while shared held = %v, %v; want not acquired", acquired, err)
+	}
+	if err := u1(); err != nil {
+		t.Fatal(err)
+	}
+	if _, acquired, err := TryLock(path); err != nil || acquired {
+		t.Fatalf("exclusive while one shared remains = %v, %v; want not acquired", acquired, err)
+	}
+	if err := u2(); err != nil {
+		t.Fatal(err)
+	}
+	unlock, acquired, err := TryLock(path)
+	if err != nil || !acquired {
+		t.Fatalf("exclusive after shared released = %v, %v", acquired, err)
+	}
+	if _, acquired, err := TryLockShared(path); err != nil || acquired {
+		t.Fatalf("shared while exclusive held = %v, %v; want not acquired", acquired, err)
+	}
+	if err := unlock(); err != nil {
+		t.Fatal(err)
+	}
+}

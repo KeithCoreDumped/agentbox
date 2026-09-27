@@ -12,6 +12,16 @@ import (
 // Lock acquires an exclusive flock on path, creating the file and its
 // parent directory if needed, and returns the unlock function.
 func Lock(path string) (func() error, error) {
+	return lock(path, syscall.LOCK_EX)
+}
+
+// LockShared acquires a shared flock on path. Multiple holders may
+// share the lock; an exclusive Lock waits until they all release.
+func LockShared(path string) (func() error, error) {
+	return lock(path, syscall.LOCK_SH)
+}
+
+func lock(path string, how int) (func() error, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
@@ -19,7 +29,7 @@ func Lock(path string) (func() error, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := syscall.Flock(int(f.Fd()), how); err != nil {
 		f.Close()
 		return nil, err
 	}
@@ -32,7 +42,16 @@ func Lock(path string) (func() error, error) {
 // taken (false means another process holds it). Used to probe singleton
 // liveness — e.g. whether a container's reaper is running (design 03 §4).
 func TryLock(path string) (unlock func() error, acquired bool, err error) {
-	f, acquired, err := TryLockFile(path)
+	return tryLock(path, syscall.LOCK_EX)
+}
+
+// TryLockShared is LockShared without blocking.
+func TryLockShared(path string) (unlock func() error, acquired bool, err error) {
+	return tryLock(path, syscall.LOCK_SH)
+}
+
+func tryLock(path string, how int) (func() error, bool, error) {
+	f, acquired, err := tryLockFile(path, how)
 	if err != nil || !acquired {
 		return nil, acquired, err
 	}
@@ -47,6 +66,10 @@ func TryLock(path string) (unlock func() error, acquired bool, err error) {
 // description). The reaper spawn path relies on that to keep reaper.lock
 // continuously held from probe to running reaper (design 03 §4).
 func TryLockFile(path string) (f *os.File, acquired bool, err error) {
+	return tryLockFile(path, syscall.LOCK_EX)
+}
+
+func tryLockFile(path string, how int) (f *os.File, acquired bool, err error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, false, err
 	}
@@ -54,7 +77,7 @@ func TryLockFile(path string) (f *os.File, acquired bool, err error) {
 	if err != nil {
 		return nil, false, err
 	}
-	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	err = syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		f.Close()
 		return nil, false, nil

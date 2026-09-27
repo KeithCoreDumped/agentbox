@@ -17,4 +17,9 @@ type Container struct {
 	HostPlatform  string `json:"hostPlatform"`
 	GuestPlatform string `json:"guestPlatform"`
 	Sudo          bool   `json:"sudo"`
+	CompatEpoch   int    `json:"compatEpoch,omitempty"`
+	Revision      int    `json:"revision,omitempty"`
+	Generation    int    `json:"generation,omitempty"`
+	Environment   string `json:"environment"`
+	Source        string `json:"source,omitempty"`
 }

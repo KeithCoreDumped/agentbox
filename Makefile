@@ -31,9 +31,12 @@ build-exec:
 	CGO_ENABLED=0 GOOS=$(EXEC_GOOS) GOARCH=$(EXEC_GOARCH) \
 		$(GO) build -o $(BIN)/agentbox-exec-$(EXEC_GOARCH) ./cmd/agentbox-exec
 
+EPOCH ?= $(shell cat environment/epoch 2>/dev/null)
+
 image: build-exec
 	docker build --platform linux/$(EXEC_GOARCH) \
 		--build-arg DEBIAN_MIRROR=$(DEBIAN_MIRROR) \
+		--build-arg AGENTBOX_EPOCH=$(EPOCH) \
 		$(if $(CLAUDE_CODE_VERSION),--build-arg CLAUDE_CODE_VERSION=$(CLAUDE_CODE_VERSION)) \
 		$(if $(CODEX_VERSION),--build-arg CODEX_VERSION=$(CODEX_VERSION)) \
 		-t $(IMAGE) -f image/Dockerfile .

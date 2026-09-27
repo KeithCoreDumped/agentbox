@@ -22,17 +22,21 @@ import (
 	"strings"
 
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
+	"github.com/KeithCoreDumped/agentbox/internal/envstate"
+	"github.com/KeithCoreDumped/agentbox/internal/envver"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/metadata"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/release"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
 // Labels applied at docker create; agentbox.workspace-id is the discovery
-// key (design 02 §4).
+// key (design 02 §4). Schema 2 is generation-aware; schema 1 without a
+// generation label is old format and is refused.
 const (
 	LabelManaged      = "agentbox.managed"
 	LabelSchema       = "agentbox.schema"
@@ -47,11 +51,13 @@ const (
 	LabelHomeLayout   = homes.LabelHomeLayout
 	LabelHomeVolume   = homes.LabelHomeVolume
 	LabelHomeID       = homes.LabelHomeID
-)
+	LabelGeneration   = "agentbox.generation"
+	LabelEpoch        = "agentbox.compat-epoch"
+	LabelRevision     = "agentbox.revision"
+	LabelSnapshot     = "agentbox.snapshot-image"
 
-// ErrActiveExec is returned by Recreate when an exec-id flock is still
-// held — a live session is using the container (design 02 §11).
-var ErrActiveExec = errors.New("workspace has an active session; stop it before recreating")
+	SchemaV2 = "2"
+)
 
 // dockerBin names the docker CLI; tests point it at a stub.
 var dockerBin = "docker"
@@ -69,6 +75,7 @@ type Info struct {
 	State      string // created | running | exited | ...
 	Labels     map[string]string
 	HostMounts []homes.Mount
+	live       []LiveMount
 }
 
 // WorkspaceID returns the container's discovery key ("" for foreign
@@ -104,18 +111,118 @@ func (i Info) HomeVolume() string { return i.Labels[LabelHomeVolume] }
 // HomeID is the workspace ID whose volume subdirectory is mounted.
 func (i Info) HomeID() string { return i.Labels[LabelHomeID] }
 
-// Find returns the container carrying label agentbox.workspace-id=id,
-// or nil when none exists. Discovery is by label, not name, so a user's
-// `docker rename` cannot hide a container (design 02 §4).
+// Generation is the retained generation ID, 0 if unlabeled (old format).
+func (i Info) Generation() int {
+	n, _ := strconv.Atoi(i.Labels[LabelGeneration])
+	return n
+}
+
+// Version is the applied environment version from labels.
+func (i Info) Version() envver.Version {
+	var v envver.Version
+	fmt.Sscanf(i.Labels[LabelEpoch], "%d", &v.Epoch)
+	fmt.Sscanf(i.Labels[LabelRevision], "%d", &v.Revision)
+	return v
+}
+
+// SnapshotImage is the docker commit image this generation was created from.
+func (i Info) SnapshotImage() string { return i.Labels[LabelSnapshot] }
+
+// Schema is the agentbox.schema label.
+func (i Info) Schema() string { return i.Labels[LabelSchema] }
+
+// OldFormat reports a container this version will not take over.
+func (i Info) OldFormat() bool {
+	return i.Schema() != SchemaV2 || i.Labels[LabelGeneration] == ""
+}
+
+// SameID reports whether id matches this container (full or prefix).
+func (i Info) SameID(id string) bool {
+	if id == "" {
+		return false
+	}
+	return i.ID == id || strings.HasPrefix(i.ID, id) || strings.HasPrefix(id, i.ID)
+}
+
+// LiveMounts are the container's actual mounts from docker inspect.
+func (i Info) LiveMounts() []LiveMount { return i.live }
+
+// OldFormatError is leftover state this version refuses to take over.
+type OldFormatError struct {
+	WorkspaceID string
+	Name        string
+	Err         error
+}
+
+func (e *OldFormatError) Error() string {
+	msg := "old Agentbox container state is not supported; remove the old installation and install this version cleanly (see docs/install-fresh.md)"
+	if e.Name != "" {
+		msg += "; leftover container " + e.Name
+	}
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+func (e *OldFormatError) Unwrap() error { return e.Err }
+
+// Find returns the active container for workspaceID from the environment
+// state file. Labels are used to verify identity; the first docker-ps
+// match is never used as the active pointer. Old-format leftovers are
+// refused rather than taken over.
 func Find(workspaceID string) (*Info, error) {
-	infos, err := discover("label=" + LabelWorkspaceID + "=" + workspaceID)
+	infos, err := ListWorkspace(workspaceID)
 	if err != nil {
 		return nil, err
 	}
-	if len(infos) == 0 {
+	st, err := envstate.Load(workspaceID)
+	if err != nil {
+		var old *envstate.OldFormatError
+		if errors.As(err, &old) {
+			return nil, &OldFormatError{WorkspaceID: workspaceID, Err: old}
+		}
+		return nil, err
+	}
+	if err := rejectOldFormat(workspaceID, infos); err != nil {
+		return nil, err
+	}
+	if st == nil || st.ContainerID == "" || st.ActiveGeneration == 0 {
 		return nil, nil
 	}
-	return &infos[0], nil
+	var found *Info
+	for i := range infos {
+		if infos[i].SameID(st.ContainerID) {
+			c := infos[i]
+			found = &c
+			break
+		}
+	}
+	if found == nil {
+		got, err := inspect([]string{st.ContainerID})
+		if err != nil || len(got) == 0 {
+			return nil, fmt.Errorf("active container %s is missing or identity does not match; it was not rebuilt automatically", st.ContainerID)
+		}
+		found = &got[0]
+	}
+	if found.WorkspaceID() != workspaceID || found.Generation() != st.ActiveGeneration {
+		return nil, fmt.Errorf("active container %s identity does not match workspace state (generation %d); it was not rebuilt automatically", found.Name, st.ActiveGeneration)
+	}
+	return found, nil
+}
+
+// ListWorkspace returns every managed container for workspaceID.
+func ListWorkspace(workspaceID string) ([]Info, error) {
+	return discover("label=" + LabelWorkspaceID + "=" + workspaceID)
+}
+
+func rejectOldFormat(workspaceID string, infos []Info) error {
+	for _, c := range infos {
+		if c.OldFormat() {
+			return &OldFormatError{WorkspaceID: workspaceID, Name: c.Name}
+		}
+	}
+	return nil
 }
 
 // List returns every container labelled agentbox.managed=true, including
@@ -167,17 +274,27 @@ type inspectContainer struct {
 	Config struct {
 		Image  string            `json:"Image"`
 		Labels map[string]string `json:"Labels"`
+		Env    []string          `json:"Env"`
 	} `json:"Config"`
 	HostConfig struct {
 		Mounts []inspectMount `json:"Mounts"`
 		Binds  []string       `json:"Binds"`
 	} `json:"HostConfig"`
+	Mounts []inspectLiveMount `json:"Mounts"`
+}
+
+type inspectLiveMount struct {
+	Type        string `json:"Type"`
+	Source      string `json:"Source"`
+	Destination string `json:"Destination"`
+	Mode        string `json:"Mode"`
 }
 
 type inspectMount struct {
 	Type          string `json:"Type"`
 	Source        string `json:"Source"`
 	Target        string `json:"Target"`
+	ReadOnly      bool   `json:"ReadOnly"`
 	VolumeOptions *struct {
 		NoCopy  bool   `json:"NoCopy"`
 		Subpath string `json:"Subpath"`
@@ -205,21 +322,45 @@ func inspect(ids []string) ([]Info, error) {
 			Image:      c.Config.Image,
 			State:      c.State.Status,
 			Labels:     labels,
-			HostMounts: hostMounts(c.HostConfig.Mounts),
+			HostMounts: hostMounts(c.HostConfig.Mounts, c.HostConfig.Binds),
+			live:       liveMounts(c.Mounts, c.HostConfig.Mounts),
 		})
 	}
 	return infos, nil
 }
 
-func hostMounts(raw []inspectMount) []homes.Mount {
-	out := make([]homes.Mount, 0, len(raw))
+func hostMounts(raw []inspectMount, binds []string) []homes.Mount {
+	out := make([]homes.Mount, 0, len(raw)+len(binds))
 	for _, m := range raw {
-		hm := homes.Mount{Type: m.Type, Source: m.Source, Target: m.Target}
+		hm := homes.Mount{Type: m.Type, Source: m.Source, Target: m.Target, ReadOnly: m.ReadOnly}
 		if m.VolumeOptions != nil {
 			hm.Subpath = m.VolumeOptions.Subpath
 			hm.NoCopy = m.VolumeOptions.NoCopy
 		}
 		out = append(out, hm)
+	}
+	for _, bind := range binds {
+		parts := strings.Split(bind, ":")
+		if len(parts) < 2 {
+			continue
+		}
+		ro := len(parts) > 2 && strings.Contains(parts[2], "ro")
+		out = append(out, homes.Mount{Type: "bind", Source: parts[0], Target: parts[1], ReadOnly: ro})
+	}
+	return out
+}
+
+func liveMounts(live []inspectLiveMount, host []inspectMount) []LiveMount {
+	if len(live) > 0 {
+		out := make([]LiveMount, 0, len(live))
+		for _, m := range live {
+			out = append(out, LiveMount{Type: m.Type, Source: m.Source, Destination: m.Destination, Mode: m.Mode})
+		}
+		return out
+	}
+	out := make([]LiveMount, 0, len(host))
+	for _, m := range host {
+		out = append(out, LiveMount{Type: m.Type, Source: m.Source, Destination: m.Target})
 	}
 	return out
 }
@@ -247,40 +388,62 @@ func dockerError(err error, stderr string) error {
 	return fmt.Errorf("docker: %w", err)
 }
 
-// Ensure returns the running container for (root, profile), creating and
-// starting it as needed (design 02 §9). The provisioning flock
-// (locks/<workspace-id>.lock) serializes find/create/start only; docker
-// exec never runs under it, so concurrent sessions are not serialized.
-// created reports whether docker create ran during this call. progress
-// receives image-pull output — session callers pass stderr so the CLI's
-// stdout stays protocol-clean.
+// Ensure returns the running active container for (root, profile),
+// creating generation 1 as needed (design 02 §9). It takes the shared
+// maintain lock for the call; session callers that already hold that
+// lock should use EnsureHeld so the lock spans docker exec.
 //
-// Every path that ends with a running container also ensures the
-// per-container reaper is running (design 03 §4).
+// The provisioning flock serializes find/create/start only. created
+// reports whether docker create ran. progress receives image-pull
+// output. Every path that ends with a running container also starts
+// the per-container reaper (design 03 §4).
 func Ensure(root, profile, imageTag string, progress io.Writer) (*Info, bool, error) {
 	if profile == "" {
 		profile = workspace.DefaultProfile
 	}
 	id := workspace.ID(root, profile)
-	name := workspace.ContainerName(root, profile)
+	unlock, err := LockSession(id)
+	if err != nil {
+		return nil, false, err
+	}
+	defer unlock()
+	return EnsureHeld(root, profile, imageTag, progress)
+}
 
+// EnsureHeld is Ensure without taking the session lock. The caller must
+// already hold the shared maintain lock.
+func EnsureHeld(root, profile, imageTag string, progress io.Writer) (*Info, bool, error) {
+	if profile == "" {
+		profile = workspace.DefaultProfile
+	}
+	id := workspace.ID(root, profile)
 	unlock, err := lockProvision(id)
 	if err != nil {
 		return nil, false, err
 	}
 	defer unlock()
-	return ensureLocked(root, profile, id, name, imageTag, progress)
+	return ensureLocked(root, profile, id, imageTag, progress)
 }
 
-func lockProvision(workspaceID string) (func() error, error) {
-	unlock, err := fslock.Lock(filepath.Join(paths.LocksDir(), workspaceID+".lock"))
+func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info, bool, error) {
+	st, err := envstate.Load(id)
 	if err != nil {
-		return nil, fmt.Errorf("acquiring provisioning lock: %w", err)
+		var old *envstate.OldFormatError
+		if errors.As(err, &old) {
+			return nil, false, &OldFormatError{WorkspaceID: id, Err: old}
+		}
+		return nil, false, err
 	}
-	return unlock, nil
-}
-
-func ensureLocked(root, profile, id, name, imageTag string, progress io.Writer) (*Info, bool, error) {
+	if st != nil && st.BlocksSessions() {
+		if st.Operation != nil && st.Operation.Kind == envstate.OpCreate {
+			g, err := prepareCreate(root, profile, imageTag, progress)
+			if err != nil {
+				return nil, false, err
+			}
+			return createFirst(root, profile, id, imageTag, g, st, progress)
+		}
+		return nil, false, pendingOperationError(st)
+	}
 	c, err := Find(id)
 	if err != nil {
 		return nil, false, err
@@ -298,8 +461,18 @@ func ensureLocked(root, profile, id, name, imageTag string, progress io.Writer) 
 			startReaper(c.Name, progress)
 			return c, false, nil
 		}
-		// Stopped: refresh container.json, then start (design 02 §9).
-		if err := writeRunMetadata(paths.RunDir(c.Name), root, profile, id, imageTag); err != nil {
+		ver := AppliedVersion(id, *c)
+		source := metadataSource(ver, c.SnapshotImage())
+		image := imageTag
+		if st != nil {
+			if st.BaseImage != "" {
+				image = st.BaseImage
+			}
+			if g, ok := st.Active(); ok && g.SnapshotSource != "" {
+				source = g.SnapshotSource
+			}
+		}
+		if err := writeRunMetadata(paths.RunDir(c.Name), root, profile, id, image, c.Generation(), ver, source); err != nil {
 			return nil, false, err
 		}
 		if err := Start(c.ID); err != nil {
@@ -314,7 +487,7 @@ func ensureLocked(root, profile, id, name, imageTag string, progress io.Writer) 
 	if err != nil {
 		return nil, false, err
 	}
-	return createLocked(root, profile, id, name, imageTag, g, progress)
+	return createFirst(root, profile, id, imageTag, g, st, progress)
 }
 
 // prepareCreate loads the grant and makes sure the image is present —
@@ -332,118 +505,280 @@ func prepareCreate(root, profile, imageTag string, progress io.Writer) (grants.G
 	return g, nil
 }
 
-func createLocked(root, profile, id, name, imageTag string, g grants.Grant, progress io.Writer) (*Info, bool, error) {
-	user, home, err := createHostUser(root)
+type createOpts struct {
+	Name       string
+	Root       string
+	Profile    string
+	ID         string
+	ImageTag   string
+	Digest     string
+	RunDir     string
+	User       string
+	Home       string
+	Grant      grants.Grant
+	Generation int
+	Version    envver.Version
+	Source     string
+	SnapshotID string
+	BaseImage  string
+	BaseDigest string
+}
+
+func createFirst(root, profile, id, imageTag string, g grants.Grant, st *envstate.File, progress io.Writer) (*Info, bool, error) {
+	if st == nil {
+		st = &envstate.File{Generations: map[string]envstate.Generation{}}
+	}
+	if op, err := existingOperation(st, envstate.OpCreate); err != nil {
+		return nil, false, err
+	} else if op != nil {
+		return resumeCreate(root, profile, id, imageTag, g, st, progress)
+	}
+	ver := ImageVersion(imageTag)
+	gen := st.AllocateGeneration()
+	name := workspace.GenerationName(root, profile, gen)
+	st.Operation = &envstate.Operation{
+		Kind:                envstate.OpCreate,
+		Status:              envstate.StatusInProgress,
+		Phase:               envstate.PhaseCreating,
+		CandidateGeneration: gen,
+		CandidateName:       name,
+		TargetEpoch:         ver.Epoch,
+		TargetRevision:      ver.Revision,
+	}
+	if err := envstate.Save(id, st); err != nil {
+		return nil, false, err
+	}
+	return resumeCreate(root, profile, id, imageTag, g, st, progress)
+}
+
+func resumeCreate(root, profile, id, imageTag string, g grants.Grant, st *envstate.File, progress io.Writer) (*Info, bool, error) {
+	op := st.Operation
+	ver := ImageVersion(imageTag)
+	if op.TargetEpoch != 0 || op.TargetRevision != 0 {
+		ver = envver.Version{Epoch: op.TargetEpoch, Revision: op.TargetRevision}
+	}
+	digest := ImageDigest(imageTag)
+	source := metadataSource(ver, "")
+	gen := op.CandidateGeneration
+	name := op.CandidateName
+	if name == "" {
+		name = workspace.GenerationName(root, profile, gen)
+		op.CandidateName = name
+	}
+	o, err := newCreateOpts(root, profile, id, imageTag, digest, name, gen, ver, source, "", g)
 	if err != nil {
-		return nil, false, err
+		return nil, false, failMaintenance(id, st, nil, false, err)
 	}
-	if homes.CoversCLIState(root, home) {
-		return nil, false, fmt.Errorf("workspace %s covers CLI state under %s", root, home)
-	}
-	for _, m := range g.Mounts {
-		if homes.CoversCLIState(m.Path, home) {
-			return nil, false, fmt.Errorf("grant mount %s covers CLI state under %s", m.Path, home)
-		}
-	}
-	if err := ensureWorkspaceHome(root, profile, id, imageTag); err != nil {
-		return nil, false, err
-	}
-	runDir := paths.RunDir(name)
-	if err := writeRunMetadata(runDir, root, profile, id, imageTag); err != nil {
-		return nil, false, err
-	}
-	if err := grants.WriteSnapshot(runDir, g); err != nil {
-		return nil, false, err
-	}
-	args := createArgs(name, root, profile, id, imageTag, ImageDigest(imageTag), runDir, user, home, g)
-	if _, err := runDocker(args...); err != nil {
-		// `docker create --name` is atomic; a name conflict means a
-		// racing agentbox won — re-query by label as the fallback
-		// (design 02 §9).
-		if c, ferr := Find(id); ferr == nil && c != nil {
-			if !c.Running() {
-				if serr := Start(c.ID); serr != nil {
-					return nil, false, serr
-				}
-				c.State = "running"
-			}
-			startReaper(c.Name, progress)
-			return c, false, nil
-		}
-		return nil, false, err
-	}
-	if err := Start(name); err != nil {
-		return nil, false, err
-	}
-	if err := ensureContainerUser(name, progress); err != nil {
-		_ = Remove(name)
-		return nil, false, err
-	}
-	c, err := Find(id)
+	c, err := ensureCandidate(st, o, progress)
 	if err != nil {
+		return nil, false, failMaintenance(id, st, nil, false, err)
+	}
+	if err := setOpPhase(id, st, envstate.PhaseSwitching); err != nil {
 		return nil, false, err
 	}
-	if c == nil {
-		return nil, false, fmt.Errorf("container %s was created but could not be found", name)
+	if err := commitActive(id, st, gen, c, o); err != nil {
+		return nil, false, err
 	}
-	if err := homes.CheckWorkspaceMounts(c.HostMounts, home, id); err != nil {
-		_ = Remove(name)
-		return nil, false, fmt.Errorf("home mount: %w", err)
-	}
-	startReaper(c.Name, progress)
 	return c, true, nil
 }
 
-// Recreate deletes the workspace container (if any) and creates it
-// again under the current image, profile, and grant file (design 02 §11).
-// It refuses to run while an exec lock is held.
-func Recreate(root, profile, imageTag string, progress io.Writer) (*Info, error) {
-	if profile == "" {
-		profile = workspace.DefaultProfile
+func newCreateOpts(root, profile, id, imageTag, digest, name string, gen int, ver envver.Version, source, snapshot string, g grants.Grant) (createOpts, error) {
+	user, home, err := createHostUser(root)
+	if err != nil {
+		return createOpts{}, err
 	}
-	id := workspace.ID(root, profile)
-	name := workspace.ContainerName(root, profile)
+	if homes.CoversCLIState(root, home) {
+		return createOpts{}, fmt.Errorf("workspace %s covers CLI state under %s", root, home)
+	}
+	for _, m := range g.Mounts {
+		if homes.CoversCLIState(m.Path, home) {
+			return createOpts{}, fmt.Errorf("grant mount %s covers CLI state under %s", m.Path, home)
+		}
+	}
+	base := imageTag
+	baseDigest := digest
+	if snapshot != "" {
+		base = imageTag
+		baseDigest = digest
+	}
+	return createOpts{
+		Name: name, Root: root, Profile: profile, ID: id,
+		ImageTag: imageTag, Digest: digest, RunDir: paths.RunDir(name),
+		User: user, Home: home, Grant: g, Generation: gen, Version: ver,
+		Source: source, SnapshotID: snapshot, BaseImage: base, BaseDigest: baseDigest,
+	}, nil
+}
 
-	unlock, err := lockProvision(id)
+func createGeneration(o createOpts, progress io.Writer) (*Info, error) {
+	if err := ensureWorkspaceHome(o.Root, o.Profile, o.ID, o.ImageTag); err != nil {
+		return nil, err
+	}
+	metaImage := o.BaseImage
+	if metaImage == "" {
+		metaImage = o.ImageTag
+	}
+	if err := writeRunMetadata(o.RunDir, o.Root, o.Profile, o.ID, metaImage, o.Generation, o.Version, o.Source); err != nil {
+		return nil, err
+	}
+	if err := grants.WriteSnapshot(o.RunDir, o.Grant); err != nil {
+		return nil, err
+	}
+	args := createArgs(o)
+	if _, err := runDocker(args...); err != nil {
+		if existing, ierr := inspectByNameOrID(o.Name); ierr == nil && existing != nil && existing.Name == o.Name {
+			if verr := validateCandidate(*existing, o); verr != nil {
+				return nil, verr
+			}
+			return finishGeneration(o, progress)
+		}
+		return nil, err
+	}
+	return finishGeneration(o, progress)
+}
+
+func finishGeneration(o createOpts, progress io.Writer) (*Info, error) {
+	infos, err := inspect([]string{o.Name})
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
-
-	c, err := Find(id)
-	if err != nil {
+	if len(infos) == 0 {
+		return nil, fmt.Errorf("container %s was created but could not be found", o.Name)
+	}
+	c := infos[0]
+	if err := validateCandidate(c, o); err != nil {
 		return nil, err
 	}
-	if c != nil {
-		held, err := heldExecLocks(c.Name)
-		if err != nil {
-			return nil, err
-		}
-		if len(held) > 0 {
-			return nil, ErrActiveExec
-		}
-		// Validate the grant and ready the image before removing, so a
-		// bad grant file or a failed pull leaves the old container.
-		g, err := prepareCreate(root, profile, imageTag, progress)
-		if err != nil {
-			return nil, err
-		}
-		if _, _, err := createHostUser(root); err != nil {
-			return nil, err
-		}
-		fmt.Fprintf(progress, "agentbox: recreating %s; packages installed inside the container with sudo will be lost\n", c.Name)
-		if c.HomeLayout() == "" || c.HomeLayout() != homes.LayoutVersion {
-			fmt.Fprintf(progress, "agentbox: old shared HOME history will not appear in the new container; remove the old %s volume separately when no old containers use it\n", homes.LegacyVolumeName(profile))
-		}
-		if err := Remove(c.ID); err != nil {
-			return nil, err
-		}
-		_ = os.RemoveAll(paths.RunDir(c.Name))
-		info, _, err := createLocked(root, profile, id, name, imageTag, g, progress)
-		return info, err
+	if err := Start(c.ID); err != nil {
+		return nil, err
 	}
-	info, _, err := ensureLocked(root, profile, id, name, imageTag, progress)
-	return info, err
+	if err := ensureContainerUser(c.ID, progress); err != nil {
+		_ = Remove(c.ID)
+		return nil, err
+	}
+	c.State = "running"
+	startReaper(c.Name, progress)
+	return &c, nil
+}
+
+// validateCandidate checks a container before a retry can adopt it or
+// make it active. Never remove a mismatched container by name: it may
+// belong to another workspace or to a user.
+func validateCandidate(c Info, o createOpts) error {
+	bad := func(why string) error {
+		return fmt.Errorf("candidate container %s does not match requested generation: %s", c.Name, why)
+	}
+	if c.Name != o.Name || c.Labels[LabelManaged] != "true" || c.Schema() != SchemaV2 ||
+		c.WorkspaceID() != o.ID || c.Workspace() != o.Root || c.Profile() != o.Profile || c.Generation() != o.Generation {
+		return bad("identity")
+	}
+	image := o.BaseImage
+	if image == "" {
+		image = o.ImageTag
+	}
+	digest := o.BaseDigest
+	if digest == "" {
+		digest = o.Digest
+	}
+	createdFrom := o.ImageTag
+	if o.SnapshotID != "" {
+		createdFrom = o.SnapshotID
+	}
+	if c.Image != createdFrom || c.Labels[LabelImage] != image || c.SnapshotImage() != o.SnapshotID || c.Labels[LabelImageDigest] != digest ||
+		c.Labels[LabelGrantsDigest] != grants.Digest(o.Grant) || c.Version() != o.Version {
+		return bad("image, snapshot, grant, or version labels")
+	}
+	if err := homes.CheckWorkspaceMounts(c.HostMounts, o.Home, o.ID); err != nil {
+		return bad("HOME mount: " + err.Error())
+	}
+	for _, want := range []homes.Mount{{Type: "bind", Source: o.Root, Target: o.Root}, {Type: "bind", Source: o.RunDir, Target: paths.GuestRunDir}} {
+		found := false
+		for _, got := range c.HostMounts {
+			if got.Type == want.Type && got.Source == want.Source && got.Target == want.Target {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return bad("missing bind mount " + want.Source + " -> " + want.Target)
+		}
+	}
+	for _, grant := range o.Grant.Mounts {
+		found := false
+		for _, got := range c.HostMounts {
+			if got.Type == "bind" && got.Source == grant.Path && got.Target == grant.Path && got.ReadOnly == (grant.Mode == grants.MountModeRO) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return bad("missing grant mount " + grant.Path)
+		}
+	}
+	for _, got := range c.HostMounts {
+		if got.Type == "volume" && got.Source == homes.VolumeName && got.Target == o.Home {
+			continue
+		}
+		if got.Type != "bind" {
+			return bad("unexpected mount " + got.Target)
+		}
+		if got.Source == o.Root && got.Target == o.Root && !got.ReadOnly {
+			continue
+		}
+		if got.Source == o.RunDir && got.Target == paths.GuestRunDir && !got.ReadOnly {
+			continue
+		}
+		allowed := false
+		for _, grant := range o.Grant.Mounts {
+			if got.Source == grant.Path && got.Target == grant.Path && got.ReadOnly == (grant.Mode == grants.MountModeRO) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return bad("unexpected mount " + got.Target)
+		}
+	}
+	return nil
+}
+
+func commitActive(id string, st *envstate.File, gen int, c *Info, o createOpts) error {
+	st.CompatEpoch = o.Version.Epoch
+	st.Revision = o.Version.Revision
+	st.ContainerID = c.ID
+	st.BaseImage = o.BaseImage
+	if st.BaseImage == "" {
+		st.BaseImage = o.ImageTag
+	}
+	st.BaseImageDigest = o.BaseDigest
+	if st.BaseImageDigest == "" {
+		st.BaseImageDigest = o.Digest
+	}
+	st.ActiveGeneration = gen
+	if st.NextAlloc <= gen {
+		st.NextAlloc = gen + 1
+	}
+	st.PutGeneration(gen, envstate.Generation{
+		ContainerID:     c.ID,
+		Name:            c.Name,
+		RunDir:          o.RunDir,
+		CompatEpoch:     o.Version.Epoch,
+		Revision:        o.Version.Revision,
+		BaseImageDigest: st.BaseImageDigest,
+		SnapshotImageID: o.SnapshotID,
+		SnapshotSource:  o.Source,
+	})
+	st.Operation = nil
+	return envstate.Save(id, st)
+}
+
+func metadataSource(ver envver.Version, snapshot string) string {
+	if snapshot != "" {
+		return "snapshot"
+	}
+	if ver.Versioned() {
+		return "ghcr"
+	}
+	return "local"
 }
 
 // HeldExecLocks returns exec-id lock files under run/<container>/exec/
@@ -483,50 +818,68 @@ func heldExecLocks(containerName string) ([]string, error) {
 // createArgs builds the `docker create` invocation of design 02 §6:
 // --init for tini reaping, the full label set, fixed container env,
 // workspace + run-dir bind mounts, the per-workspace HOME subpath, and
-// `sleep infinity` as the long-lived main process.
-func createArgs(name, root, profile, id, imageTag, digest, runDir, user, home string, g grants.Grant) []string {
-	project := workspace.Project(root)
-	args := []string{"create", "--name", name, "--init"}
-	for _, l := range [][2]string{
+// `sleep infinity` as the long-lived main process. Snapshot labels/env
+// from docker commit are overwritten by this explicit set.
+func createArgs(o createOpts) []string {
+	project := workspace.Project(o.Root)
+	rev := ""
+	if o.Version.Revision > 0 {
+		rev = strconv.Itoa(o.Version.Revision)
+	}
+	imageLabel := o.BaseImage
+	if imageLabel == "" {
+		imageLabel = o.ImageTag
+	}
+	digest := o.BaseDigest
+	if digest == "" {
+		digest = o.Digest
+	}
+	args := []string{"create", "--name", o.Name, "--init"}
+	labels := [][2]string{
 		{LabelManaged, "true"},
-		{LabelSchema, "1"},
-		{LabelWorkspace, root},
-		{LabelWorkspaceID, id},
+		{LabelSchema, SchemaV2},
+		{LabelWorkspace, o.Root},
+		{LabelWorkspaceID, o.ID},
 		{LabelProject, project},
-		{LabelProfile, profile},
-		{LabelImage, imageTag},
+		{LabelProfile, o.Profile},
+		{LabelImage, imageLabel},
 		{LabelImageDigest, digest},
-		{LabelGrantsDigest, grants.Digest(g)},
+		{LabelGrantsDigest, grants.Digest(o.Grant)},
 		{LabelCreatedBy, "agentbox"},
 		{LabelHomeLayout, homes.LayoutVersion},
 		{LabelHomeVolume, homes.VolumeName},
-		{LabelHomeID, id},
-	} {
+		{LabelHomeID, o.ID},
+		{LabelGeneration, strconv.Itoa(o.Generation)},
+		{LabelEpoch, strconv.Itoa(o.Version.Epoch)},
+		{LabelRevision, rev},
+	}
+	if o.SnapshotID != "" {
+		labels = append(labels, [2]string{LabelSnapshot, o.SnapshotID})
+	}
+	for _, l := range labels {
 		args = append(args, "--label", l[0]+"="+l[1])
 	}
 	if u := platform.ContainerUser(); u != "" {
 		args = append(args, "--user", u)
 	}
 	for _, e := range [][2]string{
-		{"HOME", home},
-		{"USER", user},
+		{"HOME", o.Home},
+		{"USER", o.User},
 		{"AGENTBOX_MANAGED", "1"},
-		{"AGENTBOX_WORKSPACE", root},
-		{"AGENTBOX_WORKSPACE_ID", id},
+		{"AGENTBOX_WORKSPACE", o.Root},
+		{"AGENTBOX_WORKSPACE_ID", o.ID},
 		{"AGENTBOX_PROJECT", project},
-		{"AGENTBOX_PROFILE", profile},
+		{"AGENTBOX_PROFILE", o.Profile},
 		{"AGENTBOX_HOST_PLATFORM", runtime.GOOS},
 		{"AGENTBOX_GUEST_PLATFORM", "linux"},
 	} {
 		args = append(args, "-e", e[0]+"="+e[1])
 	}
 	args = append(args,
-		// Path identity: the workspace mounts at its own canonical
-		// path, never /workspace (design 02 §1).
-		"-v", root+":"+root,
-		"-v", runDir+":"+paths.GuestRunDir,
-		"--mount", homes.CreateMountSpec(home, id))
-	for _, m := range g.Mounts {
+		"-v", o.Root+":"+o.Root,
+		"-v", o.RunDir+":"+paths.GuestRunDir,
+		"--mount", homes.CreateMountSpec(o.Home, o.ID))
+	for _, m := range o.Grant.Mounts {
 		spec := m.Path + ":" + m.Path
 		if m.Mode == grants.MountModeRO {
 			spec += ":ro"
@@ -535,7 +888,7 @@ func createArgs(name, root, profile, id, imageTag, digest, runDir, user, home st
 	}
 	primaryGID := os.Getgid()
 	seenGID := map[int]bool{}
-	for _, d := range g.Devices {
+	for _, d := range o.Grant.Devices {
 		args = append(args, "--device", d.Path)
 		if d.GID == primaryGID || seenGID[d.GID] {
 			continue
@@ -543,7 +896,11 @@ func createArgs(name, root, profile, id, imageTag, digest, runDir, user, home st
 		seenGID[d.GID] = true
 		args = append(args, "--group-add", strconv.Itoa(d.GID))
 	}
-	args = append(args, imageTag, "sleep", "infinity")
+	image := o.ImageTag
+	if o.SnapshotID != "" {
+		image = o.SnapshotID
+	}
+	args = append(args, image, "sleep", "infinity")
 	return args
 }
 
@@ -576,12 +933,10 @@ func createHostUser(root string) (string, string, error) {
 // bind-mounted at /run/agentbox (design 02 §§6,10). The host rewrites it
 // before every create and start so it survives stop/start cycles. It
 // never carries secrets or session content.
-func writeRunMetadata(runDir, root, profile, id, imageTag string) error {
+func writeRunMetadata(runDir, root, profile, id, imageTag string, gen int, ver envver.Version, source string) error {
 	if err := os.MkdirAll(filepath.Join(runDir, paths.GuestExecDirName), 0o700); err != nil {
 		return err
 	}
-	// Image updates recreate or restart the container; drop the cached
-	// agentbox-exec protocol so the next session re-probes.
 	auxfiles.DropCachedProtocol(runDir)
 	meta := metadata.Container{
 		SchemaVersion: 1,
@@ -594,6 +949,11 @@ func writeRunMetadata(runDir, root, profile, id, imageTag string) error {
 		HostPlatform:  runtime.GOOS,
 		GuestPlatform: "linux",
 		Sudo:          true,
+		CompatEpoch:   ver.Epoch,
+		Revision:      ver.Revision,
+		Generation:    gen,
+		Environment:   ver.String(),
+		Source:        source,
 	}
 	data, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
@@ -793,6 +1153,75 @@ func ImageDigest(tag string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// ImageLabels returns Config.Labels for tag.
+func ImageLabels(tag string) (map[string]string, error) {
+	out, err := runDocker("image", "inspect", "--format", "{{json .Config.Labels}}", tag)
+	if err != nil {
+		return nil, err
+	}
+	var labels map[string]string
+	if err := json.Unmarshal(out, &labels); err != nil {
+		return nil, fmt.Errorf("parsing image labels: %w", err)
+	}
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	return labels, nil
+}
+
+// ImageVersion reads epoch/revision labels. Missing revision is unversioned.
+func ImageVersion(tag string) envver.Version {
+	labels, err := ImageLabels(tag)
+	if err != nil {
+		return envver.Version{}
+	}
+	return release.VersionFromLabels(labels)
+}
+
+// LatestVersion is the cached GHCR manifest version, falling back to
+// local image labels.
+func LatestVersion(imageTag string) envver.Version {
+	if m, err := loadRelease(imageTag); err == nil && m != nil {
+		return m.Version()
+	}
+	return ImageVersion(imageTag)
+}
+
+// Commit snapshots a container's filesystem as a new image and returns
+// the image ID.
+func Commit(nameOrID string) (string, error) {
+	out, err := runDocker("commit", nameOrID)
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(out))
+	if id == "" {
+		return "", fmt.Errorf("docker commit returned an empty image id")
+	}
+	return id, nil
+}
+
+// RemoveImage force-removes an image.
+func RemoveImage(id string) error {
+	if id == "" {
+		return nil
+	}
+	_, err := runDocker("image", "rm", "-f", id)
+	return err
+}
+
+func execOutput(nameOrID string, argv []string) (string, error) {
+	args := append([]string{"exec", nameOrID}, argv...)
+	out, err := runDocker(args...)
+	return string(out), err
+}
+
+func execRoot(nameOrID string, argv []string) (string, error) {
+	args := append([]string{"exec", "-u", "0", nameOrID}, argv...)
+	out, err := runDocker(args...)
+	return string(out), err
 }
 
 // Start starts a created/stopped container by name or ID.

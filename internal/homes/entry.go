@@ -65,12 +65,13 @@ func workspaceIDMismatch(e Entry) bool {
 // Mount is the subset of docker inspect HostConfig.Mounts used to verify
 // a workspace container's HOME.
 type Mount struct {
-	Type    string
-	Source  string
-	Target  string
-	Name    string
-	Subpath string
-	NoCopy  bool
+	Type     string
+	Source   string
+	Target   string
+	ReadOnly bool
+	Name     string
+	Subpath  string
+	NoCopy   bool
 }
 
 // CheckWorkspaceMounts verifies the container only mounts this

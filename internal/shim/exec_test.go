@@ -345,7 +345,7 @@ func setupManaged(t *testing.T, h *helperEnv) (ws, canonical, id, name, stubDir 
 		t.Fatal(err)
 	}
 	id = workspace.ID(canonical, "default")
-	name = workspace.ContainerName(canonical, "default")
+	name = workspace.GenerationName(canonical, "default", 1)
 
 	// Register the workspace.
 	stateDir := filepath.Join(h.home, "state", "agentbox")
@@ -361,9 +361,12 @@ func setupManaged(t *testing.T, h *helperEnv) (ws, canonical, id, name, stubDir 
 	if canon, err := workspace.Canonicalize(home); err == nil {
 		home = canon
 	}
-	inspectJSON := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Labels":{"agentbox.workspace-id":"%s","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`, name, id, id, home, "homes/"+id+"/home")
+	inspectJSON := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Labels":{"agentbox.managed":"true","agentbox.schema":"2","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`, name, id, id, home, "homes/"+id+"/home")
 	entryJSON, _ := json.Marshal(homes.Entry{ID: id, Identity: homes.NewIdentity(canonical, "default", id), Home: true})
 	stubDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(stubDir, "template.json"), []byte(inspectJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	stub := `#!/bin/sh
 dir="` + stubDir + `"
 case "$1" in
@@ -374,8 +377,25 @@ case "$1" in
     printf '%s\n' '[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]' ;;
   run) case " $* " in *" --home-stat "*) printf '%s\n' '` + string(entryJSON) + `' ;; esac ;;
   inspect)
-    if [ -f "$dir/created" ]; then printf '%s\n' '` + inspectJSON + `'; else exit 1; fi ;;
-  create) : > "$dir/created"; echo "cid123" ;;
+    if [ -f "$dir/created" ]; then /bin/cat "$dir/created"; else exit 1; fi ;;
+  create)
+    /usr/bin/python3 - "$dir/template.json" "$dir/created" "$@" <<'PY'
+import json,sys
+template, output, *args = sys.argv[1:]
+with open(template) as f: c=json.load(f)[0]
+labels=c['Config']['Labels']
+mounts=[m for m in c['HostConfig']['Mounts'] if m['Type']=='volume']
+for i,arg in enumerate(args):
+    if arg=='--name': c['Name']='/'+args[i+1]
+    if arg=='--label':
+        k,v=args[i+1].split('=',1); labels[k]=v
+    if arg=='-v':
+        p=args[i+1].split(':'); mounts.append({'Type':'bind','Source':p[0],'Target':p[1]})
+c['Config']['Image']=args[-3]
+c['HostConfig']['Mounts']=mounts
+with open(output,'w') as f: json.dump([c],f)
+PY
+    echo "cid123" ;;
   start) : ;;
   exec)
     if [ "$4" = "--aux-protocol" ]; then

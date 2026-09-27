@@ -14,6 +14,7 @@ on:
     tags: ['v*']
     paths:
       - image/**
+      - environment/**
       - cmd/agentbox-exec/**
       - go.mod
       - go.sum
@@ -36,11 +37,40 @@ jobs:
     outputs:
       claude_code_version: ${{ steps.versions.outputs.claude_code_version }}
       codex_version: ${{ steps.versions.outputs.codex_version }}
+      grok_version: ${{ steps.versions.outputs.grok_version }}
+      ccstatusline_version: ${{ steps.versions.outputs.ccstatusline_version }}
+      epoch: ${{ steps.versions.outputs.epoch }}
+      revision: ${{ steps.versions.outputs.revision }}
     steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
       - id: versions
         run: |
           echo "claude_code_version=$(npm view @anthropic-ai/claude-code version)" >> "$GITHUB_OUTPUT"
           echo "codex_version=$(npm view @openai/codex version)" >> "$GITHUB_OUTPUT"
+          grok=$(sed -n 's/^ARG GROK_VERSION=//p' image/Dockerfile | head -1)
+          cc=$(sed -n 's/^ARG CCSTATUSLINE_VERSION=//p' image/Dockerfile | head -1)
+          epoch=$(tr -d '[:space:]' < environment/epoch)
+          echo "grok_version=$grok" >> "$GITHUB_OUTPUT"
+          echo "ccstatusline_version=$cc" >> "$GITHUB_OUTPUT"
+          echo "epoch=$epoch" >> "$GITHUB_OUTPUT"
+          env_image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/agentbox-env"
+          rev=1
+          if docker buildx imagetools inspect "$env_image:e${epoch}" >/tmp/env-inspect.txt 2>/dev/null; then
+            last=$(docker buildx imagetools inspect --format '{{json .}}' "$env_image:e${epoch}" 2>/dev/null | tr ',' '\n' | sed -n 's/.*"io.agentbox.revision":"\([0-9]*\)".*/\1/p' | head -1)
+            if [ -z "$last" ]; then
+              docker pull "$env_image:e${epoch}" >/dev/null
+              last=$(docker run --rm --entrypoint cat "$env_image:e${epoch}" /manifest.json | sed -n 's/.*"revision":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)
+            fi
+            if [ -n "$last" ]; then
+              rev=$((last + 1))
+            fi
+          fi
+          if docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/agentbox-base:e${epoch}-r${rev}" >/dev/null 2>&1; then
+            echo "revision e${epoch}-r${rev} already exists; refusing to reuse" >&2
+            exit 1
+          fi
+          echo "revision=$rev" >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
   build:
@@ -96,10 +126,16 @@ jobs:
           build-args: |
             CLAUDE_CODE_VERSION=${{ needs.resolve.outputs.claude_code_version }}
             CODEX_VERSION=${{ needs.resolve.outputs.codex_version }}
+            AGENTBOX_EPOCH=${{ needs.resolve.outputs.epoch }}
+            AGENTBOX_REVISION=${{ needs.resolve.outputs.revision }}
           labels: |
             ${{ steps.meta.outputs.labels }}
             io.agentbox.claude-code.version=${{ needs.resolve.outputs.claude_code_version }}
             io.agentbox.codex.version=${{ needs.resolve.outputs.codex_version }}
+            io.agentbox.grok.version=${{ needs.resolve.outputs.grok_version }}
+            io.agentbox.ccstatusline.version=${{ needs.resolve.outputs.ccstatusline_version }}
+            io.agentbox.compat-epoch=${{ needs.resolve.outputs.epoch }}
+            io.agentbox.revision=${{ needs.resolve.outputs.revision }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true,compression=zstd,force-compression=true,oci-mediatypes=true
           cache-from: type=gha,scope=image-${{ matrix.arch }}
           cache-to: type=gha,scope=image-${{ matrix.arch }},mode=max
@@ -118,7 +154,7 @@ jobs:
           retention-days: 1
 
   merge:
-    needs: build
+    needs: [resolve, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -138,20 +174,132 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Publish immutable image
+        working-directory: /tmp/digests
+        env:
+          EPOCH: ${{ needs.resolve.outputs.epoch }}
+          REVISION: ${{ needs.resolve.outputs.revision }}
+        run: |
+          TAG="e${EPOCH}-r${REVISION}"
+          docker buildx imagetools create -t "$IMAGE:$TAG" $(printf "$IMAGE@sha256:%s " *)
+          docker buildx imagetools inspect "$IMAGE:$TAG"
+
+  publish-env:
+    needs: [resolve, merge]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/agentbox-base" >> "$GITHUB_ENV"
       - uses: docker/metadata-action@v5
         id: meta
         with:
           images: ${{ env.IMAGE }}
           tags: |
             type=raw,value=dev,enable=${{ github.ref == 'refs/heads/main' }}
+            type=raw,value=e${{ needs.resolve.outputs.epoch }}-r${{ needs.resolve.outputs.revision }}
             type=semver,pattern={{version}}
-
-      - name: Create manifest list and push
-        working-directory: /tmp/digests
+      - name: Publish environment manifest
+        env:
+          EPOCH: ${{ needs.resolve.outputs.epoch }}
+          REVISION: ${{ needs.resolve.outputs.revision }}
+          CLAUDE: ${{ needs.resolve.outputs.claude_code_version }}
+          CODEX: ${{ needs.resolve.outputs.codex_version }}
+          GROK: ${{ needs.resolve.outputs.grok_version }}
+          CCSTATUS: ${{ needs.resolve.outputs.ccstatusline_version }}
         run: |
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf "$IMAGE@sha256:%s " *)
-
-      - name: Inspect image
-        run: docker buildx imagetools inspect "$IMAGE:${{ steps.meta.outputs.version }}"
+          set -euo pipefail
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/agentbox-base"
+          ENV_IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/agentbox-env"
+          TAG="e${EPOCH}-r${REVISION}"
+          if docker buildx imagetools inspect "$ENV_IMAGE:$TAG" >/dev/null 2>&1; then
+            echo "manifest $TAG already exists; refusing to overwrite" >&2
+            exit 1
+          fi
+          mkdir -p /tmp/env-manifest
+          amd64=$(docker buildx imagetools inspect --raw "$IMAGE:$TAG" | python3 -c 'import json,sys; d=json.load(sys.stdin); print({m["platform"]["architecture"]: m["digest"] for m in d.get("manifests",[])}.get("amd64",""))')
+          arm64=$(docker buildx imagetools inspect --raw "$IMAGE:$TAG" | python3 -c 'import json,sys; d=json.load(sys.stdin); print({m["platform"]["architecture"]: m["digest"] for m in d.get("manifests",[])}.get("arm64",""))')
+          if [ -z "$amd64" ] || [ -z "$arm64" ]; then
+            echo "missing image digest amd64='$amd64' arm64='$arm64'" >&2
+            exit 1
+          fi
+          prev_args=()
+          from_rev=0
+          if docker pull "$ENV_IMAGE:e${EPOCH}" >/dev/null 2>&1; then
+            docker run --rm --entrypoint cat "$ENV_IMAGE:e${EPOCH}" /manifest.json > /tmp/prev-manifest.json
+            from_rev=$(python3 -c 'import json; print(json.load(open("/tmp/prev-manifest.json"))["revision"])')
+            prev_args=(--prev /tmp/prev-manifest.json --from-revision "$from_rev")
+          fi
+          go run ./internal/release/genmanifest \
+            --epoch "$EPOCH" --revision "$REVISION" \
+            --amd64 "$amd64" --arm64 "$arm64" \
+            --claude "$CLAUDE" --codex "$CODEX" --grok "$GROK" --ccstatusline "$CCSTATUS" \
+            --migrations environment/migrations \
+            "${prev_args[@]}" \
+            --out /tmp/env-manifest/manifest.json
+          python3 - <<PY
+          import json, sys
+          man = json.load(open("/tmp/env-manifest/manifest.json"))
+          if man.get("compatEpoch") != int("$EPOCH") or man.get("revision") != int("$REVISION"):
+              sys.exit("manifest epoch/revision mismatch")
+          if not man.get("checksums"):
+              sys.exit("manifest checksums are empty")
+          if int("$REVISION") > 1 and not man.get("migrations"):
+              sys.exit("manifest migrations are empty")
+          from_rev = int("$from_rev")
+          if from_rev and from_rev < int("$REVISION"):
+              by_from = {m["from"]: m["to"] for m in man.get("migrations", [])}
+              cur = from_rev
+              while cur < int("$REVISION"):
+                  nxt = by_from.get(cur)
+                  if not nxt or nxt <= cur:
+                      sys.exit(f"incomplete chain from {from_rev} to {int('$REVISION')} at {cur}")
+                  cur = nxt
+              if cur != int("$REVISION"):
+                  sys.exit("migration chain overshot target")
+          print("manifest chain ok")
+          PY
+          docker buildx build --push \
+            -f environment/manifest.Dockerfile \
+            -t "$ENV_IMAGE:$TAG" \
+            --label io.agentbox.compat-epoch=$EPOCH \
+            --label io.agentbox.revision=$REVISION \
+            /tmp/env-manifest
+          docker buildx imagetools inspect "$ENV_IMAGE:$TAG"
+          docker pull "$ENV_IMAGE:$TAG"
+          docker run --rm --entrypoint cat "$ENV_IMAGE:$TAG" /manifest.json > /tmp/published.json
+          python3 - <<'PY'
+          import json, pathlib, sys
+          want = json.loads(pathlib.Path("/tmp/env-manifest/manifest.json").read_text())
+          got = json.loads(pathlib.Path("/tmp/published.json").read_text())
+          if got != want:
+              sys.exit("published manifest does not match the built artefact")
+          if not got.get("checksums"):
+              sys.exit("published checksums are empty")
+          print("immutable env artefact verified")
+          PY
+          docker buildx imagetools create -t "$ENV_IMAGE:e${EPOCH}" "$ENV_IMAGE:$TAG"
+          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            docker buildx imagetools create -t "$ENV_IMAGE:dev" -t "$ENV_IMAGE:latest" "$ENV_IMAGE:$TAG"
+          fi
+          echo "published $ENV_IMAGE:$TAG"
+      - name: Retag base image entry points
+        env:
+          EPOCH: ${{ needs.resolve.outputs.epoch }}
+          REVISION: ${{ needs.resolve.outputs.revision }}
+        run: |
+          set -euo pipefail
+          IMMUTABLE="$IMAGE:e${EPOCH}-r${REVISION}"
+          mapfile -t extra < <(jq -r --arg imm "$IMMUTABLE" '.tags[] | select(. != $imm)' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          for tag in "${extra[@]}"; do
+            docker buildx imagetools create -t "$tag" "$IMMUTABLE"
+          done

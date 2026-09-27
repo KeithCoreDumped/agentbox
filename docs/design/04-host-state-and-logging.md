@@ -12,7 +12,10 @@
 
 ~/.local/state/agentbox/
     workspaces.json             managed workspace 列表
-    locks/<workspace-id>.lock   provisioning 锁
+    locks/<workspace-id>.lock            provisioning 锁
+    locks/<workspace-id>.maintain.lock   会话共享 / 维护独占
+    environments/<workspace-id>.json     active generation 与已应用 revision
+    release/manifest.json                缓存的 GHCR 环境 manifest
     run/<container>/            bind mount 到容器 /run/agentbox
         container.json
         grants.json                           create 时的 grant 与挂载源 (dev, inode),供 doctor 比对(02 §15.4)
@@ -62,7 +65,11 @@ agentbox inspect [PATH]
 agentbox start [PATH]
 agentbox stop [PATH]
 agentbox rm [PATH]
-agentbox recreate [PATH]
+agentbox recreate [PATH] [--allow-shadow]
+agentbox upgrade [PATH] [--rebuild|--retry|--overwrite-components]
+agentbox rollback --generation N [PATH]
+agentbox container remove --generation N [PATH]
+agentbox status [PATH]
 agentbox exec [PATH] -- <command>
 agentbox image pull | update
 agentbox config init | path | show | check
@@ -72,7 +79,7 @@ agentbox doctor
 agentbox home list|export|import|rm|backup|restore
 ```
 
-配置无效时(第 3.2 节),`start`、`exec`、`recreate`、`image`、`home export|import|backup|restore` 以退出码 95 失败;`list`、`inspect`、`doctor`、`config`、`logs`、`stop`、`rm`、`manage`、`unmanage`、`home list` 报告错误但照常运行,保证用户能在配置损坏时排查与修复。
+配置无效时(第 3.2 节),`start`、`exec`、`recreate`、`upgrade`、`image`、`home export|import|backup|restore` 以退出码 95 失败;`list`、`status`、`inspect`、`doctor`、`config`、`logs`、`stop`、`rm`、`manage`、`unmanage`、`home list` 报告错误但照常运行,保证用户能在配置损坏时排查与修复。
 
 `doctor` 至少检查:`config check` 的全部项目、docker 可用、镜像存在、镜像 CLI 版本不比宿主新、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需凭据环境变量是否存在(`ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`)、当前环境下的 Codex 凭据来源(`02` 第 8.1 节:报告 `env` 或 `host`;`host` 为 warning,因为 managed 会话会共用宿主 Codex 登录;只设置 `AGENTBOX_CODEX_BASE_URL` / `AGENTBOX_CODEX_API_KEY` 其中之一时 fail 并指出缺失的变量名;`host` 来源下检查所选 provider 可解析出合法 endpoint、`auth.json` 为可安全读取且受支持的 API-key schema;`env` 来源下不因 `auth.json` 缺失或不受支持而 fail)、Grok 所需凭据环境变量是否存在(`02` 第 8.5 节:当前 shell 无 `XAI_API_KEY` 时 warning,Claude-only 机器不因此 fail;设置了 `GROK_CONFIG` / `GROK_CONFIG_PATH` 时 warning,只列变量名;宿主 `~/.grok/config.toml` 可解析并列出投影键名,不含值;镜像内可解析非 builtin 的 `ui.status_line` 命令)、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被丢弃的键(只列键名)、镜像内可解析 `statusLine` 命令、`[[session.files]]` 的必需宿主文件存在且可读、镜像内 `agentbox-exec --aux-protocol` 与宿主清单协议一致、workspace grant 各项(`02` 第 15.6 节)、HOME 卷标签与 layout、旧容器 `legacy-shared-home`、孤立 `homes/<id>/` 以及 `docker volume prune --all` 风险。输出按节分组,节内为 `[ok]` / `[warn]` / `[fail]` 行,末尾给出计数摘要。检查不得输出 key、`auth.json` 原文、endpoint、对话内容或任何环境变量值。
 

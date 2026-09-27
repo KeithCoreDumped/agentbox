@@ -40,7 +40,10 @@ container    = <project>-managed-<short-hash>
 
 ```text
 agentbox.managed=true
-agentbox.schema=1
+agentbox.schema=2
+agentbox.generation=<n>
+agentbox.compat-epoch=<n>
+agentbox.revision=<n or empty>
 agentbox.workspace=<canonical-path>
 agentbox.workspace-id=<full-id>
 agentbox.project=<project>
@@ -74,7 +77,8 @@ docker ps -a --filter label=agentbox.workspace-id=<id> --format '{{json .}}'
 * 每个 CLI、uv 与 `agentbox-exec` 各占独立镜像层(`COPY --link`),单个组件更新只产生一个新层,`image update` 只需拉取该层;
 * 镜像层使用 zstd 压缩,拉取要求 Docker ≥ 23 或 containerd ≥ 1.5;
 * 当前镜像 tag 与 digest 记录在 `config.toml`,创建容器时写入 label;
-* 镜像内 CLI 版本冻结,不存在容器内单独升级;变更只能通过 `agentbox image update` 整体更换镜像,并把现有容器标记为 stale(`agentbox list` 显示,会话中记为提示 `stale-image`,由用户执行 `agentbox recreate` 重建,不自动重建);
+* 发布镜像带 `compat_epoch` 与 `revision`(GHCR 环境 manifest 绑定 digest、组件版本与 migration 链)。同一 epoch 内用 `agentbox upgrade` 在现有容器中跑 migration,不重建;epoch 变化需 `agentbox upgrade --rebuild`,旧代保留供 rollback。本地构建没有 revision,显示 `unversioned`;
+* `agentbox image update` 只拉取发布镜像和 manifest,不改变现有容器;`agentbox list` / `status` 用已应用 epoch/revision 判断升级类型,不以旧 base digest 单独要求重建;
 * `agentbox image pull` 预热镜像;首个会话若需拉取镜像,向 stderr 输出进度;
 * 约束:镜像内 CLI 不得比宿主 CLI 新(见 `01` 第 8 节)。
 
@@ -122,7 +126,7 @@ docker create
 
 额外的宿主路径与设备只能经 workspace grant(第 15 节)显式授予。
 
-容器自身的 root filesystem(可写层)可由 agent 经 `sudo` 修改,例如 `sudo apt-get install` 补齐工具链所需的动态库。这些修改随容器 stop/start 保留,recreate(镜像更新、grant 变更、`agentbox rm` / `recreate`)后丢失,不做持久化,也不提前在 create 时声明。
+容器自身的 root filesystem(可写层)可由 agent 经 `sudo` 修改,例如 `sudo apt-get install` 补齐工具链所需的动态库。这些修改随容器 stop/start 保留,也随兼容 `upgrade` 与 snapshot `recreate` 保留。跨 epoch rebuild 不合并旧可写层;旧代容器仍可 rollback。
 
 workspace 或 grant 挂载位于宿主 HOME 内时,Docker 会在本 workspace 的 HOME 子目录中创建嵌套挂载点。普通容器只挂载自己的 `homes/<id>/home`,看不到其他 workspace 的 HOME。不影响当前容器已挂载 workspace 或 grant 内的正常操作。
 
@@ -377,10 +381,9 @@ docker exec
 
 * 容器长期存在,会话退出不删除,idle 时保持 running;
 * 暂无自动 GC,用户手动 `agentbox stop/rm`;
-* `agentbox recreate [PATH]` 在 provisioning 锁内删除并按当前镜像、profile 与 workspace grant 重建容器;存在活动会话(`run/<container>/exec/` 下仍被持有的 exec lock)时拒绝执行。删除旧容器前先校验 grant 文件并确保镜像就绪,任一失败即保留旧容器并报错;尚无容器时直接按当前配置创建;
-* 重建只由用户显式执行 `recreate` 触发,任何 stale 状态都不自动重建。执行前的提示说明丢失与保留的范围:
-  * 丢失:容器可写层,即经 `sudo` 安装的包、对镜像内 `/etc` 等的修改(passwd 条目由 ensure-user 重新补齐)、`run/<container>/` 下的运行时文件;
-  * 保留:workspace、grant 挂载源内容、`agentbox-homes-v1` 中该 workspace 的 HOME 子目录(CLI 配置与会话历史)、grant 文件;`agentbox rm` 与 `unmanage` 也不删除这份 HOME;
+* `agentbox recreate [PATH]` 在维护独占锁内停止旧容器、`docker commit` 可写层、用当前 grant/create 参数创建新代并验证后再切换 active;旧代保持停止并显示 stale,需 `agentbox container remove --generation N` 显式删除。活动会话时拒绝。新增或改变的挂载会遮蔽已有文件时默认拒绝,`--allow-shadow` 显式接受。recreate 不推进 revision;
+* 兼容升级(`agentbox upgrade`)保留 apt 包、`/etc`、`/usr/local`、`/opt`;跨 epoch 的 `--rebuild` 从新镜像创建新代并保留旧代。回退是 `agentbox rollback --generation N`;
+* 保留:workspace、grant 挂载源内容、`agentbox-homes-v1` 中该 workspace 的 HOME 子目录(CLI 配置与会话历史)、grant 文件;`agentbox rm` 与 `unmanage` 也不删除这份 HOME。`rm` 拒绝在仍有 stale 代时删除 active;
 * workspace 改名或移动后 hash 变化,新路径生成新容器,旧容器 label 中的路径不再存在,`agentbox list` 标记为 `orphan`,由 `agentbox rm` 清理;旧 `homes/<id>/` 成为 volume 内孤立目录,`list` / `doctor` 标 `home-orphan`,由 `agentbox home rm` 或 `home export` 处理,不自动合并;
 * `docker volume prune --all` 在最后一个容器引用消失后可能删除整卷 `agentbox-homes-v1`;`rm` / `unmanage` / `doctor` / `inspect` 提示此风险,不创建占位容器来阻止 prune;
 * 后续可加 idle stop、prune。

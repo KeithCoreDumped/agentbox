@@ -6,6 +6,7 @@ package workspace
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"strconv"
 	"strings"
 
 	"golang.org/x/text/unicode/norm"
@@ -36,8 +37,14 @@ func Project(canonicalPath string) string {
 
 // ContainerName returns "<project>-managed-<short-hash>" where project is
 // the sanitized last path element of the canonical root (design 02 §3).
+// Generation-specific docker names are ContainerName + "-gN".
 func ContainerName(canonicalPath, profile string) string {
 	return Project(canonicalPath) + "-managed-" + ShortID(canonicalPath, profile)
+}
+
+// GenerationName is the unique docker name for one retained generation.
+func GenerationName(canonicalPath, profile string, generation int) string {
+	return ContainerName(canonicalPath, profile) + "-g" + strconv.Itoa(generation)
 }
 
 func projectName(canonicalPath string) string {

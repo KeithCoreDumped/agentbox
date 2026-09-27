@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
@@ -144,8 +145,8 @@ func TestExecUsesRequestedSubdirectoryAsWorkingDirectory(t *testing.T) {
 	dockerDir := t.TempDir()
 	execArgs := filepath.Join(dockerDir, "execargs")
 	id := workspace.ID(canonicalRoot, workspace.DefaultProfile)
-	name := workspace.ContainerName(canonicalRoot, workspace.DefaultProfile)
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}}}]`,
+	name := workspace.GenerationName(canonicalRoot, workspace.DefaultProfile, 1)
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}}}]`,
 		name, id, canonicalRoot)
 	stub := fmt.Sprintf(`#!/bin/sh
 case "$1" in
@@ -158,6 +159,9 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dockerDir)
+	if err := envstate.SeedActive(id, "cid123", name, 1); err != nil {
+		t.Fatal(err)
+	}
 
 	var out, errb bytes.Buffer
 	if code := Run([]string{"exec", subdir, "--", "/bin/true"}, &out, &errb); code != 0 {
@@ -169,6 +173,44 @@ esac
 	}
 	if want := "exec -i -w " + canonicalSubdir; !strings.Contains(string(got), want) {
 		t.Fatalf("docker args = %q, want %q", got, want)
+	}
+}
+
+func TestListShowsEveryGenerationWithCorrectActiveID(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root, err := workspace.Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Manage(root, "default"); err != nil {
+		t.Fatal(err)
+	}
+	id := workspace.ID(root, "default")
+	n1, n2 := workspace.GenerationName(root, "default", 1), workspace.GenerationName(root, "default", 2)
+	st := &envstate.File{ContainerID: "cid2", ActiveGeneration: 2}
+	st.PutGeneration(1, envstate.Generation{ContainerID: "cid1", Name: n1})
+	st.PutGeneration(2, envstate.Generation{ContainerID: "cid2", Name: n2})
+	if err := envstate.Save(id, st); err != nil {
+		t.Fatal(err)
+	}
+	info := func(cid, name, gen string) string {
+		return fmt.Sprintf(`{"Id":%q,"Name":%q,"State":{"Status":"exited"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.schema":"2","agentbox.workspace-id":%q,"agentbox.workspace":%q,"agentbox.profile":"default","agentbox.generation":%q}}}`, cid, "/"+name, id, root, gen)
+	}
+	dir := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\n ps) printf 'cid1\\ncid2\\n' ;;\n inspect) printf '%%s\\n' '[%s,%s]' ;;\n esac\n", info("cid1", n1, "1"), info("cid2", n2, "2"))
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	var out, errb bytes.Buffer
+	if code := Run([]string{"list"}, &out, &errb); code != 0 {
+		t.Fatalf("list = %d: %s", code, errb.String())
+	}
+	rows := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(rows) != 3 || !strings.Contains(rows[1], n1) || !strings.Contains(rows[1], "stale") || strings.Contains(rows[1], "active") ||
+		!strings.Contains(rows[2], n2) || !strings.Contains(rows[2], "active") {
+		t.Fatalf("list rows: %q", rows)
 	}
 }
 
@@ -332,27 +374,76 @@ func TestRecreateCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := workspace.ID(canonical, workspace.DefaultProfile)
-	name := workspace.ContainerName(canonical, workspace.DefaultProfile)
+	name := workspace.GenerationName(canonical, workspace.DefaultProfile, 1)
 	dockerDir := t.TempDir()
 	created := filepath.Join(t.TempDir(), "created")
 	_, home, err := platform.HostUser()
 	if err != nil {
 		t.Fatal(err)
 	}
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.schema":"2","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
 		name, id, canonical, id, home, "homes/"+id+"/home")
 	stub := fmt.Sprintf(`#!/bin/sh
+dir=%q
+template=%q
+/bin/mkdir -p "$dir"
 case "$1" in
-  ps) [ -f '%[1]s' ] && echo cid123 ;;
+  ps) for f in "$dir"/cid*.json; do if [ -f "$f" ]; then n=${f##*/}; echo "${n%%.json}"; fi; done ;;
   inspect)
-    if [ -f '%[1]s' ]; then printf '%%s\n' '%[2]s'; else exit 1; fi ;;
+    shift
+    first=1; printf '['
+    for target in "$@"; do
+      file="$dir/$target.json"
+      [ -f "$file" ] || file="$dir/$(/bin/cat "$dir/name-$target" 2>/dev/null).json"
+      [ -f "$file" ] || exit 1
+      [ "$first" = 1 ] || printf ','
+      first=0
+      /bin/sed 's/^\[//;s/\]$//' "$file"
+    done
+    printf ']\n' ;;
   image) [ "$3" = "--format" ] && echo sha256:x ;;
   version) echo 27.1.0 ;;
   volume) printf '[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]\n' ;;
   run) : ;;
-  create) : > '%[1]s' ;;
-  start|exec) ;;
-  rm) rm -f '%[1]s' ;;
+  create)
+    n=$(/bin/cat "$dir/seq" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$dir/seq"
+    cid="cid$n"
+    shift
+    /usr/bin/python3 - "$dir/$cid.json" "$template" "$cid" "$@" <<'PY'
+import json,sys
+path, template, cid, *args = sys.argv[1:]
+c = json.loads(template)[0]
+c['Id'] = cid
+labels = c['Config']['Labels']
+mounts = [m for m in c['HostConfig']['Mounts'] if m['Type'] == 'volume']
+for i,arg in enumerate(args):
+    if arg == '--name': c['Name'] = '/' + args[i+1]
+    if arg == '--label':
+        k,v = args[i+1].split('=',1); labels[k] = v
+    if arg == '-v':
+        p = args[i+1].split(':'); mounts.append({'Type':'bind','Source':p[0],'Target':p[1]})
+c['Config']['Image'] = args[-3]
+c['HostConfig']['Mounts'] = mounts
+with open(path,'w') as f: json.dump([c],f)
+PY
+    name=""; prev=""
+    for arg in "$@"; do [ "$prev" = --name ] && name="$arg"; prev="$arg"; done
+    echo "$cid" > "$dir/name-$name"
+    echo "$cid" ;;
+  commit) echo sha256:snap ;;
+  start|stop)
+    target="$2"; [ -f "$dir/$target.json" ] || target=$(/bin/cat "$dir/name-$target" 2>/dev/null)
+    [ -n "$target" ] || exit 1
+    /usr/bin/python3 - "$dir/$target.json" "$1" <<'PY'
+import json,sys
+path, action = sys.argv[1:]
+with open(path) as f: doc=json.load(f)
+doc[0]['State']['Status'] = 'running' if action == 'start' else 'exited'
+with open(path,'w') as f: json.dump(doc,f)
+PY
+    ;;
+  exec) case " $* " in *" test -e "*) exit 1 ;; esac ;;
+  rm) : ;;
 esac
 exit 0
 `, created, inspect)
@@ -373,8 +464,41 @@ exit 0
 	if !strings.Contains(out.String(), "recreated") {
 		t.Fatalf("stdout = %q", out.String())
 	}
-	if !strings.Contains(errb.String(), "sudo will be lost") {
+	if !strings.Contains(errb.String(), "snapshot") {
 		t.Fatalf("stderr = %q", errb.String())
+	}
+}
+
+func TestStatusCLI(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	canonical, err := workspace.Canonicalize(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Manage(canonical, workspace.DefaultProfile); err != nil {
+		t.Fatal(err)
+	}
+	id := workspace.ID(canonical, workspace.DefaultProfile)
+	name := workspace.GenerationName(canonical, workspace.DefaultProfile, 1)
+	if err := envstate.SeedActive(id, "cid123", name, 1); err != nil {
+		t.Fatal(err)
+	}
+	dockerDir := t.TempDir()
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Labels":{"agentbox.managed":"true","agentbox.schema":"2","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}}}]`,
+		name, id, canonical)
+	stub := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\n  ps) echo cid123 ;;\n  inspect) printf '%%s\\n' '%s' ;;\nesac\n", inspect)
+	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dockerDir)
+	var out, errb bytes.Buffer
+	if code := Run([]string{"status", root}, &out, &errb); code != 0 {
+		t.Fatalf("status exit = %d, stderr = %s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "Environment:") || !strings.Contains(out.String(), "unversioned") {
+		t.Fatalf("status = %q", out.String())
 	}
 }
 

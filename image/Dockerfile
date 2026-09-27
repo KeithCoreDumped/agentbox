@@ -124,3 +124,21 @@ COPY --link --from=claude-code /out/ /
 # name is used.
 ARG TARGETARCH
 COPY --link bin/agentbox-exec${TARGETARCH:+-}${TARGETARCH} /usr/local/bin/agentbox-exec
+
+# Environment version: revision is assigned only by the GHCR publish
+# flow. Local `make image` leaves it empty (unversioned).
+ARG AGENTBOX_EPOCH=1
+ARG AGENTBOX_REVISION=
+ARG CLAUDE_CODE_VERSION
+ARG CODEX_VERSION
+ARG GROK_VERSION=1.0.41
+ARG CCSTATUSLINE_VERSION=2.2.30
+LABEL io.agentbox.compat-epoch=${AGENTBOX_EPOCH}
+LABEL io.agentbox.revision=${AGENTBOX_REVISION}
+LABEL io.agentbox.claude-code.version=${CLAUDE_CODE_VERSION}
+LABEL io.agentbox.codex.version=${CODEX_VERSION}
+LABEL io.agentbox.grok.version=${GROK_VERSION}
+LABEL io.agentbox.ccstatusline.version=${CCSTATUSLINE_VERSION}
+
+COPY environment/epoch /usr/share/agentbox/epoch
+COPY environment/migrations /usr/share/agentbox/migrations

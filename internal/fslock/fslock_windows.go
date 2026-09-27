@@ -15,8 +15,18 @@ func Lock(path string) (func() error, error) {
 	return nil, errUnsupported
 }
 
+// LockShared is a tier-2 stub like Lock.
+func LockShared(path string) (func() error, error) {
+	return nil, errUnsupported
+}
+
 // TryLock is a tier-2 stub like Lock.
 func TryLock(path string) (func() error, bool, error) {
+	return nil, false, errUnsupported
+}
+
+// TryLockShared is a tier-2 stub like Lock.
+func TryLockShared(path string) (func() error, bool, error) {
 	return nil, false, errUnsupported
 }
 

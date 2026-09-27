@@ -53,9 +53,33 @@ func WorkspacesFile() string {
 	return filepath.Join(StateDir(), "workspaces.json")
 }
 
-// LocksDir holds provisioning locks, StateDir()/locks (design 02 §9).
+// LocksDir holds provisioning and maintenance locks, StateDir()/locks
+// (design 02 §9, plan 260927-retain-states).
 func LocksDir() string {
 	return filepath.Join(StateDir(), "locks")
+}
+
+// ProvisionLock is the exclusive flock serializing find/create/start
+// for one workspace (design 02 §9).
+func ProvisionLock(workspaceID string) string {
+	return filepath.Join(LocksDir(), workspaceID+".lock")
+}
+
+// MaintainLock is the shared/exclusive flock covering sessions versus
+// upgrade/recreate/rollback (plan 260927-retain-states).
+func MaintainLock(workspaceID string) string {
+	return filepath.Join(LocksDir(), workspaceID+".maintain.lock")
+}
+
+// EnvStateFile is the per-workspace environment state (active
+// generation, applied revision, in-flight operations).
+func EnvStateFile(workspaceID string) string {
+	return filepath.Join(StateDir(), "environments", workspaceID+".json")
+}
+
+// ReleaseManifest is the cached GHCR environment manifest.
+func ReleaseManifest() string {
+	return filepath.Join(StateDir(), "release", "manifest.json")
 }
 
 // In-container layout of the host run dir (design 02 §6, 04 §1). These
