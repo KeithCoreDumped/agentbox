@@ -13,7 +13,7 @@ func Template(canonical, goos string) string {
 	if goos == "" {
 		goos = runtime.GOOS
 	}
-	s := fmt.Sprintf("# Agentbox workspace grants. Edit before the first managed session.\n# Mounts are read-only unless mode = \"rw\". Changes require agentbox recreate.\nworkspace = %q\n\n# [[mount]]\n# path = \"/absolute/shared/data\"\n# mode = \"ro\"\n", canonical)
+	s := fmt.Sprintf("# Agentbox workspace grants. Edit before the first managed session.\n# Mounts are read-only unless mode = \"rw\". Changes require agentbox recreate.\nworkspace = %q\n\n# Starting approval mode for managed sessions, read on every session (no\n# recreate). \"full\" (default): Claude bypassPermissions, Codex\n# approval_policy=never, Grok always-approve. \"ask\": each CLI's own default.\n# CLI flags such as --permission-mode still override it.\n# permission = \"full\"\n\n# [[mount]]\n# path = \"/absolute/shared/data\"\n# mode = \"ro\"\n", canonical)
 	if goos == "linux" {
 		s += "\n# [[device]]\n# path = \"/dev/ttyUSB0\"\n"
 	}

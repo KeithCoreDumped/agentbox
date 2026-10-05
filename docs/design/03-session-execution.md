@@ -182,7 +182,7 @@ details: agentbox logs a1b2c3d4
 | `stale-grant` | 容器 grant 摘要与当前文件不一致(`02` 第 15.4 节) |
 | `grant-error` | 已有容器复用时 grant 文件无效(`02` 第 15.4 节) |
 | `dropped-proxy` | loopback 代理变量未转发(第 2.2 节) |
-| `settings-skipped` | 调用者自带 `--settings`,投影整份让位(`02` 第 8.3 节) |
+| `settings-skipped` | 调用者自带 `--settings`,投影整份让位,8.6 节的审批默认也不写入(`02` 第 8.3、8.6 节) |
 | `statusline-dropped` | 宿主 Claude `statusLine` 或 Grok `ui.status_line` 引用宿主路径,未投影(`02` 第 8.3、8.5 节) |
 | `codex-key-unsupported` | 宿主 Codex 白名单键的值类型不受支持(`02` 第 8.1 节) |
 | `grok-key-unsupported` | 宿主 Grok 白名单键的值类型不受支持(`02` 第 8.5 节) |

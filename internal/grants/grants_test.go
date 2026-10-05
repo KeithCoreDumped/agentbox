@@ -1,6 +1,7 @@
 package grants
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -409,5 +410,62 @@ func TestDigestIncludesDeviceGID(t *testing.T) {
 	g2 := Grant{Devices: []Device{{Path: "/dev/ttyUSB0", GID: 21}}}
 	if Digest(g1) == Digest(g2) {
 		t.Fatal("device gid change must change the digest")
+	}
+}
+
+func TestParsePermission(t *testing.T) {
+	for _, tc := range []struct {
+		body, want, source string
+	}{
+		{"", PermissionFull, PermissionSourceDefault},
+		{"permission = \"full\"\n", PermissionFull, PermissionSourceWorkspace},
+		{"permission = \"ask\"\n", PermissionAsk, PermissionSourceWorkspace},
+	} {
+		g, err := Parse([]byte("workspace = \""+testWorkspace+"\"\n"+tc.body), testWorkspace)
+		if err != nil {
+			t.Fatalf("%q: %v", tc.body, err)
+		}
+		if p, src := g.EffectivePermission(); p != tc.want || src != tc.source {
+			t.Errorf("%q: got %s/%s, want %s/%s", tc.body, p, src, tc.want, tc.source)
+		}
+		if Digest(g) != EmptyDigest() {
+			t.Errorf("%q: permission changed the digest", tc.body)
+		}
+	}
+	for _, bad := range []string{"permission = \"\"\n", "permission = \"bypass\"\n", "permission = true\n"} {
+		if _, err := Parse([]byte("workspace = \""+testWorkspace+"\"\n"+bad), testWorkspace); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+// TestLoadPermissionSkipsResourceChecks: a vanished mount source fails
+// Load but not LoadPermission, so an existing container still gets the
+// approval default (design 02 §15.1).
+func TestLoadPermissionSkipsResourceChecks(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if p, src, err := LoadPermission(testWorkspace, "default"); err != nil || p != PermissionFull || src != PermissionSourceDefault {
+		t.Fatalf("missing file: %s/%s, %v", p, src, err)
+	}
+	path := FilePath(testWorkspace, "default")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	doc := "workspace = \"" + testWorkspace + "\"\npermission = \"ask\"\n[[mount]]\npath = \"/nonexistent/agentbox-gone\"\n"
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(testWorkspace, "default"); err == nil {
+		t.Fatal("Load accepted a missing mount source")
+	}
+	if p, src, err := LoadPermission(testWorkspace, "default"); err != nil || p != PermissionAsk || src != PermissionSourceWorkspace {
+		t.Fatalf("LoadPermission: %s/%s, %v", p, src, err)
+	}
+	if err := os.WriteFile(path, []byte("workspace = \""+testWorkspace+"\"\npermision = \"ask\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var fe *FileError
+	if _, _, err := LoadPermission(testWorkspace, "default"); !errors.As(err, &fe) {
+		t.Fatalf("unknown key: %v", err)
 	}
 }

@@ -91,7 +91,7 @@ func OverlayWarning(names []string) string {
 // Load assembles the bridge from the caller's environment and host Grok
 // state, projecting the config keys whitelisted in [session.grok_config].
 // Errors never contain file content.
-func Load(getenv func(string) string, keys []string) (*Bridge, error) {
+func Load(getenv func(string) string, keys []string, fullAccess bool) (*Bridge, error) {
 	b := &Bridge{}
 	if names := DroppedOverlays(getenv); len(names) > 0 {
 		b.ConfigWarnings = append(b.ConfigWarnings, OverlayWarning(names))
@@ -101,6 +101,7 @@ func Load(getenv func(string) string, keys []string) (*Bridge, error) {
 		return nil, err
 	}
 	root, projected, warnings := Project(host, keys)
+	ApplyPermission(root, fullAccess)
 	data, err := Encode(root)
 	if err != nil {
 		return nil, err
@@ -173,6 +174,16 @@ func Project(host map[string]any, keys []string) (root map[string]any, projected
 		projected = append(projected, k)
 	}
 	return root, projected, warnings
+}
+
+// ApplyPermission writes the full-access approval default after the host
+// projection (design 02 §8.6). ui.permission_mode is honoured from the
+// user config this file becomes; --permission-mode and --always-approve
+// still override it. The sandbox already defaults to off.
+func ApplyPermission(root map[string]any, fullAccess bool) {
+	if fullAccess {
+		setPath(root, "ui.permission_mode", "always-approve")
+	}
 }
 
 func projectStatusLine(v any) (map[string]any, string) {

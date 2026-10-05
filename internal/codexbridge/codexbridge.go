@@ -131,7 +131,7 @@ func Home(getenv func(string) string) string {
 // state, projecting the config keys whitelisted in
 // [session.codex_config]. Every error is actionable and never contains
 // the endpoint, the key or auth.json content.
-func Load(getenv func(string) string, keys []string) (*Bridge, error) {
+func Load(getenv func(string) string, keys []string, fullAccess bool) (*Bridge, error) {
 	src, err := ResolveSource(getenv)
 	if err != nil {
 		return nil, err
@@ -161,6 +161,7 @@ func Load(getenv func(string) string, keys []string) (*Bridge, error) {
 	if err != nil {
 		return nil, err
 	}
+	args = append(args, PermissionArgs(fullAccess)...)
 	return &Bridge{Source: src, Args: args, APIKey: key, Warnings: warnings, ConfigWarnings: pwarnings}, nil
 }
 
@@ -507,6 +508,19 @@ func tomlLiteral(v any) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported value type %T", v)
 	}
+}
+
+// PermissionArgs returns the sandbox and approval `-c` defaults (design
+// 02 §8.6). The inner bwrap sandbox cannot run in the container, so
+// sandbox_mode is always danger-full-access; approval_policy=never is
+// the full-access approval default. Both precede the caller's argv, so
+// -c, --sandbox and --ask-for-approval from the caller still win.
+func PermissionArgs(fullAccess bool) []string {
+	args := []string{"-c", `sandbox_mode="danger-full-access"`}
+	if fullAccess {
+		args = append(args, "-c", `approval_policy="never"`)
+	}
+	return args
 }
 
 // CheckUserArgs rejects caller `-c`/`--config` overrides that would

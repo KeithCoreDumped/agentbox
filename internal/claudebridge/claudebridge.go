@@ -163,6 +163,22 @@ func KeyNames(projection map[string]any) []string {
 	return names
 }
 
+// ApplyPermission adds the Agentbox approval default to a projection
+// (design 02 §8.6). With full access, Claude starts in bypassPermissions
+// — --settings is flag-level, so unlike project settings it may set
+// that mode — and the first-bypass confirmation dialog, which nobody
+// can answer under a pipe or AionUI, is pre-accepted. The dialog key is
+// top-level, not under permissions. Only permissions.defaultMode is
+// written so user/project allow and deny rules survive the deep merge;
+// --permission-mode and Shift+Tab still override it.
+func ApplyPermission(projection map[string]any, fullAccess bool) {
+	if !fullAccess {
+		return
+	}
+	projection["permissions"] = map[string]any{"defaultMode": "bypassPermissions"}
+	projection["skipDangerousModePermissionPrompt"] = true
+}
+
 // FileName is the per-session projection file name under the run dir's
 // exec/ directory (and, in-container, under GuestExecDir).
 func FileName(execID string) string {

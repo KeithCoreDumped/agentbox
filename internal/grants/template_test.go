@@ -9,8 +9,11 @@ import (
 func TestTemplateAndUnknownKey(t *testing.T) {
 	root := t.TempDir()
 	g, err := Parse([]byte(Template(root, "linux")), root)
-	if err != nil || !g.Empty() || Digest(g) != EmptyDigest() {
+	if err != nil || !g.Empty() || Digest(g) != EmptyDigest() || g.Permission != "" {
 		t.Fatalf("template: %#v, %v", g, err)
+	}
+	if !strings.Contains(Template(root, "linux"), "# permission = \"full\"") {
+		t.Fatal("template lacks the commented permission example")
 	}
 	_, err = Parse([]byte("workspace = \""+root+"\"\n[[mounts]]\npath = \"/tmp\"\n"), root)
 	if err == nil || !strings.Contains(err.Error(), "unknown grant key") {

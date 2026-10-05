@@ -602,6 +602,10 @@ func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool, hostHome 
 		_, statErr := os.Stat(path)
 		fileExists := statErr == nil
 		g, gerr := grants.Load(root, e.Profile)
+		// A Decode failure is reported as a grant failure below.
+		if perm, src, perr := grants.LoadPermission(root, e.Profile); perr == nil {
+			d.ok("workspace %s approval default %s (%s); a starting default that --permission-mode and similar CLI flags override", root, perm, src)
+		}
 		c, hasContainer := byID[workspace.ID(root, e.Profile)]
 		digestMismatch := hasContainer && (gerr != nil || grants.Digest(g) != c.GrantsDigest())
 		if !fileExists && !digestMismatch {

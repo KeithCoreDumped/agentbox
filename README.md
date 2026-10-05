@@ -8,12 +8,12 @@
 |---|---|
 | [00-overview.md](docs/design/00-overview.md) | 定位、边界、平台、架构、MVP 验收、开发顺序、已知限制 |
 | [01-shim-and-routing.md](docs/design/01-shim-and-routing.md) | shim 机制、host passthrough、递归护栏、routing 判定、版本探测 |
-| [02-workspace-and-container.md](docs/design/02-workspace-and-container.md) | workspace 规范化、容器身份、镜像、provisioning、文件系统、凭据、profile |
+| [02-workspace-and-container.md](docs/design/02-workspace-and-container.md) | workspace 规范化、容器身份、镜像、provisioning、文件系统、凭据、审批默认、profile |
 | [03-session-execution.md](docs/design/03-session-execution.md) | docker exec 调用、env 转发、退出码、取消与 reaper、错误行为 |
 | [04-host-state-and-logging.md](docs/design/04-host-state-and-logging.md) | host 侧状态布局、锁、执行日志与隐私 |
 | [05-aionui-integration.md](docs/design/05-aionui-integration.md) | 对 AionUI/AionCore 的实测结论及其对设计的约束 |
 
-进行中的实施计划放在 `docs/plans/`,例如 [260927-retain-states.md](docs/plans/260927-retain-states.md)(容器环境升级与状态保留)、[260927-workspace-cli-home.md](docs/plans/260927-workspace-cli-home.md)(按 workspace 隔离容器 CLI HOME)、[260926-workspace-grants.md](docs/plans/260926-workspace-grants.md)(workspace grants 与容器内 sudo)、[260925-agent-config-passthrough.md](docs/plans/260925-agent-config-passthrough.md)(Claude/Codex 配置与附属文件透传)、[260926-grok-build.md](docs/plans/260926-grok-build.md)(Grok Build 与 Claude / Codex 对齐)、[260926-image-toolchain.md](docs/plans/260926-image-toolchain.md)(managed 镜像补齐常用工具)。
+进行中的实施计划放在 `docs/plans/`,例如 [260927-cli-permission.md](docs/plans/260927-cli-permission.md)(managed 会话审批默认)、[260927-retain-states.md](docs/plans/260927-retain-states.md)(容器环境升级与状态保留)、[260927-workspace-cli-home.md](docs/plans/260927-workspace-cli-home.md)(按 workspace 隔离容器 CLI HOME)、[260926-workspace-grants.md](docs/plans/260926-workspace-grants.md)(workspace grants 与容器内 sudo)、[260925-agent-config-passthrough.md](docs/plans/260925-agent-config-passthrough.md)(Claude/Codex 配置与附属文件透传)、[260926-grok-build.md](docs/plans/260926-grok-build.md)(Grok Build 与 Claude / Codex 对齐)、[260926-image-toolchain.md](docs/plans/260926-image-toolchain.md)(managed 镜像补齐常用工具)。
 
 本版本不接管旧格式容器或状态。全新安装步骤见 [docs/install-fresh.md](docs/install-fresh.md)。
 

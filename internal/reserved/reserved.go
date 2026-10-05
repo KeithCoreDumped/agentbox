@@ -35,6 +35,8 @@ var grok = map[string]bool{
 	"plugins": true, "sandbox": true, "permission": true, "hooks": true,
 	"skills": true, "skills.paths": true, "agent.definition": true,
 	"shell_environment_policy": true, "cursor_worker": true,
+	// Exact key: reserving all of ui would block ui.status_line.
+	"ui.permission_mode": true,
 }
 
 func Grok(key string) bool {

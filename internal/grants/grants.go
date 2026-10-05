@@ -1,6 +1,7 @@
 // Package grants loads per-workspace extra mounts and devices
-// (design 02 §15). Grant files live under ~/.config/agentbox/workspaces/,
-// never in the project directory.
+// (design 02 §15) and the session approval default (design 02 §8.6).
+// Grant files live under ~/.config/agentbox/workspaces/, never in the
+// project directory.
 package grants
 
 import (
@@ -27,6 +28,19 @@ import (
 const (
 	MountModeRO = "ro"
 	MountModeRW = "rw"
+)
+
+// Approval defaults for managed sessions (design 02 §8.6). An omitted
+// key or a missing file means PermissionFull.
+const (
+	PermissionFull = "full"
+	PermissionAsk  = "ask"
+)
+
+// Permission sources recorded in session logs (design 04 §4).
+const (
+	PermissionSourceDefault   = "default"
+	PermissionSourceWorkspace = "workspace"
 )
 
 // SnapshotName is the create-time record under run/<container>/.
@@ -68,11 +82,22 @@ type Device struct {
 	GID  int
 }
 
-// Grant is the normalized extra-resource set for one workspace.
+// Grant is the normalized extra-resource set for one workspace, plus
+// the approval default as written in the file ("" when omitted).
+// Permission is read on every exec and never part of the digest.
 type Grant struct {
-	Workspace string
-	Mounts    []Mount
-	Devices   []Device
+	Workspace  string
+	Permission string
+	Mounts     []Mount
+	Devices    []Device
+}
+
+// EffectivePermission returns the approval default and its source.
+func (g Grant) EffectivePermission() (permission, source string) {
+	if g.Permission == "" {
+		return PermissionFull, PermissionSourceDefault
+	}
+	return g.Permission, PermissionSourceWorkspace
 }
 
 // Empty reports whether g has no mounts and no devices.
@@ -108,10 +133,32 @@ func Load(canonical, profile string) (Grant, error) {
 	return g, nil
 }
 
+// LoadPermission reads only the Decode step of the grant file for
+// (canonical, profile): an existing container is reused even when its
+// mount sources are gone, and the approval default must still apply
+// (design 02 §15.1). A missing file is the default.
+func LoadPermission(canonical, profile string) (permission, source string, err error) {
+	path := FilePath(canonical, profile)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return PermissionFull, PermissionSourceDefault, nil
+	}
+	if err != nil {
+		return "", "", &FileError{Path: path, Err: err}
+	}
+	f, err := decode(data, canonical)
+	if err != nil {
+		return "", "", &FileError{Path: path, Err: err}
+	}
+	permission, source = Grant{Permission: f.Permission}.EffectivePermission()
+	return permission, source, nil
+}
+
 type fileTOML struct {
-	Workspace string       `toml:"workspace"`
-	Mounts    []mountTOML  `toml:"mount"`
-	Devices   []deviceTOML `toml:"device"`
+	Workspace  string       `toml:"workspace"`
+	Permission string       `toml:"permission"`
+	Mounts     []mountTOML  `toml:"mount"`
+	Devices    []deviceTOML `toml:"device"`
 }
 
 type mountTOML struct {
@@ -123,29 +170,43 @@ type deviceTOML struct {
 	Path string `toml:"path"`
 }
 
-// Parse decodes a grant TOML document and applies §15.2/§15.3 rules.
-// canonical is the workspace path the file must name.
-func Parse(data []byte, canonical string) (Grant, error) {
+// decode is the first parse step: TOML syntax, unknown keys, the
+// workspace field and permission. It does not touch the host, so a
+// grant whose mount sources vanished still yields its permission.
+func decode(data []byte, canonical string) (fileTOML, error) {
 	var f fileTOML
 	md, err := toml.Decode(string(data), &f)
 	if err != nil {
 		var parse toml.ParseError
 		if errors.As(err, &parse) {
-			return Grant{}, fmt.Errorf("invalid TOML at line %d, column %d", parse.Position.Line, parse.Position.Col)
+			return fileTOML{}, fmt.Errorf("invalid TOML at line %d, column %d", parse.Position.Line, parse.Position.Col)
 		}
-		return Grant{}, fmt.Errorf("invalid grant value type")
+		return fileTOML{}, fmt.Errorf("invalid grant value type")
 	}
 	if keys := md.Undecoded(); len(keys) > 0 {
 		var problems []string
 		for _, key := range keys {
 			problems = append(problems, "unknown grant key "+key.String())
 		}
-		return Grant{}, errors.New(strings.Join(problems, "; "))
+		return fileTOML{}, errors.New(strings.Join(problems, "; "))
 	}
 	if f.Workspace != canonical {
-		return Grant{}, fmt.Errorf("workspace field %q does not match %s", f.Workspace, canonical)
+		return fileTOML{}, fmt.Errorf("workspace field %q does not match %s", f.Workspace, canonical)
 	}
-	g := Grant{Workspace: canonical}
+	if md.IsDefined("permission") && f.Permission != PermissionFull && f.Permission != PermissionAsk {
+		return fileTOML{}, fmt.Errorf("permission must be %q or %q", PermissionFull, PermissionAsk)
+	}
+	return f, nil
+}
+
+// Parse decodes a grant TOML document and applies §15.2/§15.3 rules.
+// canonical is the workspace path the file must name.
+func Parse(data []byte, canonical string) (Grant, error) {
+	f, err := decode(data, canonical)
+	if err != nil {
+		return Grant{}, err
+	}
+	g := Grant{Workspace: canonical, Permission: f.Permission}
 	seen := make([]string, 0, len(f.Mounts))
 	for _, m := range f.Mounts {
 		norm, err := validateMount(m, canonical, seen)
@@ -278,7 +339,8 @@ func isCharOrBlock(fi os.FileInfo) bool {
 // Digest is a sha256 of the normalized grant: mounts sorted by path
 // (with mode), then devices sorted by path (with the owning gid that
 // create passes to --group-add). Order in the file does not matter
-// (design 02 §15.4).
+// (design 02 §15.4). Permission is deliberately excluded: it applies on
+// every exec and never makes a container stale.
 func Digest(g Grant) string {
 	var b strings.Builder
 	b.WriteString("v1\n")

@@ -147,6 +147,17 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	}
 	defer unlockSession()
 
+	// The approval default is read on every exec, before the bridges
+	// that write it (design 02 §8.6). Only the Decode step counts here:
+	// unusable mount sources surface later as a grant-error notice.
+	permission, permissionSource, err := grants.LoadPermission(root, profile)
+	if err != nil {
+		id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
+		fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `agentbox inspect`\ndetails: agentbox logs %s\n", err, id)
+		return exitConfig
+	}
+	fullAccess := permission == grants.PermissionFull
+
 	// Codex/Grok need their config bridges resolved before anything
 	// starts, so a missing key or unsupported host config fails with an
 	// actionable message instead of a half-configured session (design 02
@@ -156,7 +167,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	var credSource codexbridge.Source
 	var grokCfg []byte
 	if name == "codex" {
-		b, err := codexBridge(argv[1:], cfg)
+		b, err := codexBridge(argv[1:], cfg, fullAccess)
 		if err != nil {
 			id := recordError(name, argv, cwd, "reject", d.Mode.String(), string(d.Reason), root, "config", err.Error())
 			fmt.Fprintf(os.Stderr, "Agentbox: cannot configure managed Codex session\ncause: %v\nhint: run `agentbox doctor`\ndetails: agentbox logs %s\n", err, id)
@@ -173,7 +184,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		extraEnv = []string{codexbridge.APIKeyEnv + "=" + b.APIKey}
 	}
 	if name == "grok" {
-		b, err := grokbridge.Load(os.Getenv, cfg.Session.GrokConfig.Keys)
+		b, err := grokbridge.Load(os.Getenv, cfg.Session.GrokConfig.Keys, fullAccess)
 		if err != nil {
 			id := recordError(name, argv, cwd, "reject", d.Mode.String(), string(d.Reason), root, "config", err.Error())
 			fmt.Fprintf(os.Stderr, "Agentbox: cannot configure managed Grok session\ncause: %v\nhint: run `agentbox doctor`\ndetails: agentbox logs %s\n", err, id)
@@ -185,13 +196,16 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	}
 
 	// Claude settings: if the caller already passed --settings, yield
-	// without reading the host file (the projection would not be used).
-	// A broken host settings.json is a fatal configuration error.
+	// without reading the host file (the projection would not be used),
+	// approval default included. A broken host settings.json is a fatal
+	// configuration error.
 	var claudeProj map[string]any
 	var skippedKeys []string
+	settingsSkipped := false
 	if name == "claude" {
 		if claudebridge.CallerSettings(argv[1:]) {
 			skippedKeys = claudebridge.ProjectableKeys(cfg.Session.ClaudeSettings.Keys)
+			settingsSkipped = len(skippedKeys) > 0 || fullAccess
 		} else {
 			proj, warnings, err := claudebridge.Project(
 				claudebridge.SettingsPath(os.Getenv), cfg.Session.ClaudeSettings.Keys)
@@ -200,6 +214,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 				fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: fix Claude settings and run `agentbox doctor`\ndetails: agentbox logs %s\n", err, id)
 				return exitConfig
 			} else {
+				claudebridge.ApplyPermission(proj, fullAccess)
 				claudeProj = proj
 				configWarnings = append(configWarnings, warnings...)
 			}
@@ -219,6 +234,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			name: name, argv: argv, cwd: cwd, decision: d,
 			root: root, profile: profile, start: start, err: err,
 			warnings: configWarnings, skipped: skippedKeys, credSource: credSource,
+			permission: permission, permissionSource: permissionSource,
 		})
 		fmt.Fprintf(os.Stderr,
 			"Agentbox: failed to start managed workspace container\nworkspace: %s\ncontainer: %s\ncause: %v\nhint: run `agentbox doctor`\n",
@@ -290,6 +306,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 				root: root, profile: profile, container: c, created: created,
 				execID: execID, start: start, err: err,
 				warnings: configWarnings, skipped: skippedKeys, credSource: credSource,
+				permission: permission, permissionSource: permissionSource,
 			})
 			fmt.Fprintf(os.Stderr, "Agentbox: cannot write Grok config projection: %v\n", err)
 			return exitProvisioning
@@ -339,6 +356,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 				root: root, profile: profile, container: c, created: created,
 				execID: execID, start: start, err: err,
 				warnings: configWarnings, skipped: skippedKeys, credSource: credSource,
+				permission: permission, permissionSource: permissionSource,
 			})
 			fmt.Fprintf(os.Stderr, "Agentbox: cannot stage auxiliary config files: %v\n", err)
 			return exitProvisioning
@@ -353,9 +371,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	// own --settings, in which case Agentbox yields wholesale and warns
 	// with the skipped key names (never values) (design 02 §8.3).
 	var injectArgs []string
-	if len(skippedKeys) > 0 {
-		configWarnings = append(configWarnings, "caller passed --settings; host Claude settings projection not applied")
-	} else if len(claudeProj) > 0 {
+	if len(claudeProj) > 0 {
 		hostPath, err := claudebridge.WriteFile(runDir, execID, claudeProj)
 		if err != nil {
 			logSession(sessionLog{
@@ -363,6 +379,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 				root: root, profile: profile, container: c, created: created,
 				execID: execID, start: start, err: err,
 				warnings: configWarnings, skipped: skippedKeys, credSource: credSource,
+				permission: permission, permissionSource: permissionSource,
 			})
 			fmt.Fprintf(os.Stderr, "Agentbox: cannot write Claude settings projection: %v\n", err)
 			return exitProvisioning
@@ -387,13 +404,14 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		}
 	}
 	dropped := session.DroppedLoopbackProxies(os.Environ(), cfg.Session.EnvPassthrough)
-	notices := collectNotices(*c, cfg, dropped, skippedKeys, configWarnings)
+	notices := collectNotices(*c, cfg, dropped, settingsSkipped, configWarnings)
 	logSession(sessionLog{
 		name: name, argv: argv, cwd: cwd, decision: d,
 		root: root, profile: profile, container: c, created: created,
 		execID: execID, start: start, code: code, err: err,
 		dropped: dropped, skipped: skippedKeys, warnings: configWarnings,
-		credSource: credSource, notices: notices, optionalMissing: optionalMissing,
+		credSource: credSource,
+		permission: permission, permissionSource: permissionSource, notices: notices, optionalMissing: optionalMissing,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr,
@@ -410,7 +428,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	return code
 }
 
-func collectNotices(c container.Info, cfg config.Config, dropped, skipped, warnings []string) []logging.Notice {
+func collectNotices(c container.Info, cfg config.Config, dropped []string, settingsSkipped bool, warnings []string) []logging.Notice {
 	var out []logging.Notice
 	add := func(code, message string) { out = append(out, logging.Notice{Code: code, Message: message}) }
 	wantDigest := cfg.Image.Digest
@@ -452,8 +470,8 @@ func collectNotices(c container.Info, cfg config.Config, dropped, skipped, warni
 	for _, name := range dropped {
 		add("dropped-proxy", name+" points to loopback and was not forwarded")
 	}
-	if len(skipped) > 0 {
-		add("settings-skipped", "caller passed --settings; host Claude settings projection was not applied")
+	if settingsSkipped {
+		add("settings-skipped", "caller passed --settings; Agentbox Claude settings (host projection, approval default) were not applied")
 	}
 	for _, w := range warnings {
 		// Key-type warnings first: they may name a status line key
@@ -482,11 +500,11 @@ func collectNotices(c container.Info, cfg config.Config, dropped, skipped, warni
 // codexBridge loads the Codex config bridge from the host environment
 // and refuses caller overrides that would undo the key's shell-env
 // exclusion (design 02 §8.2).
-func codexBridge(args []string, cfg config.Config) (*codexbridge.Bridge, error) {
+func codexBridge(args []string, cfg config.Config, fullAccess bool) (*codexbridge.Bridge, error) {
 	if err := codexbridge.CheckUserArgs(args); err != nil {
 		return nil, err
 	}
-	return codexbridge.Load(os.Getenv, cfg.Session.CodexConfig.Keys)
+	return codexbridge.Load(os.Getenv, cfg.Session.CodexConfig.Keys, fullAccess)
 }
 
 // sessionLog is the managed-session record assembled across the
@@ -504,6 +522,7 @@ type sessionLog struct {
 	optionalMissing                  []string
 	notices                          []logging.Notice
 	credSource                       codexbridge.Source
+	permission, permissionSource     string
 }
 
 func logSession(s sessionLog) {
@@ -527,6 +546,8 @@ func logSession(s sessionLog) {
 		DroppedEnv:            s.dropped,
 		CodexCredentialSource: string(s.credSource),
 		ConfigSkipped:         s.skipped,
+		Permission:            s.permission,
+		PermissionSource:      s.permissionSource,
 		Notices:               s.notices,
 		OptionalMissing:       s.optionalMissing,
 	}

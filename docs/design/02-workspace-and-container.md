@@ -115,8 +115,8 @@ docker create
 * **`/run/agentbox`** 是宿主目录 `~/.local/state/agentbox/run/<container>/` 的 bind mount,不是 tmpfs,内容随容器 stop/start 保留;`container.json` 在每次 create 与 start 前由宿主写入;
 * **容器内 root**:镜像安装 `sudo`,`/etc/sudoers.d/agentbox` 为 `ALL ALL=(ALL:ALL) NOPASSWD: ALL`,默认开启、不提供开关。主进程仍是非 root 用户,只有经 `sudo` 调起的子命令是 root,不触发 Claude Code 的 euid=0 限制。安全含义见 `00` 第 5 节;
 * **passwd 条目**:sudo 要求当前 uid 存在于 `/etc/passwd`。Linux 与 macOS 均在每次 create 后、首个会话前,以 `docker exec -u 0 <container> agentbox-exec --ensure-user <uid> <gid>` 补齐 passwd/group 条目。wrapper 从 create 时固化的 `USER`、`HOME` 读取用户名和 home;gid 已存在时沿用组,否则新增组,但组名被其他 gid 占用时报错;uid 已存在时只有用户名与 home 均匹配才视为幂等,uid 或用户名冲突也报错。wrapper 创建 HOME 并在属主不符时将目录本身改为目标 uid:gid,不递归修改 volume 内容。条目位于容器可写层,stop/start 保留,recreate 后重新补齐。任何 ensure-user 失败都删除刚创建的容器并报错;
-* **security-opt**:不设 `--security-opt`,维持 Docker 默认 seccomp 与 AppArmor。容器即隔离边界,容器内 CLI 以 full access 运行,不创建 user namespace,也不支持嵌套 bwrap;
-* env、挂载、设备只在 create 时固化,profile、metadata 或 workspace grant 变更需要 recreate。
+* **security-opt**:不设 `--security-opt`,维持 Docker 默认 seccomp 与 AppArmor。容器即隔离边界,不创建 user namespace,也不支持嵌套 bwrap。内层沙箱与审批起始默认由第 8.6 节写入各 CLI 配置,不插模式 flag;
+* env、挂载、设备只在 create 时固化,profile、metadata 或 workspace grant 变更需要 recreate。workspace 文件里的 `permission`(第 8.6、15 节)每次 exec 读取,不用 recreate。
 
 ## 7. 文件系统模型
 
@@ -139,6 +139,7 @@ workspace 或 grant 挂载位于宿主 HOME 内时,Docker 会在本 workspace �
   2. **CLI 配置键**:Claude 从宿主 settings 投影白名单键(8.3 节);Codex 由受限配置桥生成有效配置(8.1 节);Grok 由受限配置桥生成 `$HOME/.grok/config.toml`(8.5 节);
   3. **附属配置文件**:`[[session.files]]` 列出的宿主文件以宿主为准快照进容器 `$HOME`(8.4 节),例如 statusLine 命令 `ccstatusline` 的配置;
 * 凭据不经配置键或附属文件透传:Claude 的 `env`、`apiKeyHelper` 等键在硬拒绝表中,Codex 凭据只来自 8.1 节的凭据来源解析,Grok 凭据只经 env passthrough(8.5 节);
+* 审批起始默认与 Codex 内层沙箱由 Agentbox 写入各 CLI 配置通道(8.6 节),不从宿主投影对应保留键;
 * MVP 不支持容器内 OAuth 登录、ChatGPT access token、grok.com 浏览器登录或宿主 Keychain 凭据。订阅额度在容器内不可用。
 
 ### 8.1 Codex 配置桥边界
@@ -185,7 +186,7 @@ tui.status_line
 tui.status_line_use_colors
 ```
 
-值限于 string / bool / integer / string array;宿主值类型不受支持时不投影该键,记为提示(`03` 第 6 节)。宿主 config 中不存在的白名单键按设计不投影,不提示。以下保留键不得列入白名单,列入即为 Agentbox 配置错误,`config check` 与 managed 调用均失败(`04` 第 3.2 节):`model_provider`、`model_providers.*`(由下述 provider 收敛单独处理)、`profile`、`profiles.*`、`shell_environment_policy.*`、`mcp_servers.*`、`projects.*`,以及保留给后续容器内审批/沙箱设置层的 `approval_policy`、`approvals_reviewer`、`sandbox_mode`、`sandbox_workspace_write.*`。
+值限于 string / bool / integer / string array;宿主值类型不受支持时不投影该键,记为提示(`03` 第 6 节)。宿主 config 中不存在的白名单键按设计不投影,不提示。以下保留键不得列入白名单,列入即为 Agentbox 配置错误,`config check` 与 managed 调用均失败(`04` 第 3.2 节):`model_provider`、`model_providers.*`(由下述 provider 收敛单独处理)、`profile`、`profiles.*`、`shell_environment_policy.*`、`mcp_servers.*`、`projects.*`,以及 `approval_policy`、`approvals_reviewer`、`sandbox_mode`、`sandbox_workspace_write.*`(`sandbox_mode` / `approval_policy` 由 8.6 节的生成块写入,不从宿主投影)。
 
 #### Provider 收敛
 
@@ -205,7 +206,7 @@ supports_websockets = false
 requires_openai_auth = false
 ```
 
-Agentbox 把投影结果序列化为 Codex `-c key=value` 覆盖,不生成项目级 `.codex/config.toml`,不复制宿主 `config.toml`。模型/provider 投影先于原始参数注入,因此用户在原始命令中显式给出的 `-c`/`--model` 仍可覆盖它;保护内部凭据的 shell 环境排除规则除外,不允许用户取消。
+Agentbox 把投影结果序列化为 Codex `-c key=value` 覆盖,不生成项目级 `.codex/config.toml`,不复制宿主 `config.toml`。模型/provider 投影与 8.6 节的沙箱/审批 `-c` 均先于原始参数注入,因此用户在原始命令中显式给出的 `-c`/`--model`/`--sandbox`/`--ask-for-approval` 仍可覆盖它;保护内部凭据的 shell 环境排除规则除外,不允许用户取消。`sandbox_mode` 与 `approval_policy` 不列入该拒绝表。
 
 ### 8.2 Codex key 进程注入
 
@@ -223,9 +224,9 @@ Codex 本身需要该变量,但它启动的 shell/tool 子进程不应继承它�
 
 * 输入:宿主 `$CLAUDE_CONFIG_DIR/settings.json`,未设置时 `~/.claude/settings.json`;缺失即空投影。存在但不可读或 JSON 解析失败时会话以退出码 95 失败:宿主 Claude 读同一文件同样会出错,空投影只会掩盖问题。错误信息与日志只含文件路径与行列位置,不含原文片段(文件的 `env` 键可能含 key,`04` 第 5 节);
 * 只取 `[session.claude_settings] keys` 列出的顶层键,默认 `model`、`statusLine`、`theme`;宿主 settings 中不存在的白名单键按设计不投影,不提示;
-* 保留键:`env`、`hooks` 及 hook 相关键、`permissions`、`apiKeyHelper`、`awsAuthRefresh`、`awsCredentialExport`、`otelHeadersHelper`。保留键不得列入白名单,列入即为 Agentbox 配置错误,`config check` 与 managed 调用均失败(`04` 第 3.2 节)。被丢弃的 `statusLine`(见下)记为提示(`03` 第 6 节);
-* 投影写入宿主 `run/<container>/exec/<exec-id>.claude-settings.json`,以 `--settings /run/agentbox/exec/<exec-id>.claude-settings.json` 前置于调用者参数;会话结束后删除,reaper 按 `<exec-id>.*` 兜底清理。内容不进 Docker argv;
-* 调用者 argv 自带 `--settings`(扫描到 `--` 为止)时调用者优先:不读宿主 settings 文件、不注入投影,整份让位,被跳过的白名单键名(不含值)记为提示(`03` 第 6 节)并记入日志 `configSkipped`。按 `05` 第 2 节记录,AionCore 的 Claude argv 不含 `--settings`(待按 AionCore 源码复核);
+* 保留键:`env`、`hooks` 及 hook 相关键、`permissions`、`apiKeyHelper`、`awsAuthRefresh`、`awsCredentialExport`、`otelHeadersHelper`。保留键不得列入白名单,列入即为 Agentbox 配置错误,`config check` 与 managed 调用均失败(`04` 第 3.2 节)。`permissions` 由 8.6 节作为 Agentbox 自有对象写入同一 `--settings` 文件,不从宿主投影。被丢弃的 `statusLine`(见下)记为提示(`03` 第 6 节);
+* 投影写入宿主 `run/<container>/exec/<exec-id>.claude-settings.json`,以 `--settings /run/agentbox/exec/<exec-id>.claude-settings.json` 前置于调用者参数;会话结束后删除,reaper 按 `<exec-id>.*` 兜底清理。内容不进 Docker argv。`permission = "full"`(默认)时即使宿主投影为空也生成该文件,以便写入 8.6 节的 `permissions`;
+* 调用者 argv 自带 `--settings`(扫描到 `--` 为止)时调用者优先:不读宿主 settings 文件、不注入投影、也不写入 8.6 节的 `permissions`,整份让位,被跳过的白名单键名(不含值)记为提示(`03` 第 6 节)并记入日志 `configSkipped`。按 `05` 第 2 节记录,AionCore 的 Claude argv 不含 `--settings`(待按 AionCore 源码复核);
 * `--settings` 层高于容器内用户/项目 settings、深度合并;模型优先级为 `/model` > `--model` > `ANTHROPIC_MODEL` > settings `model`,因此透传 `model` 不覆盖 AionUI 显式指定的模型;
 * `statusLine.command` 首个 token 必须是镜像内可解析的裸命令名;引用宿主路径(含 `/`、`~`、`$`)时丢弃 `statusLine`。
 
@@ -284,7 +285,7 @@ ui.screen_mode
 
 **`ui.status_line`:** 原样投影 `type`/`items`/`padding`/`refresh_interval`/`command`;当 `type` 为 `command`(及 `off`/`none`/`hidden`/`builtin`/`disabled` 以外的命令形态)时,`command` 首个 token 必须是裸命令名(不含 `/`、`~`、`$`),否则丢弃整个 `ui.status_line`,提示 `statusline-dropped`(只含键名,不含命令值)。`type = "builtin"` / `"disabled"` / `"off"` / `"none"` / `"hidden"` 无此限制。
 
-**保留键**(列入白名单即为 Agentbox 配置错误,`config check` 与 managed 调用均失败):`auth`、`grok_com_config`、`endpoints`、`mcp_servers`、`plugins`、`sandbox`、`permission`、`hooks`、`skills`、`skills.paths`、`agent.definition`、`shell_environment_policy`、`cursor_worker`,以及这些键的点分子路径。Agentbox 自己写入的 `auth.preferred_method` 与 `shell_environment_policy.exclude` 不走白名单,由桥生成。
+**保留键**(列入白名单即为 Agentbox 配置错误,`config check` 与 managed 调用均失败):`auth`、`grok_com_config`、`endpoints`、`mcp_servers`、`plugins`、`sandbox`、`permission`、`ui.permission_mode`、`hooks`、`skills`、`skills.paths`、`agent.definition`、`shell_environment_policy`、`cursor_worker`,以及这些键的点分子路径(精确键 `ui.permission_mode` 不把整个 `ui` 列入保留,以免挡住 `ui.status_line` 等白名单)。Agentbox 自己写入的 `auth.preferred_method`、`shell_environment_policy.exclude` 与 8.6 节的 `ui.permission_mode` 不走白名单,由桥生成。
 
 生成块每次写入:
 
@@ -294,6 +295,13 @@ preferred_method = "api_key"
 
 [shell_environment_policy]
 exclude = ["XAI_API_KEY"]
+```
+
+`permission = "full"`(默认)时,在宿主投影之后追加:
+
+```toml
+[ui]
+permission_mode = "always-approve"
 ```
 
 用户白名单不得取消。
@@ -315,7 +323,7 @@ exclude = ["XAI_API_KEY"]
 
 #### argv
 
-managed 的 `cliArgv` 是 `/usr/local/bin/grok` + 调用者 argv,原样透传。Agentbox 不解析 Grok 的选项、不定位子命令、不插入任何 flag;用户 `--model` 按 CLI 优先于 config.toml 的规则覆盖投影。
+managed 的 `cliArgv` 是 `/usr/local/bin/grok` + 调用者 argv,原样透传。Agentbox 不解析 Grok 的选项、不定位子命令、不插入 `--always-approve` / `--permission-mode` / `--sandbox` 等 flag;用户 `--model` 与 `--permission-mode` 按 CLI 优先于 config.toml 的规则覆盖投影与生成块。
 
 以下调用在 managed 会话中不受支持,不拦截,由 grok 在容器内自然失败:
 
@@ -323,6 +331,29 @@ managed 的 `cliArgv` 是 `/usr/local/bin/grok` + 调用者 argv,原样透传。
 * `grok agent serve` / `headless` / `leader`:`serve` 监听的端口宿主不可达,`leader` 的 socket 在容器外无人可连,`headless` 依赖容器内不可用的 grok.com 登录。
 
 对上述字面 token 做尽力匹配(扫描到 `--` 为止;`--leader` / `--leader-socket` 含 `=` 形式;`agent` 紧随 `serve` / `headless` / `leader`),命中只记提示 `grok-arg-unsupported`(`03` 第 6 节),会话照常启动。匹配不理解选项取值,可能漏报或误报(如 `-p --leader` 的提示词),这是有意的简化;提示只含匹配到的 token,不含其它 argv 内容。
+
+### 8.6 审批起始默认与内层沙箱
+
+这一层是方便的 **配置默认**,只决定 managed 会话的 **起始** 审批模式。专用 CLI flag、会话内切模式(Claude Shift+Tab 等)盖过它。Agentbox 不在 argv 插入 `--dangerously-skip-permissions`、`--permission-mode`、`--always-approve`、`--sandbox`、`--ask-for-approval` 等模式 flag,以免挡住用户启用 `auto` 等模式。
+
+容器即隔离边界,内层沙箱(bwrap)在默认 seccomp 下不可用(`00` 第 10 节)。Codex 的 `sandbox_mode` 属于基础设施,与审批默认分开写入。
+
+每次 exec 读取 workspace 文件的顶层 `permission`(`15` 节),省略或文件不存在视为 `full`。合法值只有 `full` 与 `ask`;其它值是配置错误,会话以退出码 95 失败。该键每次 exec 生效,不进 grant digest,不用 `recreate`。不扫描调用者 argv 再决定写不写:配置永远作为默认写入,flag 自己盖。调用者自带 `--settings` 时 Claude 通道整份让位(8.3 节),是唯一不写入审批默认的情况。
+
+优先级(高到低):本次 argv 上的原生模式 flag → Agentbox 写入的配置 → 各 CLI 内置默认(近期 Claude 交互会话常常是 `auto`)。
+
+| `permission` | Claude `--settings` | Codex 前置 `-c` | Grok 生成块 |
+|---|---|---|---|
+| 缺省 / `full` | `permissions.defaultMode = "bypassPermissions"`,顶层 `skipDangerousModePermissionPrompt = true` | `sandbox_mode=danger-full-access` 与 `approval_policy=never` | 宿主投影之后 `ui.permission_mode = "always-approve"` |
+| `ask` | 两键都不写 | 只写 `sandbox_mode=danger-full-access` | 不写 `permission_mode` |
+
+写入细节:
+
+* **Claude:** 并入 8.3 节同一 ephemeral `--settings` 文件,只含上述两个键;`permissions` 对象只有 `defaultMode`,深度合并后项目/user 的 allow/deny 仍在。`skipDangerousModePermissionPrompt` 是顶层键,不在 `permissions` 下(2.1.289 按 user/local/flag/policy 各层的顶层键判断)。不写 `disableAutoMode`、`disableBypassPermissionsMode`,也不从宿主拷贝 `permissions`。`--permission-mode auto`(及 `plan` / `acceptEdits` 等)与 `--dangerously-skip-permissions` 盖过 `defaultMode`。`auto` / `bypassPermissions` 写在 `--settings` 才能生效:项目目录 `.claude/settings.json` 里的这两值会被 Claude 忽略。`skipDangerousModePermissionPrompt` 避免首次 bypass 弹确认框(管道/AionUI 下会卡住)。AionCore 固定传的 `--allow-dangerously-skip-permissions` 原样透传,与 `defaultMode` 兼容。
+* **Codex:** 生成块追加上述 `-c`,与 provider / `shell_environment_policy.exclude` 一同前置。调用者后置的 `-c`、`--sandbox`、`--ask-for-approval`、`--dangerously-bypass-approvals-and-sandbox`、`--approve-for-me` 盖过它们。`sandbox_mode` 与 `approval_policy` 不列入 `CheckUserArgs` 拒绝表。
+* **Grok:** 生成的 `$HOME/.grok/config.toml` 是 user 配置层,`ui.permission_mode` 在这一层生效(1.0.41 时项目 `.grok/config.toml` 设不了该键;1.0.46 内置文档示例已在项目配置里写它,不影响本方案)。`--permission-mode auto` 与 `--always-approve` 盖过生成块。沙箱默认已是 off,不写 `[sandbox]`。
+
+host passthrough、版本探测、host-management 子命令不走这一层。
 
 ## 9. Provisioning 流程
 
@@ -406,7 +437,7 @@ extra mounts 与设备改为 per-workspace grant(第 15 节)。HOME 按 workspac
 
 ## 15. Workspace grants
 
-workspace grant 是对单个 workspace 显式授予的额外宿主资源:bind mount 与设备。它是 `00` 第 5 节"没有显式 grant 的 host path 不应自动进入 container"中的 grant。只包含 create 时固化的 Docker 原语;每次 exec 动态计算的透传(env、CLI 配置键、附属文件)仍只由全局 `config.toml` 控制(第 8 节)。
+workspace 文件承载两类内容:create 时固化的 grant(bind mount 与设备,即 `00` 第 5 节"没有显式 grant 的 host path 不应自动进入 container"中的 grant),以及每次 exec 读取的会话审批默认 `permission`(第 8.6 节)。env、CLI 配置键、附属文件仍只由全局 `config.toml` 控制(第 8 节)。
 
 workspace root 不得等于宿主 HOME 或为其祖先;`manage` 拒绝登记,`doctor` 也报告这一冲突(第 7 节)。
 
@@ -420,6 +451,9 @@ workspace root 不得等于宿主 HOME 或为其祖先;`manage` 拒绝登记,`do
 
 ```toml
 workspace = "/home/alice/src/fpga-proj"   # 必填,canonical path
+
+# 审批起始默认,每次会话读取,不用 recreate(第 8.6 节)
+# permission = "full"   # full(默认) | ask
 
 # 每个 [[mount]] 块是一项,重复该块即可挂载多个路径
 [[mount]]
@@ -437,6 +471,8 @@ path = "/dev/ttyUSB0"     # 仅 Linux 宿主
 TOML 的行内数组(`mount = [{ path = "..." }, ...]`)解析结果相同,模板与文档只示范 `[[mount]]` 块形式。
 
 * `workspace` 必须等于该 workspace 的 canonical path。hash 单向,文件内路径用于校验以及人和 `doctor` 反查归属;不一致时拒绝创建容器;
+* `permission` 可选,值为 `"full"` 或 `"ask"`;省略或文件不存在视为 `full`。非法值是配置错误,managed 调用以退出码 95 失败。该键每次 exec 读取,不进第 15.4 节的 digest;
+* 解析分两步:先 Decode(TOML、未知键、`workspace`、`permission`),再校验挂载与设备。create 两步都做;已有容器的 exec 只取 Decode 的 `permission`,挂载源缺失时仍应用审批默认,并沿用 `grant-error` 提示;
 * workspace 改名或移动后 hash 变化,旧文件成为 orphan,与旧容器同样处理(第 11 节),由 `doctor` 报告,不自动迁移;
 * `unmanage`、`rm`、`recreate` 均不删除 grant 文件;
 * 不支持 env、`/etc` 等宿主配置透传,也不处理 license、hostname、MAC 绑定。工具链所需的环境变量与配置由 agent 在容器内自行设置;
@@ -449,7 +485,8 @@ TOML 的行内数组(`mount = [{ path = "..." }, ...]`)解析结果相同,模板
 模板内容:
 
 * 已填好的 `workspace` 字段(注明不要修改);
-* 说明:只在容器创建时读取、修改后需 `agentbox recreate` 以及 recreate 丢失的内容、`stale-grant` 的含义;env、Claude/Codex 设置、附属文件不在此处而在全局 `config.toml`;
+* 说明:挂载与设备只在容器创建时读取、修改后需 `agentbox recreate` 以及 recreate 丢失的内容、`stale-grant` 的含义;`permission` 每次会话读取、不用 recreate;env、Claude/Codex/Grok 白名单设置、附属文件不在此处而在全局 `config.toml`;
+* 注释掉的 `permission` 示例与取值说明(`full` / `ask`,见第 8.6 节);
 * `[[mount]]` 段:两个注释掉的示例块(表明可重复)、常见限制摘要(绝对 canonical 路径、不含 `:`、默认 `ro`、主要拒绝的源与目标关系),完整规则指向本节;
 * `[[device]]` 段:Linux 宿主写两个注释掉的示例块与属组说明;macOS 宿主只写一行"本平台不支持设备透传";
 * 示例全部注释,模板解析结果为空 grant,摘要与无文件相同:生成模板不会使已有容器变为 `stale-grant`。
@@ -502,9 +539,9 @@ edit it before first use if the agent needs extra mounts or devices
 
 ### 15.4 变更与 stale
 
-* grant 只在 docker create 时读取。规范化后的 grant(挂载按 `path` 排序,含 `mode`;设备按 `path` 排序,含宿主属组 gid)计算 sha256,写入 label `agentbox.grants-digest`;无 grant 文件时为空集合的摘要。缺少该 label 的旧容器视为空集合,不因升级而整体变为 stale;
+* 挂载与设备只在 docker create 时读取。规范化后的 grant(挂载按 `path` 排序,含 `mode`;设备按 `path` 排序,含宿主属组 gid)计算 sha256,写入 label `agentbox.grants-digest`;`permission` 不进入摘要。无 grant 文件时为空集合的摘要。缺少该 label 的旧容器视为空集合,不因升级而整体变为 stale;
 * grant 摘要与当前文件不一致(含设备属组变化)时 `agentbox list` 标记 `stale-grant`(区别于镜像的 `stale`),grant 文件不可读或校验失败时标记 `grant-error`;会话中两者都记为提示(`03` 第 6 节)。不自动 recreate,由用户执行 `agentbox recreate`(第 11 节),避免丢失容器内安装的内容;
-* grant 文件读取或校验失败时:容器不存在则以退出码 95 拒绝创建;容器已存在则照常复用——grant 只在 create 时使用,已有容器的配置本身有效——并记为提示,`list` 与 `doctor` 报告错误;
+* grant 文件读取或校验失败时:容器不存在则以退出码 95 拒绝创建;容器已存在则照常复用——挂载与设备只在 create 时使用,已有容器的配置本身有效——并记为提示,`list` 与 `doctor` 报告错误。`permission` 非法或 TOML/未知键错误属于 Decode 失败,已有容器的本次会话也以退出码 95 失败(第 8.6 节);
 * 校验失败有两类来源。文件内容错误:TOML 语法、未知键、`workspace` 不匹配(多为从其他 workspace 复制)、路径为空或非绝对、含 `:`、非 canonical(例如 `/opt/xilinx` 是指向 `/tools/Xilinx` 的 symlink,macOS 上 `/tmp` 解析为 `/private/tmp`)、`mode` 非法、命中第 15.2/15.3 节的拒绝规则、设备重复、macOS 上存在 `[[device]]`。宿主状态变化:挂载源被删除或重命名、NAS 或移动硬盘未挂载、USB 设备拔出或重新枚举为其他节点、目录被换成 symlink、权限变化。后一类意味着同一文件可能今天有效、明天失效,校验只以创建那一刻为准;
 * Docker 不支持对已存在容器增删挂载,因此修改挂载列表只能 recreate。经宿主 root 的 mount propagation 或 `nsenter` 热挂载只适用于 Linux、需要宿主 root,且须借 symlink 维持路径一致而破坏 realpath 一致性,不采用;
 * 挂载源**目录内容**的变化实时可见,无需 recreate。例外是源目录本身被替换(删除后重建、重命名、升级时换新目录):bind mount 绑定的是 create 时的目录,容器会继续看到旧目录。create 时把每个挂载源的 `(dev, inode)` 记入 `run/<container>/grants.json`,`doctor` 与当前宿主 stat 比较,不一致时提示 recreate。
@@ -522,7 +559,7 @@ edit it before first use if the agent needs extra mounts or devices
 
 对每个存在 grant 文件或 grant 摘要不一致的 managed workspace:
 
-* grant 文件可解析、`workspace` 字段匹配、全部挂载与设备通过 15.2/15.3 校验;
+* grant 文件可解析、`workspace` 字段匹配、`permission` 合法或省略、全部挂载与设备通过 15.2/15.3 校验;报告生效的审批默认(`full` 或 `ask`);
 * 挂载源 `(dev, inode)` 与 `grants.json` 记录一致(15.4);
 * 挂载目标已存在于镜像中时警告(镜像内容被覆盖);
 * 挂载目录内指向挂载范围之外的 symlink(绝对路径,或相对路径经 `..` 逃逸)给出警告,列出前若干条。扫描限制深度与条目数,只在 `doctor` 中执行,不在会话路径上执行;

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
@@ -435,7 +436,10 @@ func TestManagedRunsInContainer(t *testing.T) {
 	for _, want := range []string{
 		"-w " + canonical,
 		"-e AGENTBOX_EXEC_ID=",
-		"cid123 /usr/local/bin/agentbox-exec -- /usr/local/bin/claude --print hi",
+		// The default full-access approval rides an injected --settings
+		// even with no host settings file (design 02 §8.6).
+		"cid123 /usr/local/bin/agentbox-exec -- /usr/local/bin/claude --settings /run/agentbox/exec/",
+		".claude-settings.json --print hi",
 	} {
 		if !strings.Contains(string(execArgs), want) {
 			t.Errorf("docker exec args missing %q:\n%s", want, execArgs)
@@ -450,6 +454,7 @@ func TestManagedRunsInContainer(t *testing.T) {
 		`"event":"session"`, `"mode":"managed"`, `"reason":"workspace-match"`,
 		`"workspaceId":"` + id + `"`, `"container":"` + name + `"`,
 		`"containerCreated":true`, `"exitCode":0`,
+		`"permission":"full"`, `"permissionSource":"default"`,
 	} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("log missing %s:\n%s", want, data)
@@ -540,7 +545,7 @@ func TestManagedCodexBridge(t *testing.T) {
 				"-e AGENTBOX_CODEX_API_KEY ",
 				`-- /usr/local/bin/codex -c model="gpt-5" -c model_provider="gw"`,
 				`-c model_providers.gw.base_url="https://gw.example/v1"`,
-				`-c shell_environment_policy.exclude=["AGENTBOX_CODEX_API_KEY"] -c model="o3" app-server`,
+				`-c shell_environment_policy.exclude=["AGENTBOX_CODEX_API_KEY"] -c sandbox_mode="danger-full-access" -c approval_policy="never" -c model="o3" app-server`,
 			} {
 				if !strings.Contains(got, want) {
 					t.Errorf("docker exec args missing %q:\n%s", want, got)
@@ -827,6 +832,13 @@ func TestManagedClaudeSettingsCallerWins(t *testing.T) {
 	if err != nil || len(matches) != 0 {
 		t.Fatalf("projection file must not be written when caller yields: %v (err %v)", matches, err)
 	}
+	data, err := os.ReadFile(h.logFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"code":"settings-skipped"`) {
+		t.Errorf("log missing settings-skipped notice:\n%s", data)
+	}
 }
 
 // A broken host settings file is a config error before docker exec.
@@ -1060,5 +1072,126 @@ func TestManagedAuxOldWrapperKeepsMarker(t *testing.T) {
 	}
 	if _, err := os.Stat(auxMarker(t, runDir)); err != nil {
 		t.Fatalf("remove marker lost behind an old wrapper: %v", err)
+	}
+}
+
+// writeGrant writes the workspace grant file the helper process will
+// read under its HOME (design 02 §15.1).
+func writeGrant(t *testing.T, h *helperEnv, canonical, body string) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h.home, ".config"))
+	path := grants.FilePath(canonical, "default")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	doc := fmt.Sprintf("workspace = %q\n%s", canonical, body)
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestManagedPermissionAsk: permission = "ask" writes no approval
+// default — Claude gets no --settings when nothing else is projected,
+// Codex keeps only the sandbox override, Grok's config has no
+// permission_mode (design 02 §8.6).
+func TestManagedPermissionAsk(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, canonical, _, _, stubDir := setupManaged(t, &h)
+	writeGrant(t, &h, canonical, "permission = \"ask\"\n")
+
+	stdout, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"})
+	if code != 0 || !strings.Contains(stdout, "in-container") {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(execArgs), "-- /usr/local/bin/claude --print hi") {
+		t.Fatalf("ask must not inject --settings:\n%s", execArgs)
+	}
+	data, err := os.ReadFile(h.logFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"permission":"ask"`, `"permissionSource":"workspace"`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("log missing %s:\n%s", want, data)
+		}
+	}
+
+	codexHome := t.TempDir()
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"OPENAI_API_KEY":"sk-x"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code = h.runCwd(t, ws, []string{"codex", "exec", "hi"},
+		"AGENTBOX_TEST_ROLE=codex", "CODEX_HOME="+codexHome)
+	if code != 0 || !strings.Contains(stdout, "in-container") {
+		t.Fatalf("codex exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	execArgs, err = os.ReadFile(filepath.Join(stubDir, "execargs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(execArgs), `-c sandbox_mode="danger-full-access" exec hi`) ||
+		strings.Contains(string(execArgs), "approval_policy") {
+		t.Fatalf("ask: codex must keep only the sandbox override:\n%s", execArgs)
+	}
+}
+
+// TestManagedPermissionInvalidFails: an invalid permission is a Decode
+// error, so even an existing container's session fails with 95 before
+// docker exec (design 02 §15.4).
+func TestManagedPermissionInvalidFails(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, canonical, _, _, stubDir := setupManaged(t, &h)
+	writeGrant(t, &h, canonical, "permission = \"yolo\"\n")
+
+	_, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"})
+	if code != exitConfig {
+		t.Fatalf("exit = %d, want %d (stderr: %s)", code, exitConfig, stderr)
+	}
+	if !strings.Contains(stderr, "permission must be") {
+		t.Errorf("stderr does not explain the permission error: %s", stderr)
+	}
+	if _, err := os.Stat(filepath.Join(stubDir, "execargs")); err == nil {
+		t.Fatal("docker exec ran despite an invalid permission")
+	}
+}
+
+// TestManagedClaudeFullWritesSettings: the default full access writes
+// the --settings file even with an empty host projection, with
+// defaultMode under permissions and the dialog key at top level.
+func TestManagedClaudeFullWritesSettings(t *testing.T) {
+	h := setupHelper(t, `#!/bin/sh
+exit 0
+`)
+	ws, _, _, name, stubDir := setupManaged(t, &h)
+	// Capture the projection file before the session cleans it up.
+	stub, err := os.ReadFile(filepath.Join(stubDir, "docker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runDir := filepath.Join(h.home, "state", "agentbox", "run", name, "exec")
+	capture := `    /bin/cat "` + runDir + `"/*.claude-settings.json > "$dir/settings"` + "\n" + `    echo "$@" > "$dir/execargs"`
+	patched := strings.Replace(string(stub), `    echo "$@" > "$dir/execargs"`, capture, 1)
+	if err := os.WriteFile(filepath.Join(stubDir, "docker"), []byte(patched), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"}); code != 0 {
+		t.Fatalf("exit = %d (stderr: %s)", code, stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(stubDir, "settings"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("settings %q: %v", data, err)
+	}
+	perms, _ := got["permissions"].(map[string]any)
+	if perms["defaultMode"] != "bypassPermissions" || len(perms) != 1 || got["skipDangerousModePermissionPrompt"] != true {
+		t.Fatalf("settings = %s", data)
 	}
 }

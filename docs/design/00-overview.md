@@ -8,7 +8,7 @@
 |---|---|
 | `00-overview.md` | 定位、边界、平台、架构、MVP 验收、开发顺序、已知限制 |
 | `01-shim-and-routing.md` | shim 机制、host passthrough、递归护栏、routing 判定、版本探测 |
-| `02-workspace-and-container.md` | workspace 规范化、容器身份、镜像、provisioning、文件系统、凭据、profile |
+| `02-workspace-and-container.md` | workspace 规范化、容器身份、镜像、provisioning、文件系统、凭据、审批默认、profile |
 | `03-session-execution.md` | docker exec 调用、env 转发、退出码、取消与 reaper、错误行为 |
 | `04-host-state-and-logging.md` | host 侧状态布局、锁、执行日志与隐私 |
 | `05-aionui-integration.md` | 对 AionUI/AionCore 的实测结论及其对设计的约束 |
@@ -136,7 +136,7 @@ grant 以 per-workspace 文件形式存放在宿主 `~/.config/agentbox/workspac
 * 容器内 root 可无视宿主权限位读写上述已挂载路径中的文件;
 * 容器内 root 可修改镜像内容(包括 `agentbox-exec`),影响持续到 recreate。这属于上文"不重点防御"的范围。
 
-每个 managed workspace 有自己的容器 HOME(见 `02`),Claude / Codex / Grok 的会话历史与 CLI 状态互不共享。宿主 agent 配置只按 `config.toml` 白名单以环境变量、CLI 配置键、附属配置文件三类透传项目进入容器(`02` 第 8 节),不挂载宿主配置目录。
+每个 managed workspace 有自己的容器 HOME(见 `02`),Claude / Codex / Grok 的会话历史与 CLI 状态互不共享。宿主 agent 配置只按 `config.toml` 白名单以环境变量、CLI 配置键、附属配置文件三类透传项目进入容器(`02` 第 8 节),不挂载宿主配置目录。审批起始默认由 Agentbox 写入各 CLI 配置(Claude bypass、Codex `approval_policy=never`、Grok `always-approve`),workspace 文件的 `permission` 可改为 `ask`;专用 CLI flag(如 `--permission-mode auto`)盖过该默认(`02` 第 8.6 节)。
 
 ---
 
@@ -247,4 +247,5 @@ GUI、AionUI fork、ACP proxy、remote nodes、workspace sync、multi-host migra
 * **挂载宿主二进制**:镜像 glibc(trixie 2.41)低于宿主时,grant 挂载的宿主二进制可能无法运行;macOS 宿主的原生二进制无法在容器内运行(`02` 第 15.5 节)。
 * **容器内安装随兼容升级保留**:经 `sudo` 安装的依赖在 `upgrade` 与 snapshot `recreate` 后仍在;跨 epoch 需显式 `--rebuild`。修改 grant 挂载列表必须 recreate(`02` 第 15.4 节)。
 * **设备仅限 Linux**:macOS 上 Docker 运行在虚拟机内,宿主设备无法经 grant 传入。
-* **容器内嵌套沙箱**:不安装 bubblewrap / socat,不放宽 Docker 默认 seccomp / AppArmor。容器即隔离边界;CLI 内层沙箱(bwrap)不可用。
+* **容器内嵌套沙箱**:不安装 bubblewrap / socat,不放宽 Docker 默认 seccomp / AppArmor。容器即隔离边界;CLI 内层沙箱(bwrap)不可用。Codex 配置桥写入 `sandbox_mode=danger-full-access`;调用者仍可用 `--sandbox` 改回 `workspace-write`,shell 命令会因 bwrap 失败。
+* **审批起始默认**:Agentbox 写入各 CLI 配置,不插模式 flag。调用者自带 `--settings` 时 Claude 的 bypass 默认也不写入。管道/AionUI 下 `permission = "ask"` 的审批提示无人应答。

@@ -201,3 +201,18 @@ func TestWriteFile(t *testing.T) {
 		t.Fatalf("content = %s, %v", data, err)
 	}
 }
+
+func TestApplyPermission(t *testing.T) {
+	proj := map[string]any{"model": "opus"}
+	ApplyPermission(proj, false)
+	if len(proj) != 1 {
+		t.Fatalf("ask wrote keys: %v", proj)
+	}
+	ApplyPermission(proj, true)
+	perms, _ := proj["permissions"].(map[string]any)
+	// The dialog key is top-level in Claude's schema, not under permissions.
+	if perms["defaultMode"] != "bypassPermissions" || len(perms) != 1 ||
+		proj["skipDangerousModePermissionPrompt"] != true || proj["model"] != "opus" {
+		t.Fatalf("full: %v", proj)
+	}
+}

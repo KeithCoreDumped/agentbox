@@ -523,6 +523,13 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 	} else {
 		fmt.Fprintf(tw, "current digest:\t%s\n", grants.Digest(g))
 	}
+	if perm, src, err := grants.LoadPermission(root, entry.Profile); err != nil {
+		fmt.Fprintf(tw, "approval default:\terror: %v\n", err)
+	} else if src == grants.PermissionSourceDefault {
+		fmt.Fprintf(tw, "approval default:\t%s (default; permission not set in grant file)\n", perm)
+	} else {
+		fmt.Fprintf(tw, "approval default:\t%s (permission = %q in grant file)\n", perm, perm)
+	}
 
 	c, err := container.Find(id)
 	switch {

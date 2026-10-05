@@ -53,6 +53,8 @@ type Event struct {
 	DroppedEnv            []string `json:"droppedEnv,omitempty"`            // names of loopback proxy vars withheld; never values
 	CodexCredentialSource string   `json:"codexCredentialSource,omitempty"` // env|host; never the endpoint or key
 	ConfigSkipped         []string `json:"configSkipped,omitempty"`         // Claude settings keys not applied (caller --settings won); names only
+	Permission            string   `json:"permission,omitempty"`            // full|ask approval default for managed sessions
+	PermissionSource      string   `json:"permissionSource,omitempty"`      // default|workspace
 	Error                 string   `json:"error,omitempty"`
 	Notices               []Notice `json:"notices,omitempty"`
 	OptionalMissing       []string `json:"optionalMissing,omitempty"`

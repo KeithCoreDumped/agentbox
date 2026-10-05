@@ -434,7 +434,7 @@ func TestLoadEndToEnd(t *testing.T) {
 	writeFile(t, filepath.Join(home, "auth.json"), `{"OPENAI_API_KEY":"`+testKey+`"}`, 0o600)
 	writeFile(t, filepath.Join(home, "config.toml"),
 		"model_provider = \"gw\"\n[model_providers.gw]\nbase_url = \"https://host.example/v1\"\nwire_api = \"responses\"\n", 0o600)
-	b, err := Load(envOf(map[string]string{"CODEX_HOME": home}), testKeys())
+	b, err := Load(envOf(map[string]string{"CODEX_HOME": home}), testKeys(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +456,7 @@ func TestLoadEnvSource(t *testing.T) {
 		"model_provider = \"gw\"\n[model_providers.gw]\nbase_url = \"https://host.example/v1\"\nwire_api = \"responses\"\n", 0o600)
 	b, err := Load(envOf(map[string]string{
 		"CODEX_HOME": home, BaseURLEnv: "https://gw.example/v1", APIKeyEnv: " " + testKey + "\n",
-	}), testKeys())
+	}), testKeys(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +472,7 @@ func TestLoadEnvSource(t *testing.T) {
 	}
 
 	// A half-set pair is refused, not completed from the host.
-	if _, err := Load(envOf(map[string]string{"CODEX_HOME": home, APIKeyEnv: testKey}), testKeys()); err == nil ||
+	if _, err := Load(envOf(map[string]string{"CODEX_HOME": home, APIKeyEnv: testKey}), testKeys(), true); err == nil ||
 		!strings.Contains(err.Error(), BaseURLEnv) || strings.Contains(err.Error(), testKey) {
 		t.Errorf("key-only: err = %v", err)
 	}
@@ -498,5 +498,18 @@ func TestCheckUserArgs(t *testing.T) {
 		if err := CheckUserArgs(bad); err == nil {
 			t.Errorf("CheckUserArgs(%v) accepted", bad)
 		}
+	}
+}
+
+func TestPermissionArgs(t *testing.T) {
+	if got := strings.Join(PermissionArgs(true), " "); got != `-c sandbox_mode="danger-full-access" -c approval_policy="never"` {
+		t.Errorf("full: %s", got)
+	}
+	if got := strings.Join(PermissionArgs(false), " "); got != `-c sandbox_mode="danger-full-access"` {
+		t.Errorf("ask: %s", got)
+	}
+	// The caller may still override both after the prepended defaults.
+	if err := CheckUserArgs([]string{"-c", "sandbox_mode=\"workspace-write\"", "-c", "approval_policy=\"on-request\""}); err != nil {
+		t.Errorf("caller overrides refused: %v", err)
 	}
 }

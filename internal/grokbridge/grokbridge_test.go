@@ -24,7 +24,7 @@ func TestLoadMissingConfigEmptyProjection(t *testing.T) {
 	home := t.TempDir()
 	b, err := Load(envOf(map[string]string{
 		"GROK_HOME": home,
-	}), testKeys())
+	}), testKeys(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestLoadBadTOMLDoesNotEchoContent(t *testing.T) {
 	if err := os.WriteFile(path, []byte("[models\n"+secret+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Load(envOf(map[string]string{"GROK_HOME": home}), testKeys())
+	_, err := Load(envOf(map[string]string{"GROK_HOME": home}), testKeys(), true)
 	if err == nil || !strings.Contains(err.Error(), path) {
 		t.Fatalf("want path in error, got %v", err)
 	}
@@ -144,7 +144,7 @@ func TestLoadDropsCallerOverlay(t *testing.T) {
 		"GROK_HOME":        home,
 		"GROK_CONFIG":      "models.default = \"x\"",
 		"GROK_CONFIG_PATH": "/tmp/x.toml",
-	}), testKeys())
+	}), testKeys(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,5 +250,35 @@ func TestProjectHostKeys(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q:\n%s", want, got)
 		}
+	}
+}
+
+func TestLoadPermissionMode(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.toml"),
+		[]byte("[ui]\nsimple_mode = true\npermission_mode = \"ask\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keys := append(testKeys(), "ui.permission_mode")
+	b, err := Load(envOf(map[string]string{"GROK_HOME": home}), keys, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b.Config)
+	if !strings.Contains(got, `permission_mode = "always-approve"`) || !strings.Contains(got, "simple_mode = true") {
+		t.Errorf("full:\n%s", got)
+	}
+	if !strings.Contains(strings.Join(b.ConfigWarnings, "\n"), `"ui.permission_mode" is reserved`) {
+		t.Errorf("ui.permission_mode must be reserved: %v", b.ConfigWarnings)
+	}
+	b, err = Load(envOf(map[string]string{"GROK_HOME": home}), testKeys(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b.Config), "permission_mode") {
+		t.Errorf("ask wrote permission_mode:\n%s", b.Config)
+	}
+	if DeniedKey("ui") || DeniedKey("ui.status_line") || !DeniedKey("ui.permission_mode") {
+		t.Error("only the exact ui.permission_mode key is reserved")
 	}
 }
