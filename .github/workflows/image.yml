@@ -49,6 +49,14 @@ jobs:
       - uses: docker/setup-buildx-action@v3
       - id: versions
         run: |
+          # The env image is FROM scratch (no cat): copy the file out of a
+          # created, never-started container.
+          read_manifest() {
+            local cid
+            cid=$(docker create "$1" none)
+            docker cp "$cid:/manifest.json" - | tar -xO
+            docker rm -f "$cid" >/dev/null
+          }
           versions=$(image/resolve-versions.sh)
           # CLAUDE_CODE_VERSION=x -> claude_code_version=x
           awk -F= '{ print tolower($1) "=" $2 }' <<<"$versions" >> "$GITHUB_OUTPUT"
@@ -60,7 +68,7 @@ jobs:
             last=$(docker buildx imagetools inspect --format '{{json .}}' "$env_image:e${epoch}" 2>/dev/null | tr ',' '\n' | sed -n 's/.*"io.agentbox.revision":"\([0-9]*\)".*/\1/p' | head -1)
             if [ -z "$last" ]; then
               docker pull "$env_image:e${epoch}" >/dev/null
-              last=$(docker run --rm --entrypoint cat "$env_image:e${epoch}" /manifest.json | sed -n 's/.*"revision":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)
+              last=$(read_manifest "$env_image:e${epoch}" | sed -n 's/.*"revision":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)
             fi
             if [ -n "$last" ]; then
               rev=$((last + 1))
@@ -224,6 +232,14 @@ jobs:
           CCSTATUS: ${{ needs.resolve.outputs.ccstatusline_version }}
         run: |
           set -euo pipefail
+          # The env image is FROM scratch (no cat): copy the file out of a
+          # created, never-started container.
+          read_manifest() {
+            local cid
+            cid=$(docker create "$1" none)
+            docker cp "$cid:/manifest.json" - | tar -xO
+            docker rm -f "$cid" >/dev/null
+          }
           IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/agentbox-base"
           ENV_IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/agentbox-env"
           TAG="e${EPOCH}-r${REVISION}"
@@ -241,7 +257,7 @@ jobs:
           prev_args=()
           from_rev=0
           if docker pull "$ENV_IMAGE:e${EPOCH}" >/dev/null 2>&1; then
-            docker run --rm --entrypoint cat "$ENV_IMAGE:e${EPOCH}" /manifest.json > /tmp/prev-manifest.json
+            read_manifest "$ENV_IMAGE:e${EPOCH}" > /tmp/prev-manifest.json
             from_rev=$(python3 -c 'import json; print(json.load(open("/tmp/prev-manifest.json"))["revision"])')
             prev_args=(--prev /tmp/prev-manifest.json --from-revision "$from_rev")
           fi
@@ -282,7 +298,7 @@ jobs:
             /tmp/env-manifest
           docker buildx imagetools inspect "$ENV_IMAGE:$TAG"
           docker pull "$ENV_IMAGE:$TAG"
-          docker run --rm --entrypoint cat "$ENV_IMAGE:$TAG" /manifest.json > /tmp/published.json
+          read_manifest "$ENV_IMAGE:$TAG" > /tmp/published.json
           python3 - <<'PY'
           import json, pathlib, sys
           want = json.loads(pathlib.Path("/tmp/env-manifest/manifest.json").read_text())

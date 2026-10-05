@@ -1,6 +1,8 @@
 package container
 
 import (
+	"archive/tar"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -450,6 +452,31 @@ rm -f "$source"`
 	return nil
 }
 
+// readImageFile returns one regular file from an image without running
+// it: the env image is FROM scratch and has no shell or cat. The
+// placeholder command is never executed.
+func readImageFile(ref, name string) ([]byte, error) {
+	out, err := runDocker("create", ref, "none")
+	if err != nil {
+		return nil, err
+	}
+	cid := strings.TrimSpace(string(out))
+	defer runDocker("rm", "-f", cid)
+	archive, err := runDocker("cp", cid+":"+name, "-")
+	if err != nil {
+		return nil, err
+	}
+	tr := tar.NewReader(bytes.NewReader(archive))
+	hdr, err := tr.Next()
+	if err != nil {
+		return nil, fmt.Errorf("%s in %s: %w", name, ref, err)
+	}
+	if hdr.Typeflag != tar.TypeReg {
+		return nil, fmt.Errorf("%s in %s is not a regular file", name, ref)
+	}
+	return io.ReadAll(tr)
+}
+
 // PullRelease pulls the companion env image and caches the manifest.
 // Existing containers are not modified.
 func PullRelease(imageTag string, w io.Writer) error {
@@ -461,7 +488,7 @@ func PullRelease(imageTag string, w io.Writer) error {
 		}
 		return nil
 	}
-	out, err := runDocker("run", "--rm", "--entrypoint", "cat", ref, "/manifest.json")
+	out, err := readImageFile(ref, "/manifest.json")
 	if err != nil {
 		return fmt.Errorf("reading environment manifest: %w", err)
 	}
