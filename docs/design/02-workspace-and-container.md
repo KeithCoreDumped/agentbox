@@ -70,10 +70,10 @@ docker ps -a --filter label=agentbox.workspace-id=<id> --format '{{json .}}'
 ## 5. Managed image
 
 * **所有 workspace 共用一个镜像**;
-* 镜像基于 Debian trixie 的 `node:22-trixie-slim`,由仓库内 `image/Dockerfile` 定义,包含 Claude Code、Codex CLI、Grok native CLI(版本钉死,安装为 `/usr/local/bin/grok` ELF,不用 npm 包装)、statusLine 工具 `ccstatusline`(版本钉死)、`agentbox-exec` wrapper、`tini`(经 `--init` 使用)、`sudo`,以及网络(curl/wget/jq)、搜索(ripgrep/fd)、压缩、Python + uv、构建(build-essential)与 GitHub CLI(`gh`)等基础开发工具。不含 bubblewrap / socat,不支持容器内嵌套沙箱;
+* 镜像基于 Debian trixie 的 `node:22-trixie-slim`,由仓库内 `image/Dockerfile` 定义,包含 Claude Code、Codex CLI、Grok native CLI(安装为 `/usr/local/bin/grok` ELF,不用 npm 包装)、statusLine 工具 `ccstatusline`、`agentbox-exec` wrapper、`tini`(经 `--init` 使用)、`sudo`,以及网络(curl/wget/jq)、搜索(ripgrep/fd)、压缩、Python + uv、构建(build-essential)与 GitHub CLI(`gh`)等基础开发工具。不含 bubblewrap / socat,不支持容器内嵌套沙箱;
 * 镜像与宿主 CPU 架构一致:多架构 manifest 按宿主平台自动选取 amd64 或 arm64,不支持跨架构模拟运行;
 * 镜像由 CI 构建并发布到 GHCR 公开包 `ghcr.io/<owner>/agentbox-base`:linux/amd64 与 linux/arm64 各在原生 runner 上构建,再合并为多架构 index;`make image` 可本地构建同 tag 产物,`DEBIAN_MIRROR=<host>` 可指定 Debian 镜像源(写入镜像 apt 源,CI 产物保持官方源);
-* Claude Code 与 Codex CLI 版本由 CI 在构建时解析 npm 最新版,两架构使用同一版本,并写入镜像 label `io.agentbox.claude-code.version` / `io.agentbox.codex.version`;本地 `make image` 可用 `CLAUDE_CODE_VERSION` / `CODEX_VERSION` 指定,未指定时取 npm 最新;
+* 组件版本统一不钉:Claude Code、Codex CLI、Grok、ccstatusline、gh、uv 均由 `image/resolve-versions.sh` 在构建时解析上游最新版(CI 与 `make image` 共用),作为 build-arg 显式传入,两架构使用同一版本,并写入镜像 label `io.agentbox.<组件>.version`。Grok 以主包 `@xai-official/grok` 的版本为准(平台包的 `latest` tag 滞后);gh 取官方 apt 源当前提供的版本(该源只保留最新版)。本地 `make image` 可用 `CLAUDE_CODE_VERSION` / `CODEX_VERSION` / `GROK_VERSION` / `CCSTATUSLINE_VERSION` / `GH_VERSION` / `UV_VERSION` 覆盖单个组件;
 * 每个 CLI、uv 与 `agentbox-exec` 各占独立镜像层(`COPY --link`),单个组件更新只产生一个新层,`image update` 只需拉取该层;
 * 镜像层使用 zstd 压缩,拉取要求 Docker ≥ 23 或 containerd ≥ 1.5;
 * 当前镜像 tag 与 digest 记录在 `config.toml`,创建容器时写入 label;

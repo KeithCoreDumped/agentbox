@@ -31,7 +31,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Resolve the CLI versions once so both arches install the same ones.
+  # Resolve the component versions once so both arches install the same
+  # ones (image/resolve-versions.sh: latest upstream for every component).
   resolve:
     runs-on: ubuntu-latest
     outputs:
@@ -39,6 +40,8 @@ jobs:
       codex_version: ${{ steps.versions.outputs.codex_version }}
       grok_version: ${{ steps.versions.outputs.grok_version }}
       ccstatusline_version: ${{ steps.versions.outputs.ccstatusline_version }}
+      gh_version: ${{ steps.versions.outputs.gh_version }}
+      uv_version: ${{ steps.versions.outputs.uv_version }}
       epoch: ${{ steps.versions.outputs.epoch }}
       revision: ${{ steps.versions.outputs.revision }}
     steps:
@@ -46,13 +49,10 @@ jobs:
       - uses: docker/setup-buildx-action@v3
       - id: versions
         run: |
-          echo "claude_code_version=$(npm view @anthropic-ai/claude-code version)" >> "$GITHUB_OUTPUT"
-          echo "codex_version=$(npm view @openai/codex version)" >> "$GITHUB_OUTPUT"
-          grok=$(sed -n 's/^ARG GROK_VERSION=//p' image/Dockerfile | head -1)
-          cc=$(sed -n 's/^ARG CCSTATUSLINE_VERSION=//p' image/Dockerfile | head -1)
+          versions=$(image/resolve-versions.sh)
+          # CLAUDE_CODE_VERSION=x -> claude_code_version=x
+          awk -F= '{ print tolower($1) "=" $2 }' <<<"$versions" >> "$GITHUB_OUTPUT"
           epoch=$(tr -d '[:space:]' < environment/epoch)
-          echo "grok_version=$grok" >> "$GITHUB_OUTPUT"
-          echo "ccstatusline_version=$cc" >> "$GITHUB_OUTPUT"
           echo "epoch=$epoch" >> "$GITHUB_OUTPUT"
           env_image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/agentbox-env"
           rev=1
@@ -126,6 +126,10 @@ jobs:
           build-args: |
             CLAUDE_CODE_VERSION=${{ needs.resolve.outputs.claude_code_version }}
             CODEX_VERSION=${{ needs.resolve.outputs.codex_version }}
+            GROK_VERSION=${{ needs.resolve.outputs.grok_version }}
+            CCSTATUSLINE_VERSION=${{ needs.resolve.outputs.ccstatusline_version }}
+            GH_VERSION=${{ needs.resolve.outputs.gh_version }}
+            UV_VERSION=${{ needs.resolve.outputs.uv_version }}
             AGENTBOX_EPOCH=${{ needs.resolve.outputs.epoch }}
             AGENTBOX_REVISION=${{ needs.resolve.outputs.revision }}
           labels: |
@@ -134,6 +138,8 @@ jobs:
             io.agentbox.codex.version=${{ needs.resolve.outputs.codex_version }}
             io.agentbox.grok.version=${{ needs.resolve.outputs.grok_version }}
             io.agentbox.ccstatusline.version=${{ needs.resolve.outputs.ccstatusline_version }}
+            io.agentbox.gh.version=${{ needs.resolve.outputs.gh_version }}
+            io.agentbox.uv.version=${{ needs.resolve.outputs.uv_version }}
             io.agentbox.compat-epoch=${{ needs.resolve.outputs.epoch }}
             io.agentbox.revision=${{ needs.resolve.outputs.revision }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true,compression=zstd,force-compression=true,oci-mediatypes=true

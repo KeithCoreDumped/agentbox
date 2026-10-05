@@ -7,10 +7,15 @@ IMAGE     ?= ghcr.io/keithcoredumped/agentbox-base:dev
 # Debian apt mirror host for `make image`, e.g. mirrors.ustc.edu.cn;
 # empty keeps deb.debian.org. Baked into the image's apt sources.
 DEBIAN_MIRROR ?=
-# Claude Code / Codex CLI versions for `make image`; empty keeps the
-# Dockerfile default (latest). CI resolves and passes them explicitly.
-CLAUDE_CODE_VERSION ?=
-CODEX_VERSION       ?=
+# Component versions for `make image`; empty resolves the latest
+# upstream release via image/resolve-versions.sh, same as CI.
+CLAUDE_CODE_VERSION  ?=
+CODEX_VERSION        ?=
+GROK_VERSION         ?=
+CCSTATUSLINE_VERSION ?=
+GH_VERSION           ?=
+UV_VERSION           ?=
+export CLAUDE_CODE_VERSION CODEX_VERSION GROK_VERSION CCSTATUSLINE_VERSION GH_VERSION UV_VERSION
 
 # agentbox-exec runs inside the Linux image; build it static for the
 # container arch (OrbStack on Apple Silicon -> arm64).
@@ -34,11 +39,11 @@ build-exec:
 EPOCH ?= $(shell cat environment/epoch 2>/dev/null)
 
 image: build-exec
+	versions=$$(image/resolve-versions.sh) && \
 	docker build --platform linux/$(EXEC_GOARCH) \
 		--build-arg DEBIAN_MIRROR=$(DEBIAN_MIRROR) \
 		--build-arg AGENTBOX_EPOCH=$(EPOCH) \
-		$(if $(CLAUDE_CODE_VERSION),--build-arg CLAUDE_CODE_VERSION=$(CLAUDE_CODE_VERSION)) \
-		$(if $(CODEX_VERSION),--build-arg CODEX_VERSION=$(CODEX_VERSION)) \
+		$$(printf -- '--build-arg %s ' $$versions) \
 		-t $(IMAGE) -f image/Dockerfile .
 
 # Install layout per design 01 §1: main binary in ~/.local/bin, claude/codex/grok
