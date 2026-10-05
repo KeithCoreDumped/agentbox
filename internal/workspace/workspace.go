@@ -47,6 +47,42 @@ func GenerationName(canonicalPath, profile string, generation int) string {
 	return ContainerName(canonicalPath, profile) + "-g" + strconv.Itoa(generation)
 }
 
+// Hostname returns the display-only container hostname
+// "managed-<project>[-<profile>]" (design 02 §6). The profile is appended
+// only when it is not the default. The result is a single RFC 1123
+// label — no "." so `hostname -s` and bash \h keep the whole name. It
+// takes no part in container identity.
+func Hostname(canonicalPath, profile string) string {
+	h := "managed-" + hostLabel(Project(canonicalPath))
+	if profile != DefaultProfile {
+		h += "-" + hostLabel(profile)
+	}
+	if len(h) > 63 {
+		h = strings.TrimRight(h[:63], "-")
+	}
+	return h
+}
+
+// hostLabel maps s to [a-z0-9-] with single dashes and no leading or
+// trailing dash; empty input becomes "ws".
+func hostLabel(s string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(s) {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			b.WriteRune(r)
+			dash = false
+		} else if !dash {
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	if out := strings.Trim(b.String(), "-"); out != "" {
+		return out
+	}
+	return "ws"
+}
+
 func projectName(canonicalPath string) string {
 	name := strings.TrimRight(canonicalPath, "/")
 	if i := strings.LastIndex(name, "/"); i >= 0 {

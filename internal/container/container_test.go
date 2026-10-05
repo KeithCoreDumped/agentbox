@@ -582,14 +582,14 @@ func TestEnsureConcurrentCreatesOnce(t *testing.T) {
 
 func TestCreateArgsLayout(t *testing.T) {
 	args := createArgs(createOpts{
-		Name: "proj-managed-abc-g1", Root: "/Users/alice/src/proj", Profile: "default",
+		Name: "proj-managed-abc-g1", Hostname: "managed-proj", Root: "/Users/alice/src/proj", Profile: "default",
 		ID: "id123", ImageTag: "img:tag", Digest: "sha256:x", BaseImage: "img:tag", BaseDigest: "sha256:x",
 		RunDir: "/host/run/proj-managed-abc-g1", User: "alice", Home: "/Users/alice",
 		Generation: 1, Version: envver.Version{Epoch: 1, Revision: 2},
 	})
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
-		"create --name proj-managed-abc-g1 --init",
+		"create --name proj-managed-abc-g1 --init --hostname managed-proj",
 		"--label agentbox.managed=true",
 		"--label agentbox.schema=2",
 		"--label agentbox.generation=1",
@@ -682,6 +682,28 @@ func TestEnsureCreateIncludesGrantMount(t *testing.T) {
 	}
 	if !strings.Contains(string(calls), "--label agentbox.grants-digest=") {
 		t.Fatalf("create missing grants-digest:\n%s", calls)
+	}
+	if !strings.Contains(string(calls), "--hostname managed-fpga-proj ") {
+		t.Fatalf("create missing derived hostname:\n%s", calls)
+	}
+}
+
+func TestHostnameNotes(t *testing.T) {
+	root := "/Users/alice/src/demo-app"
+	c := Info{Labels: map[string]string{LabelWorkspace: root, LabelProfile: "work"}}
+	for _, tc := range []struct {
+		hostname string
+		stale    bool
+	}{
+		{"managed-demo-app-work", false},
+		{"3f2a9c0d1e2b", true}, // docker default: pre-feature container
+		{"managed-demo-app", true},
+	} {
+		c.Hostname = tc.hostname
+		notes := HostnameNotes(c)
+		if want := tc.stale; (len(notes) > 0) != want || (want && notes[0] != "stale-hostname") {
+			t.Errorf("HostnameNotes(%q) = %v, want stale=%v", tc.hostname, notes, tc.stale)
+		}
 	}
 }
 

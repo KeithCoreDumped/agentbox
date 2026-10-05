@@ -189,6 +189,7 @@ details: agentbox logs a1b2c3d4
 | `grok-arg-unsupported` | 调用者 argv 含 managed 会话不支持的 Grok 模式(`--leader` / `--leader-socket`、`agent serve` / `headless` / `leader`);只提示,不拦截(`02` 第 8.5 节) |
 | `grok-overlay-dropped` | 调用者设置了 `GROK_CONFIG` / `GROK_CONFIG_PATH`;managed 会话不支持 overlay,未转发,投影照常安装(`02` 第 8.5 节) |
 | `aux-protocol` | 容器内 wrapper 协议不一致,`optional` 附属文件未安装(`02` 第 8.4 节) |
+| `stale-hostname` | 容器 hostname 与推导值不一致,`agentbox recreate` 后生效(`02` 第 3、6 节)。只是外观差异,只在 `list` / `inspect` / `doctor` 显示,不作为会话提示 |
 
 每条提示含 code、一句说明与修复动作,只含名字与路径,不含值。
 
@@ -204,4 +205,4 @@ details: agentbox logs a1b2c3d4
 * **管道模式**(AionUI 等):不写 stderr,避免在协议通道旁掺入 Agentbox 输出。提示只记入日志 `notices` 字段,用户经 `agentbox list` 的 NOTE 列、`agentbox logs` 或 `logs -f` 查看;
 * `agentbox exec`、`start` 等管理命令在终端运行,直接在 stderr 输出提示。
 
-会话进行中实时显示(例如借用 Claude statusLine)需要改写用户的 statusLine 配置,侵入性过强,不采用。
+会话进行中实时显示(例如借用 Claude statusLine)需要改写用户的 statusLine 配置,侵入性过强,不采用。区分宿主与 managed 会话改由容器 hostname 承担(`02` 第 6 节):用户在 statusline 中加入显示 hostname 的部件,宿主与容器共用同一份配置。

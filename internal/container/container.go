@@ -73,6 +73,7 @@ type Info struct {
 	Name       string
 	Image      string
 	State      string // created | running | exited | ...
+	Hostname   string
 	Labels     map[string]string
 	HostMounts []homes.Mount
 	live       []LiveMount
@@ -272,9 +273,10 @@ type inspectContainer struct {
 		Status string `json:"Status"`
 	} `json:"State"`
 	Config struct {
-		Image  string            `json:"Image"`
-		Labels map[string]string `json:"Labels"`
-		Env    []string          `json:"Env"`
+		Image    string            `json:"Image"`
+		Hostname string            `json:"Hostname"`
+		Labels   map[string]string `json:"Labels"`
+		Env      []string          `json:"Env"`
 	} `json:"Config"`
 	HostConfig struct {
 		Mounts []inspectMount `json:"Mounts"`
@@ -321,6 +323,7 @@ func inspect(ids []string) ([]Info, error) {
 			Name:       strings.TrimPrefix(c.Name, "/"),
 			Image:      c.Config.Image,
 			State:      c.State.Status,
+			Hostname:   c.Config.Hostname,
 			Labels:     labels,
 			HostMounts: hostMounts(c.HostConfig.Mounts, c.HostConfig.Binds),
 			live:       liveMounts(c.Mounts, c.HostConfig.Mounts),
@@ -507,6 +510,7 @@ func prepareCreate(root, profile, imageTag string, progress io.Writer) (grants.G
 
 type createOpts struct {
 	Name       string
+	Hostname   string
 	Root       string
 	Profile    string
 	ID         string
@@ -602,7 +606,8 @@ func newCreateOpts(root, profile, id, imageTag, digest, name string, gen int, ve
 		baseDigest = digest
 	}
 	return createOpts{
-		Name: name, Root: root, Profile: profile, ID: id,
+		Name: name, Hostname: workspace.Hostname(root, profile),
+		Root: root, Profile: profile, ID: id,
 		ImageTag: imageTag, Digest: digest, RunDir: paths.RunDir(name),
 		User: user, Home: home, Grant: g, Generation: gen, Version: ver,
 		Source: source, SnapshotID: snapshot, BaseImage: base, BaseDigest: baseDigest,
@@ -816,7 +821,7 @@ func heldExecLocks(containerName string) ([]string, error) {
 }
 
 // createArgs builds the `docker create` invocation of design 02 §6:
-// --init for tini reaping, the full label set, fixed container env,
+// --init for tini reaping, the display hostname, the full label set, fixed container env,
 // workspace + run-dir bind mounts, the per-workspace HOME subpath, and
 // `sleep infinity` as the long-lived main process. Snapshot labels/env
 // from docker commit are overwritten by this explicit set.
@@ -835,6 +840,9 @@ func createArgs(o createOpts) []string {
 		digest = o.Digest
 	}
 	args := []string{"create", "--name", o.Name, "--init"}
+	if o.Hostname != "" {
+		args = append(args, "--hostname", o.Hostname)
+	}
 	labels := [][2]string{
 		{LabelManaged, "true"},
 		{LabelSchema, SchemaV2},

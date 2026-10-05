@@ -13,7 +13,7 @@
 | [04-host-state-and-logging.md](docs/design/04-host-state-and-logging.md) | host 侧状态布局、锁、执行日志与隐私 |
 | [05-aionui-integration.md](docs/design/05-aionui-integration.md) | 对 AionUI/AionCore 的实测结论及其对设计的约束 |
 
-进行中的实施计划放在 `docs/plans/`,例如 [260927-cli-permission.md](docs/plans/260927-cli-permission.md)(managed 会话审批默认)、[260927-retain-states.md](docs/plans/260927-retain-states.md)(容器环境升级与状态保留)、[260927-workspace-cli-home.md](docs/plans/260927-workspace-cli-home.md)(按 workspace 隔离容器 CLI HOME)、[260926-workspace-grants.md](docs/plans/260926-workspace-grants.md)(workspace grants 与容器内 sudo)、[260925-agent-config-passthrough.md](docs/plans/260925-agent-config-passthrough.md)(Claude/Codex 配置与附属文件透传)、[260926-grok-build.md](docs/plans/260926-grok-build.md)(Grok Build 与 Claude / Codex 对齐)、[260926-image-toolchain.md](docs/plans/260926-image-toolchain.md)(managed 镜像补齐常用工具)。
+进行中的实施计划放在 `docs/plans/`,例如 [260927-cli-permission.md](docs/plans/260927-cli-permission.md)(managed 会话审批默认)、[260927-retain-states.md](docs/plans/260927-retain-states.md)(容器环境升级与状态保留)、[260927-workspace-cli-home.md](docs/plans/260927-workspace-cli-home.md)(按 workspace 隔离容器 CLI HOME)、[261006-workspace-hostname.md](docs/plans/261006-workspace-hostname.md)(按 workspace 打标的容器 hostname)、[260926-workspace-grants.md](docs/plans/260926-workspace-grants.md)(workspace grants 与容器内 sudo)、[260925-agent-config-passthrough.md](docs/plans/260925-agent-config-passthrough.md)(Claude/Codex 配置与附属文件透传)、[260926-grok-build.md](docs/plans/260926-grok-build.md)(Grok Build 与 Claude / Codex 对齐)、[260926-image-toolchain.md](docs/plans/260926-image-toolchain.md)(managed 镜像补齐常用工具)。
 
 本版本不接管旧格式容器或状态。全新安装步骤见 [docs/install-fresh.md](docs/install-fresh.md)。
 
@@ -28,3 +28,14 @@
 managed 会话遇到配置错误会以状态码 95 退出，并提示 `agentbox config check` 或 `agentbox inspect`。未登记的目录仍运行宿主 CLI。用 `agentbox logs --last` 查看最近调用，`agentbox logs <exec-id>` 查看详情，`agentbox logs -f` 跟随 AionUI 等后台调用。
 
 每个 managed workspace 的 Claude / Codex / Grok 历史写在 Docker volume `agentbox-homes-v1` 的独立子目录里，`agentbox rm` 只删容器。`inspect` 显示卷名与子路径。旧共享 profile 卷不迁移；`agentbox recreate` 后旧历史不会出现在新容器。确认无需旧历史后，先用 `docker ps -a --filter volume=agentbox-home-<profile>` 确认没有容器引用，再运行 `docker volume rm agentbox-home-<profile>`；见 [清理步骤](docs/plans/260927-workspace-cli-home.md#5-旧共享卷清理未发布版本)。先停止相关容器；备份单个 workspace 用 `agentbox home export`，整卷用 `agentbox home backup`。`agentbox home import --replace --id ID` 可整份替换已停止 workspace 的 HOME，归档中没有的旧文件会消失，不合并。最后一个容器删除后，`docker volume prune --all` 仍可能删掉全部历史。
+
+managed 容器的 hostname 是 `managed-<project>`(非 default profile 时为 `managed-<project>-<profile>`)。在 statusline 里加一个显示 hostname 的部件，宿主会话显示真实主机名，managed 会话显示 `managed-<project>`，两边用同一份配置。此前创建的容器在 `list` / `inspect` / `doctor` 中标 `stale-hostname`，运行 `agentbox recreate` 后生效。
+
+* Claude(ccstatusline):在 ccstatusline TUI 中添加 Custom Command 部件，命令填 `hostname`;或在宿主 `~/.config/ccstatusline/settings.json` 的部件列表中加入 `{ "id": "9", "type": "custom-command", "commandPath": "hostname", "color": "red" }`(`id` 取未占用的值)。下次 exec 时自动复制进容器。
+* Codex:宿主 `~/.codex/config.toml` 的 `tui.status_line` 中加入内置条目 `"hostname"`,例如 `status_line = ["hostname", "model-with-reasoning", "context-used"]`(放在 `[tui]` 下)。
+* Grok:宿主 `~/.grok/config.toml` 中设置命令型 status line。命令型可能替换 builtin 部件，加入前请确认:
+  ```toml
+  [ui.status_line]
+  type = "command"
+  command = "hostname"
+  ```

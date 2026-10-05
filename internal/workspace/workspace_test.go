@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -64,5 +65,32 @@ func TestContainerNameRootWorkspace(t *testing.T) {
 	got := ContainerName("/", "default")
 	if !strings.HasPrefix(got, "ws-managed-") {
 		t.Fatalf("ContainerName(/) = %q", got)
+	}
+}
+
+func TestHostname(t *testing.T) {
+	label := regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	long := "/src/" + strings.Repeat("a", 40)
+	for _, tc := range []struct{ root, profile, want string }{
+		{"/src/demo-app", "default", "managed-demo-app"},
+		{"/src/Flow Scope!", "default", "managed-flow-scope"},
+		{"/src/my_workspace", "default", "managed-my-workspace"},
+		{"/src/my_proj.v2", "default", "managed-my-proj-v2"},
+		{"/src/a--__..b", "default", "managed-a-b"},
+		{"/src/proj-", "default", "managed-proj"},
+		{"/src/_-.", "default", "managed-ws"},
+		{"/", "default", "managed-ws"},
+		{"/src/proj", "Work_Box", "managed-proj-work-box"},
+		{"/src/proj", "", "managed-proj-ws"},
+		{long, "default", "managed-" + strings.Repeat("a", 32)},
+		{long, strings.Repeat("b", 21) + "-c", "managed-" + strings.Repeat("a", 32) + "-" + strings.Repeat("b", 21)},
+	} {
+		got := Hostname(tc.root, tc.profile)
+		if got != tc.want {
+			t.Errorf("Hostname(%q, %q) = %q, want %q", tc.root, tc.profile, got, tc.want)
+		}
+		if !label.MatchString(got) {
+			t.Errorf("Hostname(%q, %q) = %q is not an RFC 1123 label", tc.root, tc.profile, got)
+		}
 	}
 }

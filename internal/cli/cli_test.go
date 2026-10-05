@@ -259,6 +259,10 @@ esac
 	if !strings.Contains(out.String(), "stale-grant") {
 		t.Fatalf("grant digest mismatch must mark stale-grant:\n%s", out.String())
 	}
+	// The stub reports no Config.Hostname, as for a pre-hostname container.
+	if !strings.Contains(out.String(), "stale-hostname") {
+		t.Fatalf("missing derived hostname must mark stale-hostname:\n%s", out.String())
+	}
 }
 
 func TestListMarksGrantFileError(t *testing.T) {

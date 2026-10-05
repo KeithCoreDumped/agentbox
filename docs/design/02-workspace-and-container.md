@@ -32,9 +32,12 @@ mount source 与 target 都使用 canonical path。若用户传入的路径经 s
 workspace-id = hex(sha256("v1\0" + canonical-path + "\0" + profile-name))
 short-hash   = workspace-id[:12]
 container    = <project>-managed-<short-hash>
+hostname     = managed-<label(project)>[-<label(profile)>]   profile ≠ default 时附加
 ```
 
 `project` 取 canonical root 最后一级目录,sanitize:转换非 `[a-z0-9_.-]` 字符为 `-`、lowercase、限制 32 字符。容器名只为可读性,冲突时由 label 判定。
+
+hostname 只用于显示(statusline、shell prompt、`uname -n`),按 RFC 1123 单标签生成:`label` 把 `project` 或 profile lowercase,非 `[a-z0-9]` 字符换成 `-`,合并连续 `-`,去掉首尾 `-`,空串用 `ws`;整体截断到 63 字符并去掉尾部 `-`。不含 `.`,否则 `hostname -s` 与 bash `\h` 只显示第一段。不带 short-hash,不同路径的同名目录可能得到相同 hostname,身份仍由 label 判定。
 
 ## 4. Docker labels 是权威 metadata
 
@@ -88,6 +91,7 @@ docker ps -a --filter label=agentbox.workspace-id=<id> --format '{{json .}}'
 docker create
   --name <container>
   --init
+  --hostname <hostname>         第 3 节
   --label ...
   --user <host-uid>:<host-gid>  Linux 与 macOS 宿主
   -e HOME=<host-home>
@@ -110,6 +114,7 @@ docker create
 
 要点:
 
+* **hostname**:`managed-<project>[-<profile>]`(第 3 节),让宿主与容器共用的 statusline 配置能区分两边;不参与身份判定,不写 label,`validateCandidate` 也不校验。实际值从 `docker inspect` 的 `Config.Hostname` 读取,与推导值不符(如本功能之前创建的容器,Docker 默认用容器 ID 前 12 位)时 `list` / `inspect` / `doctor` 标 `stale-hostname`,`agentbox recreate` 后生效。snapshot 镜像携带的旧 hostname 被显式 `--hostname` 覆盖;
 * **PID 1**:`--init` 提供 tini 收割孤儿;主进程 `sleep infinity` 保持容器 running 以供 exec;
 * **运行用户**:镜像构建时删除继承的 `node` 用户、组及 `/home/node`,不设置 `USER` 或 `ENV HOME`。Linux 与 macOS 均在 create 时用 `--user <host-uid>:<host-gid>` 指定宿主用户,并以 `HOME`、`USER` 固化宿主用户名与 HOME 路径。容器内 CLI 因此以非 root 身份运行;Claude Code 在 euid=0 下拒绝 `--dangerously-skip-permissions`/`--allow-dangerously-skip-permissions` 并 exit 1,而 AionCore 固定会传后者。宿主 uid 为 0 时拒绝 manage 与 create;
 * **`/run/agentbox`** 是宿主目录 `~/.local/state/agentbox/run/<container>/` 的 bind mount,不是 tmpfs,内容随容器 stop/start 保留;`container.json` 在每次 create 与 start 前由宿主写入;
@@ -412,7 +417,7 @@ docker exec
 
 * 容器长期存在,会话退出不删除,idle 时保持 running;
 * 暂无自动 GC,用户手动 `agentbox stop/rm`;
-* `agentbox recreate [PATH]` 在维护独占锁内停止旧容器、`docker commit` 可写层、用当前 grant/create 参数创建新代并验证后再切换 active;旧代保持停止并显示 stale,需 `agentbox container remove --generation N` 显式删除。活动会话时拒绝。新增或改变的挂载会遮蔽已有文件时默认拒绝,`--allow-shadow` 显式接受。recreate 不推进 revision;
+* `agentbox recreate [PATH]` 在维护独占锁内停止旧容器、`docker commit` 可写层、用当前 grant/create 参数创建新代并验证后再切换 active;旧代保持停止并显示 stale,需 `agentbox container remove --generation N` 显式删除。活动会话时拒绝。新增或改变的挂载会遮蔽已有文件时默认拒绝,`--allow-shadow` 显式接受。recreate 不推进 revision。hostname 规则变化(`stale-hostname`)同样走普通 recreate;
 * 兼容升级(`agentbox upgrade`)保留 apt 包、`/etc`、`/usr/local`、`/opt`;跨 epoch 的 `--rebuild` 从新镜像创建新代并保留旧代。回退是 `agentbox rollback --generation N`;
 * 保留:workspace、grant 挂载源内容、`agentbox-homes-v1` 中该 workspace 的 HOME 子目录(CLI 配置与会话历史)、grant 文件;`agentbox rm` 与 `unmanage` 也不删除这份 HOME。`rm` 拒绝在仍有 stale 代时删除 active;
 * workspace 改名或移动后 hash 变化,新路径生成新容器,旧容器 label 中的路径不再存在,`agentbox list` 标记为 `orphan`,由 `agentbox rm` 清理;旧 `homes/<id>/` 成为 volume 内孤立目录,`list` / `doctor` 标 `home-orphan`,由 `agentbox home rm` 或 `home export` 处理,不自动合并;

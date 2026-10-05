@@ -5,6 +5,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/envver"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
+	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
 // ImageStale is kept for grant/image identity checks that are not
@@ -64,6 +65,16 @@ func HomeNotes(c Info) []string {
 	}
 	if err := homes.CheckWorkspaceMounts(c.HostMounts, mustHome(), c.WorkspaceID()); err != nil {
 		return []string{homes.NoteError}
+	}
+	return nil
+}
+
+// HostnameNotes reports containers whose display hostname predates or
+// differs from the derived one (design 02 §6). Cosmetic only: shown by
+// list/inspect/doctor, not as a session notice.
+func HostnameNotes(c Info) []string {
+	if c.Hostname != workspace.Hostname(c.Workspace(), c.Profile()) {
+		return []string{"stale-hostname"}
 	}
 	return nil
 }

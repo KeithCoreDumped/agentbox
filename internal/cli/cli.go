@@ -355,6 +355,7 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 			}
 			notes = append(notes, grantNotes(c)...)
 			notes = append(notes, container.HomeNotes(c)...)
+			notes = append(notes, container.HostnameNotes(c)...)
 			if note := homeNote(id); note != "" {
 				notes = append(notes, note)
 			}
@@ -380,6 +381,7 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 		}
 		notes = append(notes, grantNotes(c)...)
 		notes = append(notes, container.HomeNotes(c)...)
+		notes = append(notes, container.HostnameNotes(c)...)
 		if note := homeNote(c.WorkspaceID()); note != "" {
 			notes = append(notes, note)
 		}
@@ -548,6 +550,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 	default:
 		fmt.Fprintf(tw, "container id:\t%s\n", c.ID)
 		fmt.Fprintf(tw, "container state:\t%s\n", c.State)
+		fmt.Fprintf(tw, "hostname:\t%s\n", c.Hostname)
 		fmt.Fprintf(tw, "container image:\t%s\n", c.Image)
 		if digest := c.Labels[container.LabelImageDigest]; digest != "" {
 			fmt.Fprintf(tw, "image digest:\t%s\n", digest)
@@ -557,7 +560,10 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 		if cfgErr == nil {
 			stale = staleNote(*c, cfg, container.ImageDigest(cfg.Image.Tag))
 		}
-		if notes := joinNotes(append(append(append(stale, grantNotes(*c)...), container.HomeNotes(*c)...), pathNote(root))); notes != "" {
+		stale = append(stale, grantNotes(*c)...)
+		stale = append(stale, container.HomeNotes(*c)...)
+		stale = append(stale, container.HostnameNotes(*c)...)
+		if notes := joinNotes(append(stale, pathNote(root))); notes != "" {
 			fmt.Fprintf(tw, "notes:\t%s\n", notes)
 		}
 		layout := c.HomeLayout()

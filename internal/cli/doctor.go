@@ -613,6 +613,7 @@ func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool, hostHome 
 		}
 		d.grantWorkspace(cfg, root, path, g, gerr, c, hasContainer, imagePresent, glibc)
 	}
+	d.workspaceHostnames(entries, infos)
 
 	listing, err := os.ReadDir(paths.WorkspacesConfigDir())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -634,6 +635,22 @@ func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool, hostHome 
 			continue
 		}
 		d.warn("orphan grant file %s (no matching managed workspace)", filepath.Join(paths.WorkspacesConfigDir(), f.Name()))
+	}
+}
+
+// workspaceHostnames warns when an active container's display hostname
+// is not the derived one (design 02 §6); recreate applies it.
+func (d *doctor) workspaceHostnames(entries map[string]workspace.Entry, infos []container.Info) {
+	for root, e := range entries {
+		st, err := envstate.Load(workspace.ID(root, e.Profile))
+		if err != nil || st == nil || st.ContainerID == "" {
+			continue
+		}
+		for _, c := range infos {
+			if c.SameID(st.ContainerID) && len(container.HostnameNotes(c)) > 0 {
+				d.warn("container %s hostname %q is not %q; run `agentbox recreate` to apply it", c.Name, c.Hostname, workspace.Hostname(root, e.Profile))
+			}
+		}
 	}
 }
 
