@@ -146,8 +146,8 @@ func TestExecUsesRequestedSubdirectoryAsWorkingDirectory(t *testing.T) {
 	execArgs := filepath.Join(dockerDir, "execargs")
 	id := workspace.ID(canonicalRoot, workspace.DefaultProfile)
 	name := workspace.GenerationName(canonicalRoot, workspace.DefaultProfile, 1)
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}}}]`,
-		name, id, canonicalRoot)
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"2","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+		name, id, id, canonicalRoot, cliHostHome(t), "homes/"+id+"/home")
 	stub := fmt.Sprintf(`#!/bin/sh
 case "$1" in
   ps) printf 'cid123\n' ;;
@@ -310,7 +310,7 @@ func TestInspectShowsHomeLayout(t *testing.T) {
 	}
 	id := workspace.ID(canonical, workspace.DefaultProfile)
 	var out, errb bytes.Buffer
-	if code := Run([]string{"inspect", root}, &out, &errb); code != 0 {
+	if code := Run([]string{"status", "--details", root}, &out, &errb); code != 1 {
 		t.Fatalf("inspect exit = %d, stderr = %s", code, errb.String())
 	}
 	for _, want := range []string{
@@ -350,7 +350,7 @@ func TestInspectShowsGrant(t *testing.T) {
 	}
 
 	var out, errb bytes.Buffer
-	if code := Run([]string{"inspect", root}, &out, &errb); code != 0 {
+	if code := Run([]string{"status", "--details", root}, &out, &errb); code != 1 {
 		t.Fatalf("inspect exit = %d, stderr = %s", code, errb.String())
 	}
 	grantPath := grants.FilePath(canonical, workspace.DefaultProfile)
@@ -365,7 +365,7 @@ func TestInspectShowsGrant(t *testing.T) {
 	}
 }
 
-func TestRecreateCLI(t *testing.T) {
+func TestUpgradeCurrentDoesNotSnapshot(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
@@ -385,8 +385,8 @@ func TestRecreateCLI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.schema":"2","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
-		name, id, canonical, id, home, "homes/"+id+"/home")
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"2","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+		name, id, id, canonical, id, home, "homes/"+id+"/home")
 	stub := fmt.Sprintf(`#!/bin/sh
 dir=%q
 template=%q
@@ -405,7 +405,7 @@ case "$1" in
       /bin/sed 's/^\[//;s/\]$//' "$file"
     done
     printf ']\n' ;;
-  image) [ "$3" = "--format" ] && echo sha256:x ;;
+  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; else echo '{"io.agentbox.helper-protocol":"2"}'; fi ;;
   version) echo 27.1.0 ;;
   volume) printf '[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]\n' ;;
   run) : ;;
@@ -462,13 +462,13 @@ exit 0
 	}
 	out.Reset()
 	errb.Reset()
-	if code := Run([]string{"recreate", root}, &out, &errb); code != 0 {
+	if code := Run([]string{"upgrade", root}, &out, &errb); code != 0 {
 		t.Fatalf("recreate exit = %d, stderr = %s", code, errb.String())
 	}
-	if !strings.Contains(out.String(), "recreated") {
+	if !strings.Contains(out.String(), "upgraded") {
 		t.Fatalf("stdout = %q", out.String())
 	}
-	if !strings.Contains(errb.String(), "snapshot") {
+	if strings.Contains(errb.String(), "snapshot") {
 		t.Fatalf("stderr = %q", errb.String())
 	}
 }
@@ -490,8 +490,8 @@ func TestStatusCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	dockerDir := t.TempDir()
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Labels":{"agentbox.managed":"true","agentbox.schema":"2","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}}}]`,
-		name, id, canonical)
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"2","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+		name, id, id, canonical, cliHostHome(t), "homes/"+id+"/home")
 	stub := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\n  ps) echo cid123 ;;\n  inspect) printf '%%s\\n' '%s' ;;\nesac\n", inspect)
 	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
@@ -526,4 +526,13 @@ func cliMountFixture(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return canon
+}
+
+func cliHostHome(t *testing.T) string {
+	t.Helper()
+	_, home, err := platform.HostUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return home
 }

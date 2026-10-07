@@ -14,6 +14,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/codexbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
+	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/grokbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/logging"
@@ -153,7 +154,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	permission, permissionSource, err := grants.LoadPermission(root, profile)
 	if err != nil {
 		id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
-		fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `agentbox inspect`\ndetails: agentbox logs %s\n", err, id)
+		fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `agentbox status --details`\ndetails: agentbox logs %s\n", err, id)
 		return exitConfig
 	}
 	fullAccess := permission == grants.PermissionFull
@@ -222,12 +223,12 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	}
 
 	start := time.Now()
-	c, created, err := container.EnsureHeld(root, profile, cfg.Image.Tag, os.Stderr)
+	c, created, err := container.EnsureHeld(root, profile, cfg.Image.Ref(), os.Stderr)
 	if err != nil {
 		var grantErr *grants.FileError
 		if errors.As(err, &grantErr) {
 			id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
-			fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `agentbox inspect`\ndetails: agentbox logs %s\n", err, id)
+			fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `agentbox status --details`\ndetails: agentbox logs %s\n", err, id)
 			return exitConfig
 		}
 		logSession(sessionLog{
@@ -241,7 +242,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			root, workspace.ContainerName(root, profile), err)
 		return exitProvisioning
 	}
-	warnIfImageCLIOutdatesHost(name, cfg.Image.Tag)
+	warnIfImageCLIOutdatesHost(name, cfg.Image.Ref())
 
 	// -w must use the canonical cwd: only canonical paths exist inside
 	// the container (the workspace is mounted at its canonical path), so
@@ -319,7 +320,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 				cause = "cannot stage Grok config projection"
 			}
 			id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "provisioning", cause)
-			fmt.Fprintf(os.Stderr, "Agentbox: cannot install Grok config projection: %s\nhint: run `agentbox recreate`\ndetails: agentbox logs %s\n", cause, id)
+			fmt.Fprintf(os.Stderr, "Agentbox: cannot install Grok config projection: %s\nhint: run `agentbox upgrade`\ndetails: agentbox logs %s\n", cause, id)
 			return exitProvisioning
 		}
 		install = append(install, grokbridge.GuestFile())
@@ -330,7 +331,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	// staged markers can be dropped afterwards.
 	confirmRemove := false
 	if len(install) > 0 || len(remove) > 0 {
-		proto, perr := containerAuxProtocol(runDir, c.Name)
+		proto, perr := container.AppliedProtocol(*c)
 		switch {
 		case perr != nil:
 			if requiredAux {
@@ -342,7 +343,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		case proto != auxfiles.ProtocolVersion:
 			if requiredAux {
 				recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "provisioning", "required auxiliary file protocol mismatch")
-				fmt.Fprintf(os.Stderr, "Agentbox: required auxiliary files need container agentbox-exec protocol %d (found %d); run `agentbox recreate`\n", auxfiles.ProtocolVersion, proto)
+				fmt.Fprintf(os.Stderr, "Agentbox: required auxiliary files need a newer container helper; run `agentbox upgrade`\n")
 				return exitProvisioning
 			}
 			configWarnings = append(configWarnings, "aux protocol mismatch")
@@ -431,41 +432,10 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 func collectNotices(c container.Info, cfg config.Config, dropped []string, settingsSkipped bool, warnings []string) []logging.Notice {
 	var out []logging.Notice
 	add := func(code, message string) { out = append(out, logging.Notice{Code: code, Message: message}) }
-	wantDigest := cfg.Image.Digest
-	if wantDigest == "" {
-		wantDigest = container.ImageDigest(cfg.Image.Tag)
-	}
-	applied := container.AppliedVersion(c.WorkspaceID(), c)
-	latest := container.LatestVersion(cfg.Image.Tag)
-	for _, code := range container.UpgradeNotes(applied, latest) {
-		switch code {
-		case "upgrade":
-			add(code, "compatible in-place upgrade available; run `agentbox upgrade`")
-		case "rebuild-required":
-			add(code, "breaking environment upgrade available; run `agentbox upgrade --rebuild`")
-		case "unversioned":
-			add(code, "container image is unversioned; switching to a published environment requires `agentbox upgrade --rebuild`")
-		}
-	}
-	if container.ImageStale(c, cfg.Image.Tag, wantDigest) {
-		add("stale-image", "container image differs from config; run `agentbox upgrade` or `agentbox recreate`")
-	}
-	for _, code := range container.GrantNotes(c) {
-		if code == "grant-error" {
-			add(code, "grant file is invalid; run `agentbox inspect`")
-		} else {
-			add(code, "grant changed since container creation; run `agentbox recreate`")
-		}
-	}
-	for _, code := range container.HomeNotes(c) {
-		switch code {
-		case "legacy-shared-home":
-			add(code, "container HOME is the old shared profile volume; run `agentbox recreate` to use isolated HOME; old history will not carry over")
-		case "home-error":
-			add(code, "container HOME layout is invalid; run `agentbox doctor`")
-		default:
-			add(code, "container HOME needs attention; run `agentbox inspect`")
-		}
+	st, _ := envstate.Load(c.WorkspaceID())
+	a := container.EvaluateExisting(c.Workspace(), c.Profile(), cfg.Image.Ref(), &c, st)
+	if a.Upgrade {
+		add("upgrade", a.UpgradeHint())
 	}
 	for _, name := range dropped {
 		add("dropped-proxy", name+" points to loopback and was not forwarded")
@@ -491,7 +461,7 @@ func collectNotices(c container.Info, cfg config.Config, dropped []string, setti
 		case strings.Contains(w, "unsupported"):
 			add("codex-key-unsupported", w)
 		case strings.Contains(w, "aux protocol"):
-			add("aux-protocol", "container wrapper cannot install optional auxiliary files; run `agentbox recreate`")
+			add("aux-protocol", "container wrapper cannot install optional auxiliary files; run `agentbox upgrade`")
 		}
 	}
 	return out
@@ -568,23 +538,6 @@ func logSession(s sessionLog) {
 	_ = logging.Append(e)
 }
 
-// containerAuxProtocol returns the auxiliary-file protocol of the
-// container's own agentbox-exec, cached under the container run dir
-// (dropped on create/start, the only times the wrapper can change) so
-// only the first session after a start pays for the probe. Probe
-// failures are not cached.
-func containerAuxProtocol(runDir, containerName string) (int, error) {
-	if v, ok := auxfiles.CachedProtocol(runDir); ok {
-		return v, nil
-	}
-	v, err := container.ExecAuxProtocol(containerName)
-	if err != nil {
-		return 0, err
-	}
-	auxfiles.StoreProtocol(runDir, v)
-	return v, nil
-}
-
 func shimDepth() int {
 	n, _ := strconv.Atoi(os.Getenv("AGENTBOX_SHIM_DEPTH"))
 	return n
@@ -605,13 +558,13 @@ func shimDepth() int {
 // without docker agentbox is inert and every call resolves to the host
 // anyway, so the host answer is honest.
 func probeImageVersion(name string, argv []string, cwd string, cfg config.Config) (code int, handled bool) {
-	present, err := container.ImagePresent(cfg.Image.Tag)
+	present, err := container.ImagePresent(cfg.Image.Ref())
 	switch {
 	case errors.Is(err, container.ErrDockerNotFound):
 		return 0, false
 	case err != nil:
 		probeLog(name, argv, cwd, 0, time.Now(), "docker")
-		fmt.Fprintf(os.Stderr, "Agentbox: cannot check managed image %s: %v\n", cfg.Image.Tag, err)
+		fmt.Fprintf(os.Stderr, "Agentbox: cannot check managed image %s: %v\n", cfg.Image.Ref(), err)
 		return exitProvisioning, true
 	case !present:
 		return 0, false
@@ -619,13 +572,13 @@ func probeImageVersion(name string, argv []string, cwd string, cfg config.Config
 
 	start := time.Now()
 	runArgv := append([]string{GuestCLIDir + "/" + name}, argv[1:]...)
-	code, runErr := container.RunImage(cfg.Image.Tag, runArgv, os.Stdout, os.Stderr)
+	code, runErr := container.RunImage(cfg.Image.Ref(), runArgv, os.Stdout, os.Stderr)
 	if runErr != nil {
 		probeLog(name, argv, cwd, 0, start, "docker")
 		fmt.Fprintf(os.Stderr, "Agentbox: version probe failed: %v\n", runErr)
 		return exitProvisioning, true
 	}
-	fmt.Fprintf(os.Stderr, "agentbox: version reported from managed image %s\n", cfg.Image.Tag)
+	fmt.Fprintf(os.Stderr, "agentbox: version reported from managed image %s\n", cfg.Image.Ref())
 	errCat := ""
 	if code != 0 {
 		errCat = "cli"

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/envver"
+	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/migrate"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/release"
@@ -27,6 +29,7 @@ import (
 type UpgradeOptions struct {
 	Rebuild             bool
 	Retry               bool
+	AllowShadow         bool
 	OverwriteComponents bool
 }
 
@@ -47,16 +50,78 @@ func Upgrade(root, profile, imageTag string, opts UpgradeOptions, progress io.Wr
 		return nil, err
 	}
 	defer unlockP()
-	return upgradeLocked(root, profile, id, imageTag, opts, progress)
+	if err := envstate.Migrate(id); err != nil {
+		return nil, err
+	}
+	st, err := envstate.Load(id)
+	if err != nil {
+		return nil, err
+	}
+	if st != nil && st.Operation != nil {
+		switch st.Operation.Kind {
+		case envstate.OpUpgrade, envstate.OpRecreate, envstate.OpRebuild:
+		default:
+			return nil, pendingOperationError(st)
+		}
+	}
+	if st != nil && st.Operation != nil && st.Operation.TargetImage != "" {
+		imageTag = st.Operation.TargetImage
+	}
+	if err := RequireLocalImage(imageTag); err != nil {
+		return nil, err
+	}
+	// Freeze the local image ID for every step in this invocation and retries.
+	pinned := ImageDigest(imageTag)
+	if pinned == "" {
+		return nil, fmt.Errorf("target image missing; run `agentbox image pull`")
+	}
+	// Resolve/cache the manifest using the configured reference before pinning.
+	var man *release.Manifest
+	if st != nil && st.Operation != nil {
+		if st.Operation.Kind == envstate.OpUpgrade && st.Operation.MigrationID != "helper" {
+			man, err = manifestForRetry(st, nil)
+		}
+	} else {
+		man, err = loadRelease(imageTag)
+	}
+	if err != nil {
+		return nil, err
+	}
+	c, err := upgradeLocked(root, profile, id, pinned, opts, progress, man)
+	if err != nil {
+		return nil, err
+	}
+	st, err = envstate.Load(id)
+	if err != nil {
+		return nil, err
+	}
+	a := EvaluateExisting(root, profile, pinned, c, st)
+	if a.Recreate {
+		c, err = recreateLocked(root, profile, id, pinned, RecreateOptions{AllowShadow: opts.AllowShadow}, progress)
+	}
+	if err == nil {
+		reportRetained(id, progress)
+	}
+	return c, err
 }
 
-func upgradeLocked(root, profile, id, imageTag string, opts UpgradeOptions, progress io.Writer) (*Info, error) {
+func upgradeLocked(root, profile, id, imageTag string, opts UpgradeOptions, progress io.Writer, man *release.Manifest) (*Info, error) {
 	c, err := Find(id)
 	if err != nil {
 		return nil, err
 	}
 	if c == nil {
 		return nil, fmt.Errorf("no container for %s", root)
+	}
+	if c.HomeLayout() != homes.LayoutVersion {
+		return nil, fmt.Errorf("legacy shared HOME is not migrated; preserve its volume and follow docs/install-fresh.md")
+	}
+	p, err := AppliedProtocol(*c)
+	if err != nil {
+		return nil, err
+	}
+	if p > auxfiles.ProtocolVersion {
+		return nil, fmt.Errorf("container helper requires a newer Agentbox CLI; install a newer CLI")
 	}
 	held, err := heldExecLocks(c.Name)
 	if err != nil {
@@ -76,11 +141,22 @@ func upgradeLocked(root, profile, id, imageTag string, opts UpgradeOptions, prog
 	if st.Operation != nil {
 		switch st.Operation.Kind {
 		case envstate.OpUpgrade:
-			if !opts.Retry {
-				return nil, pendingOperationError(st)
+			opts.Retry = true
+			if st.Operation.MigrationID == "helper" {
+				if err := upgradeHelper(id, imageTag, c, st, progress); err != nil {
+					return nil, failMaintenance(id, st, nil, false, err)
+				}
+				st.Operation = nil
+				if err := envstate.Save(id, st); err != nil {
+					return nil, err
+				}
+				return c, nil
 			}
 			return retryUpgrade(root, profile, id, imageTag, *c, st, opts, progress)
+		case envstate.OpRecreate:
+			return recreateLocked(root, profile, id, imageTag, RecreateOptions{AllowShadow: opts.AllowShadow}, progress)
 		case envstate.OpRebuild:
+			st.Operation.AllowShadow = st.Operation.AllowShadow || opts.AllowShadow
 			if !opts.Rebuild {
 				return nil, pendingOperationError(st)
 			}
@@ -97,20 +173,43 @@ func upgradeLocked(root, profile, id, imageTag string, opts UpgradeOptions, prog
 	if !current.Versioned() {
 		current = c.Version()
 	}
-	man, err := loadRelease(imageTag)
-	if err != nil {
-		return nil, err
-	}
+
 	target := ImageVersion(imageTag)
 	if man != nil {
 		target = man.Version()
 	}
 
+	if !target.Versioned() && !current.Versioned() {
+		if st.BaseImageDigest != "" && st.BaseImageDigest != imageTag {
+			if !opts.Rebuild {
+				return nil, fmt.Errorf("unversioned target image changed; run `agentbox upgrade --rebuild`; old writable layer will not be merged")
+			}
+			g, err := prepareCreate(root, profile, imageTag, progress)
+			if err != nil {
+				return nil, err
+			}
+			if err := checkRecreateShadow(*c, g, root, opts.AllowShadow); err != nil {
+				return nil, err
+			}
+			return rebuildLocked(root, profile, id, imageTag, *c, st, target, opts.AllowShadow, progress)
+		}
+		if err := upgradeHelper(id, imageTag, c, st, progress); err != nil {
+			return nil, err
+		}
+		return c, nil
+	}
 	if !current.Versioned() || !target.Versioned() {
 		if !opts.Rebuild {
 			return nil, fmt.Errorf("image is %s; switching to a published GHCR environment requires `agentbox upgrade --rebuild`", envver.Unversioned)
 		}
-		return rebuildLocked(root, profile, id, imageTag, *c, st, target, progress)
+		g, err := prepareCreate(root, profile, imageTag, progress)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkRecreateShadow(*c, g, root, opts.AllowShadow); err != nil {
+			return nil, err
+		}
+		return rebuildLocked(root, profile, id, imageTag, *c, st, target, opts.AllowShadow, progress)
 	}
 	if target.Epoch < current.Epoch || (target.Epoch == current.Epoch && target.Revision < current.Revision) {
 		return nil, fmt.Errorf("target %s is behind current %s", target, current)
@@ -119,9 +218,19 @@ func upgradeLocked(root, profile, id, imageTag string, opts UpgradeOptions, prog
 		if !opts.Rebuild {
 			return nil, fmt.Errorf("breaking environment upgrade %s -> %s requires `agentbox upgrade --rebuild`", current, target)
 		}
-		return rebuildLocked(root, profile, id, imageTag, *c, st, target, progress)
+		g, err := prepareCreate(root, profile, imageTag, progress)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkRecreateShadow(*c, g, root, opts.AllowShadow); err != nil {
+			return nil, err
+		}
+		return rebuildLocked(root, profile, id, imageTag, *c, st, target, opts.AllowShadow, progress)
 	}
 	if target.Revision == current.Revision {
+		if err := upgradeHelper(id, imageTag, c, st, progress); err != nil {
+			return nil, err
+		}
 		fmt.Fprintf(progress, "agentbox: already at %s\n", current)
 		if !c.Running() {
 			if err := Start(c.ID); err != nil {
@@ -132,7 +241,7 @@ func upgradeLocked(root, profile, id, imageTag string, opts UpgradeOptions, prog
 		return c, nil
 	}
 	if man == nil {
-		return nil, fmt.Errorf("no environment manifest for %s; run `agentbox image update`", target)
+		return nil, fmt.Errorf("no environment manifest for %s; run `agentbox image pull`", target)
 	}
 	chain, err := migrate.Chain(man.Migrations, current.Revision, target.Revision)
 	if err != nil {
@@ -183,6 +292,8 @@ func runUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, m
 	} else {
 		st.Operation = &envstate.Operation{
 			Kind:                envstate.OpUpgrade,
+			TargetImage:         imageTag,
+			TargetProtocol:      auxfiles.ProtocolVersion,
 			Status:              envstate.StatusInProgress,
 			Phase:               envstate.PhaseMigrating,
 			SourceRevision:      current.Revision,
@@ -200,7 +311,7 @@ func runUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, m
 		return nil, err
 	}
 
-	exec := func(argv []string) (string, error) {
+	execStep := func(argv []string) (string, error) {
 		return execRoot(c.ID, argv)
 	}
 	copyFn := func(src, dst string) error {
@@ -212,6 +323,7 @@ func runUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, m
 		st.Operation.MigrationID = mig.ID
 		for _, step := range mig.Steps {
 			key := mig.ID + "/" + step.ID
+			fmt.Fprintf(progress, "agentbox: migration %s, step %s\n", mig.ID, step.ID)
 			st.Operation.StepID = step.ID
 			if err := envstate.Save(id, st); err != nil {
 				return nil, err
@@ -220,9 +332,23 @@ func runUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, m
 			if step.Component != "" && man.Components != nil {
 				want = man.Components[step.Component].Version
 			}
-			_, err := migrate.RunStep(step, exec, copyFn, drop, opts.OverwriteComponents, want, completed[key])
+			_, err := migrate.RunStep(step, execStep, copyFn, drop, opts.OverwriteComponents, want, completed[key])
 			if err != nil {
 				return nil, failMaintenance(id, st, nil, false, err)
+			}
+			if step.Kind == "helper" {
+				got, err := auxProtocol(exec.Command(dockerBin, "exec", c.ID, GuestExecBin, auxfiles.ProtocolFlag))
+				if err != nil {
+					return nil, failMaintenance(id, st, nil, false, err)
+				}
+				if got != auxfiles.ProtocolVersion {
+					return nil, failMaintenance(id, st, nil, false, fmt.Errorf("migrated helper is incompatible"))
+				}
+				st.HelperProtocol = got
+				if g, ok := st.Active(); ok {
+					g.HelperProtocol = got
+					st.PutGeneration(st.ActiveGeneration, g)
+				}
 			}
 			if !completed[key] {
 				completed[key] = true
@@ -242,6 +368,9 @@ func runUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, m
 		}
 		fmt.Fprintf(progress, "agentbox: migrated to e%d-r%d\n", st.CompatEpoch, st.Revision)
 	}
+	if err := upgradeHelper(id, imageTag, &c, st, progress); err != nil {
+		return nil, failMaintenance(id, st, nil, false, err)
+	}
 	st.SetApplied(target.Epoch, target.Revision)
 	st.Operation = nil
 	if err := envstate.Save(id, st); err != nil {
@@ -255,7 +384,7 @@ func runUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, m
 	return &c, nil
 }
 
-func rebuildLocked(root, profile, id, imageTag string, old Info, st *envstate.File, target envver.Version, progress io.Writer) (*Info, error) {
+func rebuildLocked(root, profile, id, imageTag string, old Info, st *envstate.File, target envver.Version, allowShadow bool, progress io.Writer) (*Info, error) {
 	if op, err := existingOperation(st, envstate.OpRebuild); err != nil {
 		return nil, err
 	} else if op != nil {
@@ -269,6 +398,8 @@ func rebuildLocked(root, profile, id, imageTag string, old Info, st *envstate.Fi
 	wasRunning := old.Running()
 	st.Operation = &envstate.Operation{
 		Kind:                envstate.OpRebuild,
+		AllowShadow:         allowShadow,
+		TargetImage:         imageTag,
 		Status:              envstate.StatusInProgress,
 		Phase:               envstate.PhaseStopping,
 		SourceGeneration:    old.Generation(),
@@ -294,6 +425,9 @@ func resumeRebuild(root, profile, id, imageTag string, old Info, st *envstate.Fi
 	target := envver.Version{Epoch: op.TargetEpoch, Revision: op.TargetRevision}
 	g, err := prepareCreate(root, profile, imageTag, progress)
 	if err != nil {
+		return nil, failMaintenance(id, st, &old, wasRunning, err)
+	}
+	if err := checkRecreateShadow(old, g, root, op.AllowShadow); err != nil {
 		return nil, failMaintenance(id, st, &old, wasRunning, err)
 	}
 
@@ -347,12 +481,7 @@ func loadRelease(imageTag string) (*release.Manifest, error) {
 	if m != nil && m.Version() == v && isPublishedBaseImage(imageTag) && releaseMatchesImage(imageTag) {
 		return m, nil
 	}
-	return &release.Manifest{
-		SchemaVersion: release.SchemaVersion,
-		CompatEpoch:   v.Epoch,
-		Revision:      v.Revision,
-		Components:    release.ComponentsFromLabels(labels),
-	}, nil
+	return nil, fmt.Errorf("local environment manifest is missing or does not match target image; run `agentbox image pull`")
 }
 
 type cachedImage struct {
@@ -392,9 +521,9 @@ func isPublishedBaseImage(ref string) bool {
 	if !strings.HasPrefix(ref, "ghcr.io/") {
 		return false
 	}
-	name := ref
-	if i := strings.LastIndexByte(ref, ':'); i >= 0 {
-		name = ref[:i]
+	name := strings.SplitN(ref, "@", 2)[0]
+	if i := strings.LastIndexByte(name, ':'); i >= 0 {
+		name = name[:i]
 	}
 	return filepath.Base(name) == "agentbox-base"
 }
@@ -407,7 +536,15 @@ func replaceHelper(containerName, srcImage, src, dest string) error {
 		dest = GuestExecBin
 	}
 	tmpName := "agentbox-helper-" + filepath.Base(containerName)
-	if _, err := runDocker("create", "--name", tmpName, srcImage, "true"); err != nil {
+	existing, err := inspectByNameOrID(tmpName)
+	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such") {
+		return fmt.Errorf("helper source lookup: %w", err)
+	}
+	if existing != nil {
+		if existing.Labels["io.agentbox.helper-source"] != containerName || existing.Labels["io.agentbox.helper-image"] != srcImage {
+			return fmt.Errorf("helper source name is occupied by an unrelated container")
+		}
+	} else if _, err := runDocker("create", "--name", tmpName, "--label", "io.agentbox.helper-source="+containerName, "--label", "io.agentbox.helper-image="+srcImage, srcImage, "true"); err != nil {
 		return fmt.Errorf("helper source: %w", err)
 	}
 	defer func() { _ = Remove(tmpName) }()
@@ -481,7 +618,18 @@ func readImageFile(ref, name string) ([]byte, error) {
 // Existing containers are not modified.
 func PullRelease(imageTag string, w io.Writer) error {
 	ref := release.EnvImageRef(imageTag)
+	v := ImageVersion(imageTag)
+	if v.Versioned() {
+		name := strings.SplitN(imageTag, "@", 2)[0]
+		if i := strings.LastIndexByte(name, ':'); i > strings.LastIndexByte(name, '/') {
+			name = name[:i]
+		}
+		ref = strings.Replace(name, "agentbox-base", "agentbox-env", 1) + ":" + v.String()
+	}
 	if err := PullImage(ref, w); err != nil {
+		if v.Versioned() {
+			return fmt.Errorf("cannot pull target environment manifest: %w", err)
+		}
 		// Unversioned/local tags have no env image; that is not fatal.
 		if !errors.Is(err, ErrDockerNotFound) {
 			fmt.Fprintf(w, "agentbox: environment manifest %s not pulled: %v\n", ref, err)
@@ -500,4 +648,59 @@ func PullRelease(imageTag string, w io.Writer) error {
 		return fmt.Errorf("environment manifest version %s does not match image %s", m.Version(), imageTag)
 	}
 	return cacheRelease(imageTag, m)
+}
+
+func upgradeHelper(id, image string, c *Info, st *envstate.File, progress io.Writer) error {
+	p, err := AppliedProtocol(*c)
+	if err != nil {
+		return err
+	}
+	if p > auxfiles.ProtocolVersion {
+		return fmt.Errorf("container helper requires a newer CLI; install a newer Agentbox CLI")
+	}
+	if p == auxfiles.ProtocolVersion {
+		if st.Operation != nil && st.Operation.MigrationID == "helper" {
+			st.Operation = nil
+		}
+		st.HelperProtocol = p
+		if g, ok := st.Active(); ok {
+			g.HelperProtocol = p
+			st.PutGeneration(st.ActiveGeneration, g)
+		}
+		return envstate.Save(id, st)
+	}
+	if st.Operation == nil {
+		st.Operation = &envstate.Operation{Kind: envstate.OpUpgrade, Status: envstate.StatusInProgress, Phase: envstate.PhaseMigrating, MigrationID: "helper", TargetImage: image, TargetProtocol: auxfiles.ProtocolVersion}
+		if err := envstate.Save(id, st); err != nil {
+			return err
+		}
+	}
+	standalone := st.Operation.MigrationID == "helper"
+	if !c.Running() {
+		if err := Start(c.ID); err != nil {
+			return failMaintenance(id, st, nil, false, err)
+		}
+		c.State = "running"
+	}
+	if err := replaceHelper(c.Name, image, GuestExecBin, GuestExecBin); err != nil {
+		return failMaintenance(id, st, nil, false, err)
+	}
+	// Verify the installed binary after the migration (never during evaluation).
+	got, err := auxProtocol(exec.Command(dockerBin, "exec", c.ID, GuestExecBin, auxfiles.ProtocolFlag))
+	if err != nil {
+		return failMaintenance(id, st, nil, false, err)
+	}
+	if got != auxfiles.ProtocolVersion {
+		return failMaintenance(id, st, nil, false, fmt.Errorf("installed helper verification failed"))
+	}
+	st.HelperProtocol = got
+	if g, ok := st.Active(); ok {
+		g.HelperProtocol = got
+		st.PutGeneration(st.ActiveGeneration, g)
+	}
+	if standalone {
+		st.Operation = nil
+	}
+	fmt.Fprintln(progress, "agentbox: helper upgraded in the existing container")
+	return envstate.Save(id, st)
 }

@@ -226,7 +226,7 @@ agentbox image pull          # 预热镜像,避免首个会话超时
 4. 版本探测规则。
 5. 取消机制:容器内 wrapper、flock、reaper。
 6. 分别验证 Claude、Codex、Grok。
-7. 并发锁、`doctor` / `list` / `inspect`。
+7. 并发锁、`doctor` / `list` / `status --details`。
 
 ---
 
@@ -245,7 +245,7 @@ GUI、AionUI fork、ACP proxy、remote nodes、workspace sync、multi-host migra
 * **host 降级**:若用户手动把宿主 CLI 降到比镜像更旧的版本,AionUI 可能向宿主会话传入其不支持的 flag。
 * **首次 pull**:镜像未预热时首个会话可能超过 AionUI 的启动超时,需先 `agentbox image pull`。
 * **挂载宿主二进制**:镜像 glibc(trixie 2.41)低于宿主时,grant 挂载的宿主二进制可能无法运行;macOS 宿主的原生二进制无法在容器内运行(`02` 第 15.5 节)。
-* **容器内安装随兼容升级保留**:经 `sudo` 安装的依赖在 `upgrade` 与 snapshot `recreate` 后仍在;跨 epoch 需显式 `--rebuild`。修改 grant 挂载列表必须 recreate(`02` 第 15.4 节)。
+* **容器内安装随兼容升级保留**:经 `sudo` 安装的依赖在 `upgrade` 与 snapshot `upgrade` 后仍在;跨 epoch 需显式 `--rebuild`。修改 grant 挂载列表必须 recreate(`02` 第 15.4 节)。
 * **设备仅限 Linux**:macOS 上 Docker 运行在虚拟机内,宿主设备无法经 grant 传入。
 * **容器内嵌套沙箱**:不安装 bubblewrap / socat,不放宽 Docker 默认 seccomp / AppArmor。容器即隔离边界;CLI 内层沙箱(bwrap)不可用。Codex 配置桥写入 `sandbox_mode=danger-full-access`;调用者仍可用 `--sandbox` 改回 `workspace-write`,shell 命令会因 bwrap 失败。
 * **审批起始默认**:Agentbox 写入各 CLI 配置,不插模式 flag。调用者自带 `--settings` 时 Claude 的 bypass 默认也不写入。管道/AionUI 下 `permission = "ask"` 的审批提示无人应答。

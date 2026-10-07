@@ -13,12 +13,13 @@ import (
 	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
+	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/envver"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
 // SchemaVersion is the only supported environment-state schema.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // Operation kinds persisted while maintenance is in flight.
 const (
@@ -28,6 +29,7 @@ const (
 	OpRebuild  = "rebuild"
 	OpRollback = "rollback"
 	OpRemove   = "remove"
+	OpReset    = "reset"
 )
 
 // Operation status values.
@@ -48,6 +50,7 @@ const (
 
 // File is one workspace's environment state.
 type File struct {
+	HelperProtocol   int                   `json:"helperProtocol"`
 	SchemaVersion    int                   `json:"schemaVersion"`
 	CompatEpoch      int                   `json:"compatEpoch"`
 	Revision         int                   `json:"revision"`
@@ -62,6 +65,7 @@ type File struct {
 
 // Generation is one retained or active container generation.
 type Generation struct {
+	HelperProtocol  int    `json:"helperProtocol"`
 	ContainerID     string `json:"containerId"`
 	Name            string `json:"name"`
 	RunDir          string `json:"runDir"`
@@ -93,8 +97,11 @@ type Operation struct {
 	CompletedSteps       []string        `json:"completedSteps,omitempty"`
 	Error                string          `json:"error,omitempty"`
 	OldRunning           bool            `json:"oldRunning"`
+	AllowShadow          bool            `json:"allowShadow,omitempty"`
 	OverwriteComponents  bool            `json:"overwriteComponents,omitempty"`
 	TargetManifestDigest string          `json:"targetManifestDigest,omitempty"`
+	TargetImage          string          `json:"targetImage,omitempty"`
+	TargetProtocol       int             `json:"targetProtocol,omitempty"`
 	TargetManifest       json.RawMessage `json:"targetManifest,omitempty"`
 }
 
@@ -271,6 +278,12 @@ func Load(workspaceID string) (*File, error) {
 	if err := json.Unmarshal(data, &f); err != nil {
 		return nil, &OldFormatError{Path: path, Reason: "cannot parse state file"}
 	}
+	if f.SchemaVersion > SchemaVersion {
+		return nil, fmt.Errorf("state schema is newer than this CLI; install a newer Agentbox CLI")
+	}
+	if f.SchemaVersion == 1 {
+		return nil, fmt.Errorf("management metadata requires migration; run `agentbox upgrade` (metadata is backed up first)")
+	}
 	if f.SchemaVersion != SchemaVersion {
 		reason := fmt.Sprintf("schemaVersion %d is not supported", f.SchemaVersion)
 		if f.SchemaVersion == 0 {
@@ -284,10 +297,35 @@ func Load(workspaceID string) (*File, error) {
 	return &f, nil
 }
 
+// LoadReferences reads a state file of any schema this CLI understands
+// (including one still awaiting migration) for image-reference checks
+// only. It never migrates or writes. Unknown or newer files return an
+// error so callers can treat their references conservatively.
+func LoadReferences(workspaceID string) (*File, error) {
+	data, err := os.ReadFile(paths.EnvStateFile(workspaceID))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var f File
+	if err := json.Unmarshal(data, &f); err != nil {
+		return nil, err
+	}
+	if f.SchemaVersion != 1 && f.SchemaVersion != SchemaVersion {
+		return nil, fmt.Errorf("state schema %d is not readable by this CLI", f.SchemaVersion)
+	}
+	return &f, nil
+}
+
 // Save writes f atomically.
 func Save(workspaceID string, f *File) error {
 	if f == nil {
 		return fmt.Errorf("envstate: nil file")
+	}
+	if f.SchemaVersion > SchemaVersion {
+		return fmt.Errorf("state schema is newer than this CLI; install a newer Agentbox CLI")
 	}
 	f.SchemaVersion = SchemaVersion
 	if f.Generations == nil {
@@ -325,4 +363,37 @@ func Remove(workspaceID string) error {
 		return nil
 	}
 	return err
+}
+
+// Migrate upgrades supported post-fresh-install metadata, preserving a backup.
+// The caller must hold the workspace maintenance and provisioning locks.
+func Migrate(id string) error {
+	path := paths.EnvStateFile(id)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var f File
+	if err := json.Unmarshal(data, &f); err != nil {
+		return err
+	}
+	if f.HelperProtocol > auxfiles.ProtocolVersion {
+		return fmt.Errorf("container helper requires a newer Agentbox CLI; install a newer CLI")
+	}
+	if f.SchemaVersion == SchemaVersion {
+		return nil
+	}
+	if f.SchemaVersion > SchemaVersion {
+		return fmt.Errorf("state schema is newer than this CLI; install a newer Agentbox CLI")
+	}
+	if f.SchemaVersion != 1 {
+		return &OldFormatError{Path: path, Reason: "pre-fresh-install metadata cannot be migrated"}
+	}
+	if err := atomicfile.Write(path+".schema1.backup", data, 0600); err != nil {
+		return err
+	}
+	return Save(id, &f)
 }

@@ -276,7 +276,22 @@ func Template() (string, error) {
 	}
 	return "# Agentbox configuration. Uncomment a setting to override its built-in default.\n" +
 		"# Lists replace their complete built-in list. Compatible image updates use `agentbox upgrade`;\n" +
-		"# grant/create-option changes use `agentbox recreate` (writable layer is kept).\n" +
+		"# grant/create-option changes use `agentbox upgrade` (writable layer is kept).\n" +
 		"# Other settings apply on the next invocation. files.optional defaults to false.\n" +
 		"# " + strings.ReplaceAll(strings.TrimSuffix(b.String(), "\n"), "\n", "\n# ") + "\n", nil
+}
+
+// Ref returns a configured immutable digest when present, otherwise the tag.
+func (i Image) Ref() string {
+	if i.Digest != "" {
+		if strings.Contains(i.Digest, "@") {
+			return i.Digest
+		}
+		name := i.Tag
+		if n := strings.LastIndex(name, ":"); n > strings.LastIndex(name, "/") {
+			name = name[:n]
+		}
+		return name + "@" + i.Digest
+	}
+	return i.Tag
 }

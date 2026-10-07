@@ -32,21 +32,20 @@ Usage:
   agentbox manage [PATH]      mark PATH (default: cwd) as a managed workspace
   agentbox unmanage [PATH]    remove managed state (containers kept)
   agentbox list               list managed workspaces and containers
-  agentbox status [PATH]      show applied vs latest environment version
-  agentbox inspect [PATH]     show workspace/container details
+  agentbox status [PATH] [--details]  show usability, changes and next steps
   agentbox start [PATH]       create or start the workspace container
   agentbox stop [PATH]        stop the workspace container
   agentbox rm [PATH]          remove the active container (no stale generations)
-  agentbox recreate [PATH] [--allow-shadow]
-                              snapshot-recreate with current create options
-  agentbox upgrade [PATH] [--rebuild|--retry|--overwrite-components]
-                              compatible migration, or --rebuild across epochs
+  agentbox upgrade [PATH|--all] [--rebuild] [--allow-shadow] [--overwrite-components]
+                              apply non-destructive maintenance
+  agentbox reset [PATH] [--allow-shadow]
+                              create a fresh generation, retaining the previous one
   agentbox rollback --generation N [PATH]
                               switch back to a retained generation
-  agentbox container remove --generation N [PATH]
-                              delete a non-active generation
+  agentbox prune [PATH|--all] [--keep N | --generation N]
+                              explicitly delete retained generations and snapshots
   agentbox exec [PATH] -- CMD run a command inside the workspace container
-  agentbox image pull|update  pull the managed image and environment manifest
+  agentbox image pull  pull the managed image and environment manifest
   agentbox config init|path|show|check  manage and validate configuration
   agentbox grant init [PATH]   create a workspace grant template
   agentbox logs               show execution logs
@@ -82,22 +81,20 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdUpgrade(args[1:], stdout, stderr)
 	case "rollback":
 		return cmdRollback(args[1:], stdout, stderr)
-	case "container":
-		return cmdContainer(args[1:], stdout, stderr)
+	case "prune":
+		return cmdPrune(args[1:], stdout, stderr)
 	case "start":
 		return cmdStart(args[1:], stdout, stderr)
 	case "stop":
 		return cmdStop(args[1:], stdout, stderr)
 	case "rm":
 		return cmdRm(args[1:], stdout, stderr)
-	case "recreate":
-		return cmdRecreate(args[1:], stdout, stderr)
+	case "reset":
+		return cmdReset(args[1:], stdout, stderr)
 	case "exec":
 		return cmdExec(args[1:], stdout, stderr)
 	case "image":
 		return cmdImage(args[1:], stdout, stderr)
-	case "inspect":
-		return cmdInspect(args[1:], stdout, stderr)
 	case "doctor":
 		return cmdDoctor(args[1:], stdout, stderr)
 	case "config":
@@ -128,7 +125,7 @@ func configFailure(err error, root string, stderr io.Writer) int {
 	id := session.NewExecID()
 	cat := "config"
 	_ = logging.Append(logging.Event{Event: "reject", CLI: "agentbox", Mode: "managed", Reason: "management-command", Workspace: root, ExecID: id, Error: err.Error(), ErrorCategory: &cat})
-	fmt.Fprintf(stderr, "Agentbox: config error: %v\nhint: run `agentbox config check` or `agentbox inspect`\ndetails: agentbox logs %s\n", err, id)
+	fmt.Fprintf(stderr, "Agentbox: config error: %v\nhint: run `agentbox config check` or `agentbox status --details`\ndetails: agentbox logs %s\n", err, id)
 	return 95
 }
 
@@ -174,6 +171,15 @@ func cmdManage(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	if st, err := envstate.Load(workspace.ID(canonical, workspace.DefaultProfile)); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	} else if st != nil {
+		if err := container.CheckWritable(workspace.ID(canonical, workspace.DefaultProfile)); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
 	created, err := workspace.Manage(canonical, workspace.DefaultProfile)
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: cannot update workspace state: %v\n", err)
@@ -202,7 +208,7 @@ func cmdManage(args []string, stdout, stderr io.Writer) int {
 		} else {
 			fmt.Fprintf(stdout, "grant: %d mounts, %d devices, digest %s\n", len(summary.Grant.Mounts), len(summary.Grant.Devices), summary.Digest)
 			if c, err := container.Find(workspace.ID(canonical, workspace.DefaultProfile)); err == nil && c != nil && c.GrantsDigest() != summary.Digest {
-				fmt.Fprintln(stdout, "stale-grant: run `agentbox recreate` to apply the grant")
+				fmt.Fprintln(stdout, "stale-grant: run `agentbox upgrade` to apply the grant")
 			}
 		}
 	}
@@ -235,6 +241,15 @@ func cmdUnmanage(args []string, stdout, stderr io.Writer) int {
 		key = abs
 	}
 
+	if st, err := envstate.Load(workspace.ID(key, workspace.DefaultProfile)); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	} else if st != nil {
+		if err := container.CheckWritable(workspace.ID(key, workspace.DefaultProfile)); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
 	removed, err := workspace.Unmanage(key)
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: cannot update workspace state: %v\n", err)
@@ -253,7 +268,7 @@ func cmdUnmanage(args []string, stdout, stderr io.Writer) int {
 // leftover agentbox containers whose workspace was unmanaged (design
 // 04 §2) or whose path no longer exists (design 02 §11). A container
 // whose image label no longer matches the configured image is marked
-// `stale` — after `agentbox image update` it must be removed so the next
+// `stale` — after `agentbox image pull` it must be removed so the next
 // call recreates it (design 02 §5).
 func cmdList(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
@@ -283,8 +298,8 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 	// `:dev` updated by `agentbox image pull`) still mark older
 	// containers stale; "" when docker/the image is unavailable, in
 	// which case only the tag comparison applies.
-	currentDigest := container.ImageDigest(cfg.Image.Tag)
-	homeEntries, _ := container.ListHomeEntries(cfg.Image.Tag)
+	currentDigest := container.ImageDigest(cfg.Image.Ref())
+	homeEntries, _ := container.ListHomeEntries(cfg.Image.Ref())
 	homeByID := map[string]homes.Entry{}
 	registryProfiles := map[string]string{}
 	referencedHomes := map[string]bool{}
@@ -409,19 +424,19 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 
 // staleNote reports "stale" when the container's recorded image no
 // longer matches the configured image (design 02 §5). The tag label is
-// compared with cfg.Image.Tag; the digest label is compared with the
+// compared with cfg.Image.Ref(); the digest label is compared with the
 // configured digest, or — when unset — with the digest the tag resolves
 // to locally right now, so repulling the same tag still stales older
 // containers.
 func staleNote(c container.Info, cfg config.Config, currentDigest string) []string {
 	applied := container.AppliedVersion(c.WorkspaceID(), c)
-	latest := container.LatestVersion(cfg.Image.Tag)
+	latest := container.LatestVersion(cfg.Image.Ref())
 	notes := container.UpgradeNotes(applied, latest)
 	want := cfg.Image.Digest
 	if want == "" {
 		want = currentDigest
 	}
-	if container.ImageStale(c, cfg.Image.Tag, want) {
+	if container.ImageStale(c, cfg.Image.Ref(), want) {
 		notes = append(notes, "stale")
 	}
 	return notes
@@ -430,7 +445,7 @@ func staleNote(c container.Info, cfg config.Config, currentDigest string) []stri
 // grantNotes compares the container's recorded grant digest with the
 // current file (design 02 §15.4). A missing label is the empty digest.
 // "stale-grant" stays distinct from the image "stale" so the user knows
-// `agentbox recreate` (not `image update`) is the fix.
+// `agentbox upgrade` (not `image update`) is the fix.
 func grantNotes(c container.Info) []string {
 	return container.GrantNotes(c)
 }
@@ -472,7 +487,7 @@ func pathNote(path string) string {
 	return ""
 }
 
-// cmdInspect implements `agentbox inspect [PATH]`: workspace identity
+// cmdInspect implements `agentbox status --details [PATH]`: workspace identity
 // and registry data plus the live container state discovered via labels
 // (design 02 §§3–4, 04 §3).
 func cmdInspect(args []string, stdout, stderr io.Writer) int {
@@ -507,7 +522,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(tw, "container name:\t%s\n", displayName)
 	fmt.Fprintf(tw, "run dir:\t%s\n", paths.RunDir(displayName))
-	fmt.Fprintf(tw, "configured image:\t%s\n", cfg.Image.Tag)
+	fmt.Fprintf(tw, "configured image:\t%s\n", cfg.Image.Ref())
 	if cfgErr != nil {
 		fmt.Fprintf(tw, "config error:\t%v\n", cfgErr)
 	}
@@ -556,12 +571,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(tw, "image digest:\t%s\n", digest)
 		}
 		fmt.Fprintf(tw, "effective digest:\t%s\n", c.GrantsDigest())
-		var stale []string
-		if cfgErr == nil {
-			stale = staleNote(*c, cfg, container.ImageDigest(cfg.Image.Tag))
-		}
-		stale = append(stale, grantNotes(*c)...)
-		stale = append(stale, container.HomeNotes(*c)...)
+		stale := container.HomeNotes(*c)
 		stale = append(stale, container.HostnameNotes(*c)...)
 		if notes := joinNotes(append(stale, pathNote(root))); notes != "" {
 			fmt.Fprintf(tw, "notes:\t%s\n", notes)
@@ -633,7 +643,7 @@ func cmdStart(args []string, stdout, stderr io.Writer) int {
 	if cfgErr != nil {
 		return configFailure(cfgErr, root, stderr)
 	}
-	c, created, err := container.Ensure(root, entry.Profile, cfg.Image.Tag, stderr)
+	c, created, err := container.StartWorkspace(root, entry.Profile, cfg.Image.Ref(), stderr)
 	if err != nil {
 		var grantErr *grants.FileError
 		if errors.As(err, &grantErr) {
@@ -645,9 +655,6 @@ func cmdStart(args []string, stdout, stderr io.Writer) int {
 	if c == nil {
 		fmt.Fprintf(stderr, "Agentbox: failed to start container\n")
 		return 1
-	}
-	for _, note := range append(staleNote(*c, cfg, container.ImageDigest(cfg.Image.Tag)), grantNotes(*c)...) {
-		fmt.Fprintf(stderr, "agentbox: %s: run `agentbox recreate`\n", note)
 	}
 	if created {
 		fmt.Fprintf(stdout, "created and started %s\n", c.Name)
@@ -662,6 +669,10 @@ func cmdStop(args []string, stdout, stderr io.Writer) int {
 	root, _, entry, err := resolveManaged(args)
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
+		return 1
+	}
+	if err := container.CheckWritable(workspace.ID(root, entry.Profile)); err != nil {
+		fmt.Fprintln(stderr, err)
 		return 1
 	}
 	c, err := container.Find(workspace.ID(root, entry.Profile))
@@ -706,50 +717,6 @@ func cmdRm(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// cmdRecreate implements `agentbox recreate [PATH]` (design 02 §11):
-// refuse while a session holds an exec lock, warn that sudo-installed
-// packages will be lost, then rm and create under the current grant.
-func cmdRecreate(args []string, stdout, stderr io.Writer) int {
-	allowShadow := false
-	var pathArgs []string
-	for _, a := range args {
-		switch a {
-		case "--allow-shadow":
-			allowShadow = true
-		default:
-			pathArgs = append(pathArgs, a)
-		}
-	}
-	root, _, entry, err := resolveManaged(pathArgs)
-	if err != nil {
-		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
-		return 1
-	}
-	cfg, cfgErr := config.Load()
-	if cfgErr != nil {
-		return configFailure(cfgErr, root, stderr)
-	}
-	c, err := container.RecreateOpts(root, entry.Profile, cfg.Image.Tag, container.RecreateOptions{AllowShadow: allowShadow}, stderr)
-	if err != nil {
-		var grantErr *grants.FileError
-		if errors.As(err, &grantErr) {
-			return configFailure(err, root, stderr)
-		}
-		if errors.Is(err, container.ErrActiveExec) {
-			fmt.Fprintf(stderr, "Agentbox: %v\n", err)
-			return 1
-		}
-		fmt.Fprintf(stderr, "Agentbox: failed to recreate container: %v\n", err)
-		return 1
-	}
-	if c == nil {
-		fmt.Fprintf(stderr, "Agentbox: failed to recreate container\n")
-		return 1
-	}
-	fmt.Fprintf(stdout, "recreated %s\n", c.Name)
-	return 0
-}
-
 // cmdExec implements `agentbox exec [PATH] -- CMD [ARGS...]`: provision
 // the workspace container, then run CMD inside it with the session env
 // whitelist (design 03 §§1–2). Provisioning failures exit 92 so they are
@@ -782,7 +749,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return 92
 	}
 	defer unlock()
-	c, _, err := container.EnsureHeld(root, entry.Profile, cfg.Image.Tag, stderr)
+	c, _, err := container.EnsureHeld(root, entry.Profile, cfg.Image.Ref(), stderr)
 	if err != nil {
 		var grantErr *grants.FileError
 		if errors.As(err, &grantErr) {
@@ -793,9 +760,6 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 			root, workspace.ContainerName(root, entry.Profile), err)
 		return 92
 	}
-	for _, note := range append(staleNote(*c, cfg, container.ImageDigest(cfg.Image.Tag)), grantNotes(*c)...) {
-		fmt.Fprintf(stderr, "agentbox: %s: run `agentbox recreate`\n", note)
-	}
 	code, err := session.Exec(*c, session.NewExecID(), execCwd, args[sep+1:], os.Environ(), cfg.Session.EnvPassthrough, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
@@ -804,13 +768,13 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-// cmdImage implements `agentbox image pull|update` (design 02 §5). pull
+// cmdImage implements `agentbox image pull` (design 02 §5). pull
 // pre-warms the managed image so the first session cannot hit AionCore's
 // startup timeout. update repulls the tag; digest comparisons mark
 // existing containers stale without recreating them automatically.
 func cmdImage(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 1 {
-		fmt.Fprintf(stderr, "Agentbox: usage: agentbox image pull|update\n")
+		fmt.Fprintf(stderr, "Agentbox: usage: agentbox image pull\n")
 		return 2
 	}
 	cfg, err := config.Load()
@@ -818,18 +782,18 @@ func cmdImage(args []string, stdout, stderr io.Writer) int {
 		return configFailure(err, "", stderr)
 	}
 	switch args[0] {
-	case "pull", "update":
-		if err := container.PullImage(cfg.Image.Tag, stdout); err != nil {
+	case "pull":
+		if err := container.PullImage(cfg.Image.Ref(), stdout); err != nil {
 			fmt.Fprintf(stderr, "Agentbox: image pull failed: %v\n", err)
 			return 1
 		}
-		if err := container.PullRelease(cfg.Image.Tag, stdout); err != nil {
+		if err := container.PullRelease(cfg.Image.Ref(), stdout); err != nil {
 			fmt.Fprintf(stderr, "Agentbox: environment manifest: %v\n", err)
 			return 1
 		}
 		return 0
 	default:
-		fmt.Fprintf(stderr, "Agentbox: \"image %s\" is not yet implemented\n", args[0])
+		fmt.Fprintf(stderr, "Agentbox: unknown image command %q\n", args[0])
 		return 90
 	}
 }

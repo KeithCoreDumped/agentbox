@@ -34,3 +34,5 @@ func TryLockShared(path string) (func() error, bool, error) {
 func TryLockFile(path string) (*os.File, bool, error) {
 	return nil, false, errUnsupported
 }
+
+func Held(path string) (bool, error) { return false, errUnsupported }

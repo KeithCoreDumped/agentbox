@@ -16,6 +16,10 @@ on:
       - image/**
       - environment/**
       - cmd/agentbox-exec/**
+      - internal/homes/**
+      - internal/paths/**
+      - internal/platform/**
+      - internal/auxfiles/**
       - go.mod
       - go.sum
       - .github/workflows/image.yml
@@ -101,9 +105,11 @@ jobs:
 
       # The Dockerfile selects bin/agentbox-exec-${TARGETARCH}.
       - name: Build agentbox-exec
+        id: helper
         run: |
           CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.arch }} \
             go build -o bin/agentbox-exec-${{ matrix.arch }} ./cmd/agentbox-exec
+          echo "protocol=$(go run ./internal/auxfiles/protocol)" >> "$GITHUB_OUTPUT"
 
       # GHCR image names must be lowercase.
       - name: Image name
@@ -138,6 +144,8 @@ jobs:
             CCSTATUSLINE_VERSION=${{ needs.resolve.outputs.ccstatusline_version }}
             GH_VERSION=${{ needs.resolve.outputs.gh_version }}
             UV_VERSION=${{ needs.resolve.outputs.uv_version }}
+            AGENTBOX_HELPER_PROTOCOL=${{ steps.helper.outputs.protocol }}
+            AGENTBOX_COMMIT=${{ github.sha }}
             AGENTBOX_EPOCH=${{ needs.resolve.outputs.epoch }}
             AGENTBOX_REVISION=${{ needs.resolve.outputs.revision }}
           labels: |
@@ -153,6 +161,15 @@ jobs:
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true,compression=zstd,force-compression=true,oci-mediatypes=true
           cache-from: type=gha,scope=image-${{ matrix.arch }}
           cache-to: type=gha,scope=image-${{ matrix.arch }},mode=max
+
+      - name: Verify published helper protocol
+        run: |
+          ref="$IMAGE@${{ steps.build.outputs.digest }}"
+          docker pull "$ref"
+          label=$(docker image inspect --format '{{index .Config.Labels "io.agentbox.helper-protocol"}}' "$ref")
+          reported=$(docker run --rm "$ref" /usr/local/bin/agentbox-exec --aux-protocol)
+          test "$label" = "${{ steps.helper.outputs.protocol }}"
+          test "$reported" = "$label"
 
       - name: Export digest
         run: |

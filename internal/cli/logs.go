@@ -276,7 +276,7 @@ func logAdvice(e logging.Event) string {
 		switch *e.ErrorCategory {
 		case "config":
 			if strings.Contains(e.Error, "workspace grant") || strings.Contains(e.Error, "/workspaces/") {
-				return "run `agentbox inspect` and fix the workspace grant"
+				return "run `agentbox status --details` and fix the workspace grant"
 			}
 			if strings.Contains(e.Error, "Codex") || strings.Contains(e.Error, "/.codex/") || strings.Contains(e.Error, "profile-based provider") {
 				return "run `agentbox doctor` and fix host Codex config"
@@ -292,13 +292,13 @@ func logAdvice(e logging.Event) string {
 	for _, n := range e.Notices {
 		switch n.Code {
 		case "stale-grant", "stale-image", "aux-protocol":
-			return "run `agentbox recreate`"
+			return "run `agentbox upgrade`"
 		case "legacy-shared-home":
-			return "run `agentbox recreate` to use isolated HOME; old history will not carry over"
+			return "run `agentbox upgrade` to use isolated HOME; old history will not carry over"
 		case "home-error":
 			return "run `agentbox doctor`"
 		case "grant-error":
-			return "run `agentbox inspect`"
+			return "run `agentbox status --details`"
 		case "statusline-dropped":
 			if strings.Contains(n.Message, "ui.status_line") {
 				return "review host Grok config"

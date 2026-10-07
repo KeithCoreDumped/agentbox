@@ -73,3 +73,19 @@ func ReadSnapshot(runDir string) (Snapshot, error) {
 	}
 	return s, nil
 }
+
+// ReplacedMounts lists bind sources whose identity changed since container creation.
+func ReplacedMounts(runDir string) []string {
+	snap, err := ReadSnapshot(runDir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, m := range snap.Mounts {
+		dev, ino, err := FileIdent(m.Path)
+		if err != nil || dev != m.Dev || ino != m.Inode {
+			out = append(out, m.Path)
+		}
+	}
+	return out
+}

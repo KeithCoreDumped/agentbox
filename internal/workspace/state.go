@@ -3,6 +3,7 @@ package workspace
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -126,6 +127,12 @@ func readStore() (*storeFile, error) {
 	var s storeFile
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, err
+	}
+	if s.SchemaVersion > storeSchemaVersion {
+		return nil, fmt.Errorf("workspace registry schema is newer than this CLI; install a newer Agentbox CLI")
+	}
+	if s.SchemaVersion != storeSchemaVersion {
+		return nil, fmt.Errorf("unsupported workspace registry schema; see docs/install-fresh.md")
 	}
 	if s.Workspaces == nil {
 		s.Workspaces = map[string]Entry{}

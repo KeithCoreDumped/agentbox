@@ -52,7 +52,7 @@ func TestLogsReadRotatedFiles(t *testing.T) {
 func TestLogAdviceConfigSources(t *testing.T) {
 	cat := "config"
 	for _, tc := range []struct{ message, want string }{
-		{"workspace grant: /tmp/workspaces/project.toml: unknown key mounts", "agentbox inspect"},
+		{"workspace grant: /tmp/workspaces/project.toml: unknown key mounts", "agentbox status --details"},
 		{"/tmp/codex/config.toml selects a profile; profile-based provider switching is not supported", "agentbox doctor"},
 		{"cannot parse /home/alice/.grok/config.toml:1:1 as TOML", "agentbox doctor"},
 		{"/tmp/agentbox/config.toml:2: unknown key image.tagg", "agentbox config check"},
@@ -72,8 +72,8 @@ func TestLogAdviceConfigSources(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ code, want string }{
-		{"aux-protocol", "agentbox recreate"},
-		{"grant-error", "agentbox inspect"},
+		{"aux-protocol", "agentbox upgrade"},
+		{"grant-error", "agentbox status --details"},
 		{"dropped-proxy", "proxy"},
 		{"grok-key-unsupported", "Grok config"},
 		{"grok-overlay-dropped", "Grok config"},

@@ -1,6 +1,6 @@
 GO        ?= go
 MODULE    := github.com/KeithCoreDumped/agentbox
-VERSION   ?= dev
+VERSION   ?= $(shell git describe --always --dirty)
 LDFLAGS   := -X $(MODULE)/internal/cli.version=$(VERSION)
 BIN       := bin
 IMAGE     ?= ghcr.io/keithcoredumped/agentbox-base:dev
@@ -36,12 +36,17 @@ build-exec:
 	CGO_ENABLED=0 GOOS=$(EXEC_GOOS) GOARCH=$(EXEC_GOARCH) \
 		$(GO) build -o $(BIN)/agentbox-exec-$(EXEC_GOARCH) ./cmd/agentbox-exec
 
+HELPER_PROTOCOL = $(shell $(GO) run ./internal/auxfiles/protocol)
+SOURCE_COMMIT = $(shell git rev-parse HEAD)
+
 EPOCH ?= $(shell cat environment/epoch 2>/dev/null)
 
 image: build-exec
 	versions=$$(image/resolve-versions.sh) && \
 	docker build --platform linux/$(EXEC_GOARCH) \
 		--build-arg DEBIAN_MIRROR=$(DEBIAN_MIRROR) \
+		--build-arg AGENTBOX_HELPER_PROTOCOL=$(HELPER_PROTOCOL) \
+		--build-arg AGENTBOX_COMMIT=$(SOURCE_COMMIT) \
 		--build-arg AGENTBOX_EPOCH=$(EPOCH) \
 		$$(printf -- '--build-arg %s ' $$versions) \
 		-t $(IMAGE) -f image/Dockerfile .

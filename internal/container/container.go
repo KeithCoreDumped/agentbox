@@ -70,10 +70,16 @@ var ErrDockerNotFound = errors.New("docker CLI not found in PATH")
 // Info is one agentbox container discovered via docker inspect.
 type Info struct {
 	ID         string
+	ImageID    string
 	Name       string
 	Image      string
 	State      string // created | running | exited | ...
 	Hostname   string
+	User       *string
+	Init       *bool
+	Env        []string
+	Devices    *[]inspectDevice
+	GroupAdd   []string
 	Labels     map[string]string
 	HostMounts []homes.Mount
 	live       []LiveMount
@@ -267,9 +273,10 @@ func psIDs(filters ...string) ([]string, error) {
 // inspectContainer mirrors the fields agentbox needs from
 // `docker inspect` output.
 type inspectContainer struct {
-	ID    string `json:"Id"`
-	Name  string `json:"Name"` // docker reports names with a leading "/"
-	State struct {
+	ID      string `json:"Id"`
+	ImageID string `json:"Image"`
+	Name    string `json:"Name"` // docker reports names with a leading "/"
+	State   struct {
 		Status string `json:"Status"`
 	} `json:"State"`
 	Config struct {
@@ -277,12 +284,22 @@ type inspectContainer struct {
 		Hostname string            `json:"Hostname"`
 		Labels   map[string]string `json:"Labels"`
 		Env      []string          `json:"Env"`
+		User     *string           `json:"User"`
 	} `json:"Config"`
 	HostConfig struct {
-		Mounts []inspectMount `json:"Mounts"`
-		Binds  []string       `json:"Binds"`
+		Init     *bool            `json:"Init"`
+		Devices  *[]inspectDevice `json:"Devices"`
+		GroupAdd []string         `json:"GroupAdd"`
+		Mounts   []inspectMount   `json:"Mounts"`
+		Binds    []string         `json:"Binds"`
 	} `json:"HostConfig"`
 	Mounts []inspectLiveMount `json:"Mounts"`
+}
+
+type inspectDevice struct {
+	PathOnHost        string
+	PathInContainer   string
+	CgroupPermissions string
 }
 
 type inspectLiveMount struct {
@@ -291,6 +308,7 @@ type inspectLiveMount struct {
 	Source      string `json:"Source"`
 	Destination string `json:"Destination"`
 	Mode        string `json:"Mode"`
+	RW          *bool  `json:"RW"`
 }
 
 type inspectMount struct {
@@ -320,11 +338,13 @@ func inspect(ids []string) ([]Info, error) {
 			labels = map[string]string{}
 		}
 		infos = append(infos, Info{
-			ID:         c.ID,
-			Name:       strings.TrimPrefix(c.Name, "/"),
-			Image:      c.Config.Image,
-			State:      c.State.Status,
-			Hostname:   c.Config.Hostname,
+			ID:       c.ID,
+			ImageID:  c.ImageID,
+			Name:     strings.TrimPrefix(c.Name, "/"),
+			Image:    c.Config.Image,
+			State:    c.State.Status,
+			Hostname: c.Config.Hostname,
+			User:     c.Config.User, Init: c.HostConfig.Init, Env: c.Config.Env, Devices: c.HostConfig.Devices, GroupAdd: c.HostConfig.GroupAdd,
 			Labels:     labels,
 			HostMounts: hostMounts(c.HostConfig.Mounts, c.HostConfig.Binds),
 			live:       liveMounts(c.Mounts, c.HostConfig.Mounts),
@@ -354,6 +374,39 @@ func hostMounts(raw []inspectMount, binds []string) []homes.Mount {
 	return out
 }
 
+// deviceGroups lists the supplementary groups granted devices need. The
+// host user's primary GID is already the container user's group.
+func deviceGroups(devs []grants.Device) []int {
+	primaryGID := os.Getgid()
+	seen := map[int]bool{}
+	var out []int
+	for _, d := range devs {
+		if d.GID <= 0 || d.GID == primaryGID || seen[d.GID] {
+			continue
+		}
+		seen[d.GID] = true
+		out = append(out, d.GID)
+	}
+	return out
+}
+
+// liveMode reduces Docker's Mode (which may carry SELinux or
+// propagation options such as "z" or "ro,z") to ro/rw, preferring RW.
+func liveMode(m inspectLiveMount) string {
+	if m.RW != nil {
+		if *m.RW {
+			return "rw"
+		}
+		return "ro"
+	}
+	for _, opt := range strings.Split(m.Mode, ",") {
+		if opt == "ro" {
+			return "ro"
+		}
+	}
+	return "rw"
+}
+
 func liveMounts(live []inspectLiveMount, host []inspectMount) []LiveMount {
 	if len(live) > 0 {
 		out := make([]LiveMount, 0, len(live))
@@ -373,13 +426,18 @@ func liveMounts(live []inspectLiveMount, host []inspectMount) []LiveMount {
 					}
 				}
 			}
-			out = append(out, LiveMount{Type: m.Type, Source: source, Destination: m.Destination, Mode: m.Mode})
+			out = append(out, LiveMount{Type: m.Type, Source: source, Destination: m.Destination, Mode: liveMode(m)})
 		}
 		return out
 	}
 	out := make([]LiveMount, 0, len(host))
 	for _, m := range host {
-		out = append(out, LiveMount{Type: m.Type, Source: m.Source, Destination: m.Target})
+		out = append(out, LiveMount{Type: m.Type, Source: m.Source, Destination: m.Target, Mode: func() string {
+			if m.ReadOnly {
+				return "ro"
+			}
+			return "rw"
+		}()})
 	}
 	return out
 }
@@ -454,13 +512,6 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 		return nil, false, err
 	}
 	if st != nil && st.BlocksSessions() {
-		if st.Operation != nil && st.Operation.Kind == envstate.OpCreate {
-			g, err := prepareCreate(root, profile, imageTag, progress)
-			if err != nil {
-				return nil, false, err
-			}
-			return createFirst(root, profile, id, imageTag, g, st, progress)
-		}
 		return nil, false, pendingOperationError(st)
 	}
 	c, err := Find(id)
@@ -468,14 +519,17 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 		return nil, false, err
 	}
 	if c != nil {
+		assessment := EvaluateExisting(root, profile, imageTag, c, st)
+		if assessment.Blocked {
+			return nil, false, fmt.Errorf("%s", assessment.Messages())
+		}
+		if assessment.Upgrade {
+			fmt.Fprintln(progress, "agentbox: "+assessment.UpgradeHint())
+		}
 		if err := checkExistingHome(*c, id); err != nil {
 			return nil, false, err
 		}
-		if c.HomeLayout() == homes.LayoutVersion {
-			if err := statWorkspaceHome(root, profile, id, imageTag); err != nil {
-				return nil, false, err
-			}
-		}
+
 		if c.Running() {
 			startReaper(c.Name, progress)
 			return c, false, nil
@@ -518,30 +572,31 @@ func prepareCreate(root, profile, imageTag string, progress io.Writer) (grants.G
 	if err != nil {
 		return grants.Grant{}, fmt.Errorf("workspace grant: %w", err)
 	}
-	if err := ensureImage(imageTag, progress); err != nil {
+	if err := RequireLocalImage(imageTag); err != nil {
 		return grants.Grant{}, err
 	}
 	return g, nil
 }
 
 type createOpts struct {
-	Name       string
-	Hostname   string
-	Root       string
-	Profile    string
-	ID         string
-	ImageTag   string
-	Digest     string
-	RunDir     string
-	User       string
-	Home       string
-	Grant      grants.Grant
-	Generation int
-	Version    envver.Version
-	Source     string
-	SnapshotID string
-	BaseImage  string
-	BaseDigest string
+	Name           string
+	Hostname       string
+	Root           string
+	Profile        string
+	ID             string
+	ImageTag       string
+	Digest         string
+	RunDir         string
+	User           string
+	Home           string
+	Grant          grants.Grant
+	Generation     int
+	Version        envver.Version
+	Source         string
+	SnapshotID     string
+	BaseImage      string
+	BaseDigest     string
+	HelperProtocol int
 }
 
 func createFirst(root, profile, id, imageTag string, g grants.Grant, st *envstate.File, progress io.Writer) (*Info, bool, error) {
@@ -558,6 +613,7 @@ func createFirst(root, profile, id, imageTag string, g grants.Grant, st *envstat
 	name := workspace.GenerationName(root, profile, gen)
 	st.Operation = &envstate.Operation{
 		Kind:                envstate.OpCreate,
+		TargetImage:         imageTag,
 		Status:              envstate.StatusInProgress,
 		Phase:               envstate.PhaseCreating,
 		CandidateGeneration: gen,
@@ -631,6 +687,9 @@ func newCreateOpts(root, profile, id, imageTag, digest, name string, gen int, ve
 }
 
 func createGeneration(o createOpts, progress io.Writer) (*Info, error) {
+	if o.HelperProtocol == 0 {
+		o.HelperProtocol, _ = ImageAuxProtocol(o.ImageTag)
+	}
 	if err := ensureWorkspaceHome(o.Root, o.Profile, o.ID, o.ImageTag); err != nil {
 		return nil, err
 	}
@@ -763,6 +822,14 @@ func validateCandidate(c Info, o createOpts) error {
 }
 
 func commitActive(id string, st *envstate.File, gen int, c *Info, o createOpts) error {
+	proto := o.HelperProtocol
+	if proto == 0 {
+		proto, _ = strconv.Atoi(c.Labels[LabelHelperProtocol])
+	}
+	if o.SnapshotID != "" {
+		proto = st.HelperProtocol
+	}
+	st.HelperProtocol = proto
 	st.CompatEpoch = o.Version.Epoch
 	st.Revision = o.Version.Revision
 	st.ContainerID = c.ID
@@ -779,6 +846,7 @@ func commitActive(id string, st *envstate.File, gen int, c *Info, o createOpts) 
 		st.NextAlloc = gen + 1
 	}
 	st.PutGeneration(gen, envstate.Generation{
+		HelperProtocol:  proto,
 		ContainerID:     c.ID,
 		Name:            c.Name,
 		RunDir:          o.RunDir,
@@ -823,15 +891,13 @@ func heldExecLocks(containerName string) ([]string, error) {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
-		unlock, acquired, err := fslock.TryLock(path)
+		busy, err := fslock.Held(path)
 		if err != nil {
 			return nil, err
 		}
-		if !acquired {
+		if busy {
 			held = append(held, e.Name())
-			continue
 		}
-		_ = unlock()
 	}
 	return held, nil
 }
@@ -861,6 +927,7 @@ func createArgs(o createOpts) []string {
 	}
 	labels := [][2]string{
 		{LabelManaged, "true"},
+		{LabelHelperProtocol, strconv.Itoa(o.HelperProtocol)},
 		{LabelSchema, SchemaV2},
 		{LabelWorkspace, o.Root},
 		{LabelWorkspaceID, o.ID},
@@ -910,15 +977,11 @@ func createArgs(o createOpts) []string {
 		}
 		args = append(args, "-v", spec)
 	}
-	primaryGID := os.Getgid()
-	seenGID := map[int]bool{}
 	for _, d := range o.Grant.Devices {
 		args = append(args, "--device", d.Path)
-		if d.GID == primaryGID || seenGID[d.GID] {
-			continue
-		}
-		seenGID[d.GID] = true
-		args = append(args, "--group-add", strconv.Itoa(d.GID))
+	}
+	for _, gid := range deviceGroups(o.Grant.Devices) {
+		args = append(args, "--group-add", strconv.Itoa(gid))
 	}
 	image := o.ImageTag
 	if o.SnapshotID != "" {
@@ -1070,20 +1133,29 @@ func ImageCLIVersion(image, cliPath string) (string, error) {
 // invocation — what a pre-protocol wrapper answers to --aux-protocol.
 const wrapperUsageExit = 90
 
-// ImageAuxProtocol returns the auxiliary-file protocol printed by
-// `agentbox-exec --aux-protocol` in a throwaway container of image
-// (`agentbox doctor`, design 02 §8.4). 0 means the wrapper predates the
-// flag (an old image); any other failure is an error.
+// Helper compatibility is read from image labels and applied envstate.
+const LabelHelperProtocol = "io.agentbox.helper-protocol"
+const LabelCommit = "org.opencontainers.image.revision"
+
 func ImageAuxProtocol(image string) (int, error) {
-	return auxProtocol(exec.Command(dockerBin, "run", "--rm", image, GuestExecBin, auxfiles.ProtocolFlag))
+	labels, err := ImageLabels(image)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := strconv.Atoi(labels[LabelHelperProtocol])
+	return n, nil
 }
 
-// ExecAuxProtocol is ImageAuxProtocol against the running container
-// itself, so it reports the wrapper sessions will actually use — a
-// stale container keeps its old wrapper after `agentbox image update`
-// retags the image (design 02 §§5, 8.4).
+// ExecAuxProtocol reads applied metadata without executing the helper.
 func ExecAuxProtocol(nameOrID string) (int, error) {
-	return auxProtocol(exec.Command(dockerBin, "exec", nameOrID, GuestExecBin, auxfiles.ProtocolFlag))
+	c, err := inspectByNameOrID(nameOrID)
+	if err != nil {
+		return 0, err
+	}
+	if c == nil {
+		return 0, fmt.Errorf("container missing")
+	}
+	return AppliedProtocol(*c)
 }
 
 func auxProtocol(cmd *exec.Cmd) (int, error) {
@@ -1216,7 +1288,7 @@ func LatestVersion(imageTag string) envver.Version {
 // Commit snapshots a container's filesystem as a new image and returns
 // the image ID.
 func Commit(nameOrID string) (string, error) {
-	out, err := runDocker("commit", nameOrID)
+	out, err := runDocker("commit", "--change", "LABEL io.agentbox.snapshot=true", nameOrID)
 	if err != nil {
 		return "", err
 	}
@@ -1232,7 +1304,7 @@ func RemoveImage(id string) error {
 	if id == "" {
 		return nil
 	}
-	_, err := runDocker("image", "rm", "-f", id)
+	_, err := runDocker("image", "rm", id)
 	return err
 }
 
@@ -1335,4 +1407,65 @@ func DockerExitCause(code int, stderrSample, stdoutSample string) string {
 		}
 	}
 	return ""
+}
+
+// StartWorkspace is the explicit provisioning recovery entry point.
+func StartWorkspace(root, profile, image string, w io.Writer) (*Info, bool, error) {
+	if profile == "" {
+		profile = workspace.DefaultProfile
+	}
+	id := workspace.ID(root, profile)
+	unlock, err := LockExclusive(id)
+	if err != nil {
+		return nil, false, err
+	}
+	defer unlock()
+	provision, err := lockProvision(id)
+	if err != nil {
+		return nil, false, err
+	}
+	defer provision()
+	st, err := envstate.Load(id)
+	if err != nil {
+		return nil, false, err
+	}
+	if st != nil && st.Operation != nil {
+		if st.Operation.Kind != envstate.OpCreate {
+			return nil, false, pendingOperationError(st)
+		}
+		if st.Operation.TargetImage != "" {
+			image = st.Operation.TargetImage
+		}
+		g, err := prepareCreate(root, profile, image, w)
+		if err != nil {
+			return nil, false, err
+		}
+		return createFirst(root, profile, id, image, g, st, w)
+	}
+	return ensureLocked(root, profile, id, image, w)
+}
+
+// CheckWritable refuses writes driven by an older helper contract or schema.
+func CheckWritable(id string) error {
+	st, err := envstate.Load(id)
+	if err != nil {
+		return err
+	}
+	if st != nil && st.HelperProtocol > auxfiles.ProtocolVersion {
+		return fmt.Errorf("container helper requires a newer Agentbox CLI; install a newer CLI")
+	}
+	c, err := Find(id)
+	if err != nil {
+		return err
+	}
+	if c != nil {
+		p, err := AppliedProtocol(*c)
+		if err != nil {
+			return err
+		}
+		if p > auxfiles.ProtocolVersion {
+			return fmt.Errorf("container helper requires a newer Agentbox CLI; install a newer CLI")
+		}
+	}
+	return nil
 }

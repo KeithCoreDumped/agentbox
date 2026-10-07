@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
@@ -372,7 +373,7 @@ func setupManaged(t *testing.T, h *helperEnv) (ws, canonical, id, name, stubDir 
 dir="` + stubDir + `"
 case "$1" in
   ps) [ -f "$dir/created" ] && echo "cid123" ;;
-  image) : ;;
+  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; else echo '{"io.agentbox.helper-protocol":"2"}'; fi ;;
   version) echo "27.1.0" ;;
   volume)
     printf '%s\n' '[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]' ;;
@@ -1040,8 +1041,8 @@ func TestManagedAuxRemoveConfirmed(t *testing.T) {
 		t.Fatalf("marker not dropped after confirmed remove: %v", err)
 	}
 	probes, _ := os.ReadFile(filepath.Join(stubDir, "auxprobes"))
-	if n := strings.Count(string(probes), "probe"); n != 1 {
-		t.Fatalf("container probed %d times; want 1 (cached)", n)
+	if n := strings.Count(string(probes), "probe"); n != 0 {
+		t.Fatalf("container probed %d times; want no runtime probe", n)
 	}
 }
 
@@ -1050,28 +1051,29 @@ func TestManagedAuxRemoveConfirmed(t *testing.T) {
 // for a later session instead of being lost (design 02 §8.4).
 func TestManagedAuxOldWrapperKeepsMarker(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
-	ws, _, _, name, stubDir := setupManaged(t, &h)
+	ws, _, id, name, _ := setupManaged(t, &h)
 	hostFile := writeAuxConfig(t, &h)
+	if _, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
 	runDir := filepath.Join(h.home, "state", "agentbox", "run", name)
-	if err := os.WriteFile(filepath.Join(stubDir, "auxold"), nil, 0o600); err != nil {
+	t.Setenv("XDG_STATE_HOME", filepath.Join(h.home, "state"))
+	st, err := envstate.Load(id)
+	if err != nil {
 		t.Fatal(err)
 	}
-
-	_, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"})
-	if code != 0 || strings.Contains(stderr, "aux protocol") {
-		t.Fatalf("exit %d, unexpected pipe warning: %s", code, stderr)
-	}
-	if data, err := os.ReadFile(h.logFile()); err != nil || !strings.Contains(string(data), "aux-protocol") {
-		t.Fatalf("missing old-wrapper notice in log: %s (%v)", data, err)
+	st.HelperProtocol = 1
+	if err := envstate.Save(id, st); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.Remove(hostFile); err != nil {
 		t.Fatal(err)
 	}
-	if _, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"}); code != 0 {
-		t.Fatalf("exit %d, stderr %s", code, stderr)
+	if _, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"}); code == 0 || !strings.Contains(stderr, "agentbox upgrade") {
+		t.Fatalf("old helper session: %d %s", code, stderr)
 	}
 	if _, err := os.Stat(auxMarker(t, runDir)); err != nil {
-		t.Fatalf("remove marker lost behind an old wrapper: %v", err)
+		t.Fatalf("installed marker lost on refused session: %v", err)
 	}
 }
 

@@ -2,8 +2,13 @@ package container
 
 import (
 	"fmt"
+	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"io"
 	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
@@ -28,6 +33,9 @@ func Rollback(root, profile string, generation int, progress io.Writer) (*Info, 
 	}
 	defer unlockP()
 
+	if err := CheckWritable(id); err != nil {
+		return nil, err
+	}
 	st, err := envstate.Load(id)
 	if err != nil {
 		return nil, err
@@ -57,6 +65,18 @@ func Rollback(root, profile string, generation int, progress io.Writer) (*Info, 
 		return nil, fmt.Errorf("generation %d container %s is missing", generation, target.ContainerID)
 	}
 	dest := infos[0]
+	if target.HelperProtocol > auxfiles.ProtocolVersion || protocolFromLabels(dest.Labels) > auxfiles.ProtocolVersion {
+		return nil, fmt.Errorf("generation helper requires a newer Agentbox CLI; install a newer CLI")
+	}
+	if current, err := Find(id); err != nil {
+		return nil, err
+	} else if current != nil {
+		if held, err := heldExecLocks(current.Name); err != nil {
+			return nil, err
+		} else if len(held) > 0 {
+			return nil, ErrActiveExec
+		}
+	}
 	current, _ := Find(id)
 	wasRunning := current != nil && current.Running()
 	if op == nil {
@@ -83,6 +103,7 @@ func Rollback(root, profile string, generation int, progress io.Writer) (*Info, 
 	if err := Start(dest.ID); err != nil {
 		return nil, failMaintenance(id, st, current, wasRunning, err)
 	}
+	st.HelperProtocol = target.HelperProtocol
 	st.ActiveGeneration = generation
 	st.ContainerID = dest.ID
 	st.CompatEpoch = target.CompatEpoch
@@ -115,6 +136,9 @@ func RemoveGeneration(root, profile string, generation int, progress io.Writer) 
 	}
 	defer unlockP()
 
+	if err := CheckWritable(id); err != nil {
+		return err
+	}
 	st, err := envstate.Load(id)
 	if err != nil {
 		return err
@@ -122,35 +146,186 @@ func RemoveGeneration(root, profile string, generation int, progress io.Writer) 
 	if st == nil {
 		return fmt.Errorf("no environment state for %s", root)
 	}
+	return removeGenerationLocked(id, st, generation, progress)
+}
+
+// Prune explicitly collects retained generations, newest first for --keep.
+func Prune(root, profile string, keep, generation int, w io.Writer) error {
+	if profile == "" {
+		profile = workspace.DefaultProfile
+	}
+	id := workspace.ID(root, profile)
+	unlock, err := LockExclusive(id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	unlockP, err := lockProvision(id)
+	if err != nil {
+		return err
+	}
+	defer unlockP()
+	if err := CheckWritable(id); err != nil {
+		return err
+	}
+	st, err := envstate.Load(id)
+	if err != nil {
+		return err
+	}
+	if st == nil {
+		return fmt.Errorf("no environment state for %s", root)
+	}
+	if c, err := Find(id); err != nil {
+		return err
+	} else if c != nil {
+		if held, err := heldExecLocks(c.Name); err != nil {
+			return err
+		} else if len(held) > 0 {
+			return ErrActiveExec
+		}
+	}
+	if st.HelperProtocol > auxfiles.ProtocolVersion {
+		return fmt.Errorf("container helper requires a newer Agentbox CLI; install a newer CLI")
+	}
+	if st.Operation != nil {
+		if st.Operation.Kind != envstate.OpRemove {
+			return pendingOperationError(st)
+		}
+		if generation != st.Operation.TargetGeneration {
+			return pendingOperationError(st)
+		}
+	}
+	if generation > 0 {
+		return removeGenerationLocked(id, st, generation, w)
+	}
+	var gens []int
+	for k := range st.Generations {
+		n, _ := strconv.Atoi(k)
+		if n != st.ActiveGeneration {
+			gens = append(gens, n)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(gens)))
+	if keep > len(gens) {
+		keep = len(gens)
+	}
+	for _, n := range gens[keep:] {
+		if err := removeGenerationLocked(id, st, n, w); err != nil {
+			return err
+		}
+	}
+	return pruneOrphanSnapshots(id, w)
+}
+func removeGenerationLocked(id string, st *envstate.File, generation int, w io.Writer) error {
 	if generation == st.ActiveGeneration {
-		return fmt.Errorf("refusing to delete the active container (generation %d)", generation)
+		return fmt.Errorf("refusing to delete active generation %d", generation)
+	}
+	if st.Operation != nil && (st.Operation.Kind != envstate.OpRemove || st.Operation.TargetGeneration != generation) {
+		return pendingOperationError(st)
 	}
 	g, ok := st.Generation(generation)
 	if !ok {
 		return fmt.Errorf("generation %d is not recorded", generation)
 	}
-	if g.ContainerID != "" {
-		_ = Stop(g.ContainerID)
-		if err := Remove(g.ContainerID); err != nil {
+	if st.Operation == nil {
+		st.Operation = &envstate.Operation{Kind: envstate.OpRemove, Status: envstate.StatusInProgress, Phase: envstate.PhaseStopping, TargetGeneration: generation}
+		if err := envstate.Save(id, st); err != nil {
 			return err
 		}
 	}
-	if g.RunDir != "" {
-		_ = os.RemoveAll(g.RunDir)
-	} else if g.Name != "" {
-		_ = os.RemoveAll(paths.RunDir(g.Name))
+	fail := func(err error) error { return failMaintenance(id, st, nil, false, err) }
+	if g.ContainerID != "" {
+		c, err := inspectByNameOrID(g.ContainerID)
+		if err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such") {
+			return fail(err)
+		}
+		if c != nil {
+			if c.WorkspaceID() != id || c.Generation() != generation || c.Labels[LabelManaged] != "true" {
+				return fail(fmt.Errorf("refusing to delete container outside this managed generation"))
+			}
+			if held, err := heldExecLocks(c.Name); err != nil {
+				return fail(err)
+			} else if len(held) > 0 {
+				return fail(ErrActiveExec)
+			}
+			if err := Remove(c.ID); err != nil {
+				return fail(err)
+			}
+		}
 	}
-	snap := g.SnapshotImageID
+	if g.Name != "" {
+		if filepath.Base(g.Name) != g.Name || g.Name == "." || g.Name == ".." {
+			return fail(fmt.Errorf("invalid managed generation name"))
+		}
+		expected := paths.RunDir(g.Name)
+		if g.RunDir != "" && g.RunDir != expected {
+			return fail(fmt.Errorf("generation run directory is outside managed container directory"))
+		}
+		if err := os.RemoveAll(expected); err != nil {
+			return fail(err)
+		}
+	}
+	if snap := g.SnapshotImageID; snap != "" {
+		protected, err := snapshotProtected(id, generation, snap)
+		if err != nil {
+			return fail(err)
+		}
+		if !protected {
+			if err := RemoveImage(snap); err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such image") {
+				if !dependentImageError(err) {
+					return fail(err)
+				}
+				fmt.Fprintf(w, "agentbox: snapshot %s is a parent of a newer snapshot; kept for a later `agentbox prune`\n", snap)
+			}
+		}
+	}
 	st.DeleteGeneration(generation)
+	st.Operation = nil
 	if err := envstate.Save(id, st); err != nil {
 		return err
 	}
-	if snap != "" && !st.SnapshotReferenced(snap) {
-		_ = RemoveImage(snap)
-	}
-	fmt.Fprintf(progress, "agentbox: removed generation %d; HOME, workspace and grants were not deleted\n", generation)
-	fmt.Fprintf(progress, "agentbox: CLI history is kept in %s; %s\n", homes.VolumeName, homes.PruneWarning)
+	fmt.Fprintf(w, "agentbox: pruned generation %d; HOME history, workspace and grants are retained\n", generation)
 	return nil
+}
+func snapshotProtected(id string, generation int, snap string) (bool, error) {
+	infos, err := List()
+	if err != nil {
+		return false, err
+	}
+	for _, c := range infos {
+		if c.Image == snap || c.ImageID == snap || c.SnapshotImage() == snap {
+			return true, nil
+		}
+	}
+	files, err := filepath.Glob(filepath.Join(paths.StateDir(), "environments", "*.json"))
+	if err != nil {
+		return false, err
+	}
+	for _, file := range files {
+		other := strings.TrimSuffix(filepath.Base(file), ".json")
+		// Another workspace may still await schema migration or come from
+		// a newer CLI; read its references without migrating, and keep
+		// the snapshot when they cannot be read.
+		st, err := envstate.LoadReferences(other)
+		if err != nil {
+			return true, nil
+		}
+		if st == nil {
+			continue
+		}
+		for k, g := range st.Generations {
+			if other == id && k == strconv.Itoa(generation) {
+				continue
+			}
+			if g.SnapshotImageID == snap || g.BaseImageDigest == snap {
+				return true, nil
+			}
+		}
+		if st.Operation != nil && (st.Operation.SnapshotImageID == snap || st.Operation.TargetImage == snap) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // RemoveActive removes the active container when it is the only generation.
@@ -170,6 +345,9 @@ func RemoveActive(root, profile string, progress io.Writer) error {
 	}
 	defer unlockP()
 
+	if err := CheckWritable(id); err != nil {
+		return err
+	}
 	st, err := envstate.Load(id)
 	if err != nil {
 		return err
@@ -178,10 +356,13 @@ func RemoveActive(root, profile string, progress io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if st != nil && st.Operation != nil {
+		return pendingOperationError(st)
+	}
 	if st != nil {
 		for k := range st.Generations {
 			if k != fmt.Sprintf("%d", st.ActiveGeneration) {
-				return fmt.Errorf("stale generations remain; remove them with `agentbox container remove --generation N` before `agentbox rm`")
+				return fmt.Errorf("stale generations remain; remove them with `agentbox prune --generation N` before `agentbox rm`")
 			}
 		}
 	}
@@ -203,4 +384,11 @@ func RemoveActive(root, profile string, progress io.Writer) error {
 	_ = envstate.Remove(id)
 	fmt.Fprintf(progress, "agentbox: CLI history is kept in %s; %s\n", homes.VolumeName, homes.PruneWarning)
 	return nil
+}
+
+// dependentImageError reports the classic image store refusing to delete
+// a snapshot that a later commit was layered on. The snapshot stays
+// labelled and is pruned once its children are gone.
+func dependentImageError(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "dependent child images")
 }

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -19,7 +20,6 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/codexbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
-	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/grokbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
@@ -178,14 +178,16 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	// 2. Managed image present locally.
 	d.begin("Image")
 	imagePresent := false
-	switch present, err := container.ImagePresent(cfg.Image.Tag); {
+	switch present, err := container.ImagePresent(cfg.Image.Ref()); {
 	case err != nil:
-		d.fail("%s: %v", cfg.Image.Tag, err)
+		d.fail("%s: %v", cfg.Image.Ref(), err)
 	case !present:
-		d.fail("%s not present; run `agentbox image pull`", cfg.Image.Tag)
+		// Existing containers stay usable; workspaces that need the image
+		// are reported as blocked by the shared assessment below.
+		d.warn("%s not present; run `agentbox image pull`", cfg.Image.Ref())
 	default:
 		imagePresent = true
-		d.ok("%s present", cfg.Image.Tag)
+		d.ok("%s present", cfg.Image.Ref())
 	}
 
 	// 3. Shim dir on PATH, and ahead of every real CLI it shadows.
@@ -214,17 +216,17 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	// 4–8. Per CLI: host binary, image-vs-host version (design 01 §8),
 	// then credentials and projected settings. Values are never printed.
 	d.begin("Claude")
-	d.hostCLI("claude", hostPath["claude"], imagePresent, cfg.Image.Tag)
+	d.hostCLI("claude", hostPath["claude"], imagePresent, cfg.Image.Ref())
 	d.claudeCredentials()
-	d.claudeSettings(cfg, imagePresent)
+	d.claudeSettings(cfg)
 
 	d.begin("Codex")
-	d.hostCLI("codex", hostPath["codex"], imagePresent, cfg.Image.Tag)
+	d.hostCLI("codex", hostPath["codex"], imagePresent, cfg.Image.Ref())
 	d.codexBridge(cfg)
 
 	d.begin("Grok")
-	d.hostCLI("grok", hostPath["grok"], imagePresent, cfg.Image.Tag)
-	d.grokBridge(cfg, imagePresent)
+	d.hostCLI("grok", hostPath["grok"], imagePresent, cfg.Image.Ref())
+	d.grokBridge(cfg)
 
 	// 9. Auxiliary config files (design 02 §8.4): configured host files
 	// must be usable; absent ones only warn, like the Codex inputs. The
@@ -244,10 +246,10 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	if hostErr != nil {
 		d.fail("host user: %v", hostErr)
 	}
-	d.workspaceGrants(cfg, imagePresent, hostHome)
+	d.workspaceGrants(cfg, false, hostHome)
 
 	d.begin("Home")
-	d.homeVolume(cfg, imagePresent)
+	d.homeVolume()
 
 	// 11. Loopback proxies are withheld from managed sessions (design 03
 	// §2.2): the container would reach its own loopback, not the host
@@ -282,7 +284,11 @@ func (d *doctor) hostCLI(name, hostPath string, imagePresent bool, imageTag stri
 		d.warn("cannot read host %s version: %v", name, err)
 		return
 	}
-	out, err := container.ImageCLIVersion(imageTag, shim.GuestCLIDir+"/"+name)
+	labels, err := container.ImageLabels(imageTag)
+	out := labels["io.agentbox."+name+".version"]
+	if name == "claude" {
+		out = labels["io.agentbox.claude-code.version"]
+	}
 	if err != nil {
 		d.warn("cannot read image %s version: %v", name, err)
 		return
@@ -389,7 +395,7 @@ func (d *doctor) codexBridge(cfg config.Config) {
 // §8.3): the file must parse, and a projected statusLine command must be
 // resolvable inside the image. A missing settings file is fine — the
 // projection is simply empty.
-func (d *doctor) claudeSettings(cfg config.Config, imagePresent bool) {
+func (d *doctor) claudeSettings(cfg config.Config) {
 	path := claudebridge.SettingsPath(os.Getenv)
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		d.ok("host Claude settings %s absent; nothing to project", path)
@@ -408,22 +414,6 @@ func (d *doctor) claudeSettings(cfg config.Config, imagePresent bool) {
 	} else {
 		d.ok("host Claude settings projects %s", strings.Join(claudebridge.KeyNames(proj), ", "))
 	}
-	if !imagePresent {
-		return
-	}
-	sl, _ := proj["statusLine"].(map[string]any)
-	cmd, _ := sl["command"].(string)
-	fields := strings.Fields(cmd)
-	if len(fields) == 0 {
-		return
-	}
-	if ok, err := container.ImageHasCommand(cfg.Image.Tag, fields[0]); err != nil {
-		d.warn("cannot check statusLine command in image: %v", err)
-	} else if !ok {
-		d.fail("statusLine command %q is not resolvable in image %s", fields[0], cfg.Image.Tag)
-	} else {
-		d.ok("statusLine command %q resolvable in image", fields[0])
-	}
 }
 
 // grokBridge checks the Grok credential env var and host config
@@ -431,7 +421,7 @@ func (d *doctor) claudeSettings(cfg config.Config, imagePresent bool) {
 // passthrough, so a missing XAI_API_KEY only warns: this shell may not
 // be the caller, and a Claude-only setup never needs it. Values are
 // never printed.
-func (d *doctor) grokBridge(cfg config.Config, imagePresent bool) {
+func (d *doctor) grokBridge(cfg config.Config) {
 	if strings.TrimSpace(os.Getenv(grokbridge.APIKeyEnv)) == "" {
 		d.warn("no %s set; managed Grok sessions need it", grokbridge.APIKeyEnv)
 	} else {
@@ -451,7 +441,7 @@ func (d *doctor) grokBridge(cfg config.Config, imagePresent bool) {
 		d.fail("grok config: %v", err)
 		return
 	}
-	root, projected, warnings := grokbridge.Project(host, cfg.Session.GrokConfig.Keys)
+	_, projected, warnings := grokbridge.Project(host, cfg.Session.GrokConfig.Keys)
 	for _, w := range warnings {
 		d.warn("%s", w)
 	}
@@ -460,44 +450,20 @@ func (d *doctor) grokBridge(cfg config.Config, imagePresent bool) {
 	} else {
 		d.ok("host Grok config projects %s", strings.Join(projected, ", "))
 	}
-	if !imagePresent {
-		return
-	}
-	ui, _ := root["ui"].(map[string]any)
-	sl, _ := ui["status_line"].(map[string]any)
-	typeStr, _ := sl["type"].(string)
-	if sl == nil || grokbridge.StatusLineTypeUnrestricted(typeStr) {
-		return
-	}
-	cmd, _ := sl["command"].(string)
-	fields := strings.Fields(cmd)
-	if len(fields) == 0 {
-		return
-	}
-	if ok, err := container.ImageHasCommand(cfg.Image.Tag, fields[0]); err != nil {
-		d.warn("cannot check ui.status_line command in image: %v", err)
-	} else if !ok {
-		d.fail("ui.status_line command %q is not resolvable in image %s", fields[0], cfg.Image.Tag)
-	} else {
-		d.ok("ui.status_line command %q resolvable in image", fields[0])
-	}
 }
 
-// auxProtocol checks that the image's agentbox-exec speaks the host's
-// auxiliary-file protocol. An old image silently skips installs, so a
-// mismatch is a failure when files are configured.
+// auxProtocol compares the complete helper contract using image labels.
 func (d *doctor) auxProtocol(cfg config.Config) {
-	v, err := container.ImageAuxProtocol(cfg.Image.Tag)
-	switch {
+	switch err := container.RequireLocalImage(cfg.Image.Ref()); {
+	case errors.Is(err, container.ErrNewerCLIRequired):
+		d.fail("%v", err)
 	case err != nil:
-		d.warn("cannot check image agentbox-exec aux protocol: %v", err)
-	case v != auxfiles.ProtocolVersion && len(cfg.Session.Files) > 0:
-		d.fail("image agentbox-exec aux protocol %d, host %d; auxiliary files will not be installed (rebuild the image)", v, auxfiles.ProtocolVersion)
-	case v != auxfiles.ProtocolVersion:
-		d.warn("image agentbox-exec aux protocol %d, host %d", v, auxfiles.ProtocolVersion)
+		d.warn("%v", err)
 	default:
-		d.ok("image agentbox-exec aux protocol %d", v)
+		d.ok("image helper compatible")
 	}
+	labels, _ := container.ImageLabels(cfg.Image.Ref())
+	d.ok("CLI commit %s; image commit %s", version, labels[container.LabelCommit])
 }
 
 // auxFiles checks the configured auxiliary files (design 02 §8.4): a
@@ -535,48 +501,31 @@ func (d *doctor) auxFiles(cfg config.Config) {
 }
 
 func (d *doctor) environmentState(cfg config.Config) {
-	infos, _ := container.List()
-	seen := map[string]bool{}
-	for _, c := range infos {
-		id := c.WorkspaceID()
-		if id == "" || seen[id] {
-			continue
+	entries, err := workspace.Entries()
+	if err != nil {
+		d.fail("%v", err)
+		return
+	}
+	roots := make([]string, 0, len(entries))
+	for root := range entries {
+		roots = append(roots, root)
+	}
+	sort.Strings(roots)
+	for _, root := range roots {
+		a := container.Evaluate(root, entries[root].Profile, cfg.Image.Ref())
+		if !a.Blocked {
+			d.ok("%s: usable", root)
 		}
-		seen[id] = true
-		if c.OldFormat() {
-			d.fail("workspace %s has old-format container %s; see docs/install-fresh.md", c.Workspace(), c.Name)
-			continue
-		}
-		st, err := envstate.Load(id)
-		if err != nil {
-			d.fail("%v", err)
-			continue
-		}
-		if st != nil && st.Operation != nil {
-			d.fail("workspace %s has unfinished %s (%s); run the matching maintenance command", c.Workspace(), st.Operation.Kind, st.Operation.Status)
-			continue
-		}
-		applied := container.AppliedVersion(id, c)
-		latest := container.LatestVersion(cfg.Image.Tag)
-		for _, n := range container.UpgradeNotes(applied, latest) {
-			switch n {
-			case "upgrade":
-				d.warn("%s: compatible upgrade %s -> %s; run `agentbox upgrade`", c.Workspace(), applied, latest)
-			case "rebuild-required":
-				d.warn("%s: breaking upgrade %s -> %s; run `agentbox upgrade --rebuild`", c.Workspace(), applied, latest)
-			case "unversioned":
-				d.warn("%s: container environment is unversioned", c.Workspace())
+		for _, f := range a.Findings {
+			if f.Blocked {
+				d.fail("%s: %s", root, f.Message)
+			} else {
+				d.warn("%s: %s", root, f.Message)
 			}
 		}
 	}
-	if len(seen) == 0 {
-		d.ok("no managed containers")
-	}
 }
 
-// workspaceGrants checks grant files, container digest drift, replaced
-// mount sources, image-path coverage, escaping symlinks, glibc, and
-// orphan grant files (design 02 §15.6).
 func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool, hostHome string) {
 	entries, err := workspace.Entries()
 	if err != nil {
@@ -613,7 +562,6 @@ func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool, hostHome 
 		}
 		d.grantWorkspace(cfg, root, path, g, gerr, c, hasContainer, imagePresent, glibc)
 	}
-	d.workspaceHostnames(entries, infos)
 
 	listing, err := os.ReadDir(paths.WorkspacesConfigDir())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -638,23 +586,7 @@ func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool, hostHome 
 	}
 }
 
-// workspaceHostnames warns when an active container's display hostname
-// is not the derived one (design 02 §6); recreate applies it.
-func (d *doctor) workspaceHostnames(entries map[string]workspace.Entry, infos []container.Info) {
-	for root, e := range entries {
-		st, err := envstate.Load(workspace.ID(root, e.Profile))
-		if err != nil || st == nil || st.ContainerID == "" {
-			continue
-		}
-		for _, c := range infos {
-			if c.SameID(st.ContainerID) && len(container.HostnameNotes(c)) > 0 {
-				d.warn("container %s hostname %q is not %q; run `agentbox recreate` to apply it", c.Name, c.Hostname, workspace.Hostname(root, e.Profile))
-			}
-		}
-	}
-}
-
-func (d *doctor) homeVolume(cfg config.Config, imagePresent bool) {
+func (d *doctor) homeVolume() {
 	if v, err := container.DockerVersion(); err == nil && !homes.DockerSupportsSubpath(v) {
 		d.fail("docker engine %s does not support volume-subpath (need 26.1+)", v)
 	}
@@ -673,62 +605,7 @@ func (d *doctor) homeVolume(cfg config.Config, imagePresent bool) {
 		d.ok("home volume %s layout %s", homes.VolumeName, homes.LayoutVersion)
 	}
 
-	infos, _ := container.List()
-	referenced := map[string]bool{}
-	for _, c := range infos {
-		for _, n := range container.HomeNotes(c) {
-			switch n {
-			case homes.NoteLegacy:
-				d.warn("container %s uses an old shared profile HOME; run `agentbox recreate` to use isolated HOME; old history will not carry over", c.Name)
-			case homes.NoteError:
-				d.fail("container %s HOME layout is invalid", c.Name)
-			}
-		}
-		if c.HomeID() != "" {
-			referenced[c.HomeID()] = true
-		}
-	}
-
-	if !imagePresent {
-		d.ok("named volume %s is not protected from docker volume prune --all", homes.VolumeName)
-		return
-	}
-	ents, err := container.ListHomeEntries(cfg.Image.Tag)
-	if err != nil {
-		if !container.IsHomeVolumeAbsent(err) {
-			d.warn("cannot list HOME directories: %v", err)
-		}
-		d.ok("named volume %s is not protected from docker volume prune --all", homes.VolumeName)
-		return
-	}
-	registry, _ := workspace.Entries()
-	roots := map[string]string{}
-	for root, e := range registry {
-		roots[root] = e.Profile
-	}
-	for _, e := range ents {
-		if e.Error != "" {
-			d.fail("homes/%s: %s", e.ID, e.Error)
-			continue
-		}
-		if !e.Home {
-			d.fail("homes/%s/home is missing or invalid", e.ID)
-			continue
-		}
-		kind := homes.ClassifyEntry(e, roots, referenced[e.ID], func(p string) bool {
-			_, err := os.Stat(p)
-			return err == nil
-		})
-		switch kind {
-		case homes.OrphanUnmanaged:
-			d.warn("home-orphan homes/%s workspace %s is not managed", e.ID, e.Identity.Workspace)
-		case homes.OrphanPathGone:
-			d.warn("home-orphan homes/%s path %s no longer exists", e.ID, e.Identity.Workspace)
-		case homes.OrphanNoContainer:
-			d.warn("homes/%s has no container; data is kept until `agentbox home rm` or docker volume prune", e.ID)
-		}
-	}
-	d.ok("named volume %s is not protected from docker volume prune --all", homes.VolumeName)
+	d.ok("HOME contents are checked by explicit home commands; named volume %s is not protected from docker volume prune --all", homes.VolumeName)
 }
 
 func (d *doctor) grantWorkspace(cfg config.Config, root, path string, g grants.Grant, gerr error, c container.Info, hasContainer, imagePresent bool, glibc *glibcCheck) {
@@ -737,17 +614,9 @@ func (d *doctor) grantWorkspace(cfg config.Config, root, path string, g grants.G
 		return
 	}
 	d.ok("grant %s parses", path)
-	if hasContainer && grants.Digest(g) != c.GrantsDigest() {
-		d.warn("grant digest for %s does not match the container; run `agentbox recreate`", root)
-	}
-	if hasContainer {
-		for _, p := range replacedMounts(paths.RunDir(c.Name)) {
-			d.warn("grant mount %s source was replaced; run `agentbox recreate`", p)
-		}
-	}
 	if imagePresent {
 		for _, m := range g.Mounts {
-			exists, err := container.ImagePathExists(cfg.Image.Tag, m.Path)
+			exists, err := container.ImagePathExists(cfg.Image.Ref(), m.Path)
 			if err != nil {
 				d.warn("cannot check whether grant mount %s exists in the image: %v", m.Path, err)
 				continue
@@ -781,7 +650,7 @@ func (d *doctor) grantWorkspace(cfg config.Config, root, path string, g grants.G
 		d.warn("cannot read host glibc version via getconf")
 		return
 	}
-	imgGlibc, err := glibc.image(cfg.Image.Tag)
+	imgGlibc, err := glibc.image(cfg.Image.Ref())
 	if err != nil {
 		d.warn("cannot read image glibc version: %v", err)
 		return

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
@@ -78,10 +79,13 @@ func recreateLocked(root, profile, id, imageTag string, opts RecreateOptions, pr
 	if err != nil {
 		return nil, err
 	}
+	if op != nil {
+		opts.AllowShadow = opts.AllowShadow || op.AllowShadow
+	}
+	if err := checkRecreateShadow(*c, g, root, opts.AllowShadow); err != nil {
+		return nil, err
+	}
 	if op == nil {
-		if err := checkRecreateShadow(*c, g, root, opts.AllowShadow); err != nil {
-			return nil, err
-		}
 		recreateLegacyHomeNote(*c, profile, progress)
 		if st == nil {
 			st = stateFromContainer(*c, imageTag)
@@ -91,6 +95,8 @@ func recreateLocked(root, profile, id, imageTag string, opts RecreateOptions, pr
 		wasRunning := c.Running()
 		st.Operation = &envstate.Operation{
 			Kind:                envstate.OpRecreate,
+			AllowShadow:         opts.AllowShadow,
+			TargetImage:         imageTag,
 			Status:              envstate.StatusInProgress,
 			Phase:               envstate.PhaseStopping,
 			SourceGeneration:    c.Generation(),
@@ -139,7 +145,10 @@ func resumeRecreate(root, profile, id, imageTag string, old Info, st *envstate.F
 
 	if !phaseAtLeast(op, envstate.PhaseCreating) {
 		if op.SnapshotImageID == "" {
+			fmt.Fprintln(progress, "agentbox: saving writable-layer snapshot (this may take several minutes)")
+			started := time.Now()
 			snap, err := Commit(old.ID)
+			fmt.Fprintf(progress, "agentbox: snapshot phase took %s\n", time.Since(started).Round(time.Second))
 			if err != nil {
 				return nil, failMaintenance(id, st, &old, wasRunning, err)
 			}
@@ -159,6 +168,7 @@ func resumeRecreate(root, profile, id, imageTag string, old Info, st *envstate.F
 	if err != nil {
 		return nil, failMaintenance(id, st, &old, wasRunning, err)
 	}
+	o.HelperProtocol = st.HelperProtocol
 	o.BaseImage = st.BaseImage
 	if o.BaseImage == "" {
 		o.BaseImage = imageTag
@@ -272,6 +282,7 @@ func shadowError(prefix string, cs []ShadowConflict) error {
 func stateFromContainer(c Info, imageTag string) *envstate.File {
 	ver := c.Version()
 	st := &envstate.File{
+		HelperProtocol:   protocolFromLabels(c.Labels),
 		CompatEpoch:      ver.Epoch,
 		Revision:         ver.Revision,
 		ContainerID:      c.ID,

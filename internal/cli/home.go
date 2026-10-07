@@ -73,7 +73,7 @@ func cmdHomeList(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Agentbox: config error: %v\n", err)
 		cfg = config.Default()
 	}
-	ents, err := container.ListHomeEntries(cfg.Image.Tag)
+	ents, err := container.ListHomeEntries(cfg.Image.Ref())
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
@@ -125,7 +125,7 @@ func cmdHomeExport(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
 	}
-	if err := container.ExportHome(cfg.Image.Tag, id, stdout); err != nil {
+	if err := container.ExportHome(cfg.Image.Ref(), id, stdout); err != nil {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
 	}
@@ -160,7 +160,7 @@ func cmdHomeImport(args []string, stdout, stderr io.Writer) int {
 	if code != 0 {
 		return code
 	}
-	id, err := container.ImportHome(cfg.Image.Tag, os.Stdin, replaceID)
+	id, err := container.ImportHome(cfg.Image.Ref(), os.Stdin, replaceID)
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
@@ -197,7 +197,7 @@ func cmdHomeRm(args []string, stdout, stderr io.Writer) int {
 	if code != 0 {
 		return code
 	}
-	ents, err := container.ListHomeEntries(cfg.Image.Tag)
+	ents, err := container.ListHomeEntries(cfg.Image.Ref())
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
@@ -218,7 +218,7 @@ func cmdHomeRm(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Agentbox: pass --yes to delete this HOME\n")
 		return 2
 	}
-	if err := container.RemoveHome(cfg.Image.Tag, id); err != nil {
+	if err := container.RemoveHome(cfg.Image.Ref(), id); err != nil {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
 	}
@@ -262,7 +262,7 @@ func cmdHomeBackup(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
 	}
-	if err := container.BackupVolume(cfg.Image.Tag, stdout); err != nil {
+	if err := container.BackupVolume(cfg.Image.Ref(), stdout); err != nil {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
 	}
@@ -282,7 +282,7 @@ func cmdHomeRestore(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
 	}
-	if err := container.RestoreVolume(cfg.Image.Tag, os.Stdin); err != nil {
+	if err := container.RestoreVolume(cfg.Image.Ref(), os.Stdin); err != nil {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
 	}

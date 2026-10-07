@@ -1,0 +1,96 @@
+//go:build darwin || linux
+
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KeithCoreDumped/agentbox/internal/envstate"
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/workspace"
+)
+
+func TestUnifiedStatusDoctorSameReadOnlyAssessment(t *testing.T) {
+	setupDoctor(t, "2.0.5", "2.0.5", false)
+	root := t.TempDir()
+	workspace.Manage(root, "default")
+	id := workspace.ID(root, "default")
+	st := envstate.File{SchemaVersion: 1, ActiveGeneration: 1, ContainerID: "cid"}
+	data, _ := json.Marshal(st)
+	os.MkdirAll(filepath.Dir(paths.EnvStateFile(id)), 0700)
+	os.WriteFile(paths.EnvStateFile(id), data, 0600)
+	var status, doctor, stderr bytes.Buffer
+	if code := Run([]string{"status", root}, &status, &stderr); code != 1 {
+		t.Fatalf("status exit %d", code)
+	}
+	if code := Run([]string{"doctor"}, &doctor, &stderr); code != 1 {
+		t.Fatalf("doctor exit %d", code)
+	}
+	want := "management metadata requires migration; run `agentbox upgrade` (metadata is backed up first)"
+	if !strings.Contains(status.String(), want) || !strings.Contains(doctor.String(), want) {
+		t.Fatalf("inconsistent assessment:\n%s\n%s", status.String(), doctor.String())
+	}
+	got, _ := os.ReadFile(paths.EnvStateFile(id))
+	if !bytes.Equal(got, data) {
+		t.Fatal("diagnostics migrated metadata")
+	}
+	if _, err := os.Stat(paths.EnvStateFile(id) + ".schema1.backup"); !os.IsNotExist(err) {
+		t.Fatal("diagnostics created migration backup")
+	}
+}
+func TestUnifiedDoctorNeverRunsContainers(t *testing.T) {
+	setupDoctor(t, "2.0.5", "2.0.5", false)
+	file := mustLookPath(t, "docker")
+	body, _ := os.ReadFile(file)
+	// Fail every state-changing Docker verb, including throwaway probes.
+	body = bytes.Replace(body, []byte("case \"$1\" in"), []byte("case \"$1\" in\n run|exec|create|start|stop|pull|commit|rm) echo unexpected-mutation >&2; exit 99 ;;"), 1)
+	os.WriteFile(file, body, 0755)
+	var out bytes.Buffer
+	if code := Run([]string{"doctor"}, &out, &out); code != 0 {
+		t.Fatalf("doctor tried mutation or failed: %d\n%s", code, out.String())
+	}
+}
+func TestUnifiedAllContinuesAfterFailure(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	roots := []string{filepath.Join(t.TempDir(), "a"), filepath.Join(t.TempDir(), "b")}
+	for _, root := range roots {
+		os.MkdirAll(root, 0700)
+		workspace.Manage(root, "default")
+	}
+	var visited []string
+	var out bytes.Buffer
+	code, handled := runAll([]string{"--all", "--allow-shadow"}, &out, &out, func(args []string, _ io.Writer, _ io.Writer) int {
+		visited = append(visited, args[len(args)-1])
+		if args[0] != "--allow-shadow" {
+			t.Fatal("lost flags")
+		}
+		if len(visited) == 1 {
+			return 1
+		}
+		return 0
+	})
+	if !handled || code != 1 || len(visited) != 2 || !strings.Contains(out.String(), "1 succeeded, 1 failed or busy") {
+		t.Fatalf("all result %d %v %v %s", code, handled, visited, out.String())
+	}
+}
+func TestUnifiedRetiredCommandsAreRemoved(t *testing.T) {
+	for _, args := range [][]string{{"inspect"}, {"recreate"}, {"container", "remove"}, {"image", "update"}} {
+		var out bytes.Buffer
+		if code := Run(args, &out, &out); code == 0 {
+			t.Fatalf("retired command accepted: %v", args)
+		}
+	}
+	var out bytes.Buffer
+	Run([]string{"help"}, &out, &out)
+	for _, name := range []string{"agentbox inspect", "agentbox recreate", "agentbox container remove", "pull|update", "--retry"} {
+		if strings.Contains(out.String(), name) {
+			t.Fatalf("retired help %s", name)
+		}
+	}
+}

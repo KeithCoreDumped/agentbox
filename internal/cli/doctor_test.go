@@ -47,7 +47,7 @@ func setupDoctor(t *testing.T, cliVersion, imageReply string, imageMissing bool)
 		t.Fatal(err)
 	}
 
-	imageCase := "exit 0"
+	imageCase := fmt.Sprintf(`echo '{"io.agentbox.helper-protocol":"2","io.agentbox.claude-code.version":%q,"io.agentbox.codex.version":%q,"io.agentbox.grok.version":%q}'`, imageReply, imageReply, imageReply)
 	if imageMissing {
 		imageCase = `echo "Error: No such image: x" >&2; exit 1`
 	}
@@ -113,7 +113,7 @@ func TestDoctorHealthy(t *testing.T) {
 		"Grok\n  [ok]   host grok resolves",
 		"[ok]   image grok 2.0.5 <= host 2.0.5",
 		"Files\n",
-		"[ok]   image agentbox-exec aux protocol 2",
+		"[ok]   image helper compatible",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("doctor output missing %q:\n%s", want, got)
@@ -268,13 +268,33 @@ func TestDoctorWarnsLoopbackProxy(t *testing.T) {
 func TestDoctorImageMissingHintsPull(t *testing.T) {
 	setupDoctor(t, "2.0.5", "", true)
 
+	// Without workspaces that need it, a missing image is a warning.
 	var out, errb bytes.Buffer
 	code := Run([]string{"doctor"}, &out, &errb)
-	if code != 1 {
-		t.Fatalf("doctor exit = %d, want 1:\n%s", code, out.String())
+	if code != 0 {
+		t.Fatalf("doctor exit = %d, want 0:\n%s", code, out.String())
 	}
 	if !strings.Contains(out.String(), "agentbox image pull") {
 		t.Fatalf("want pull hint:\n%s", out.String())
+	}
+
+	// A managed workspace without a container cannot start: blocked,
+	// with the same conclusion status reports.
+	root := t.TempDir()
+	if code := Run([]string{"manage", root}, &out, &errb); code != 0 {
+		t.Fatalf("manage exit = %d: %s", code, errb.String())
+	}
+	out.Reset()
+	if code := Run([]string{"doctor"}, &out, &errb); code != 1 {
+		t.Fatalf("doctor exit = %d, want 1:\n%s", code, out.String())
+	}
+	want := "run `agentbox image pull`, then `agentbox start`"
+	if !strings.Contains(out.String(), want) {
+		t.Fatalf("want %q:\n%s", want, out.String())
+	}
+	var st bytes.Buffer
+	if code := Run([]string{"status", root}, &st, &errb); code != 1 || !strings.Contains(st.String(), want) {
+		t.Fatalf("status exit = %d, want 1 with %q:\n%s", code, want, st.String())
 	}
 }
 
@@ -480,7 +500,7 @@ func TestDoctorAuxProtocolMismatchFails(t *testing.T) {
 	stub := `#!/bin/sh
 case "$1" in
   version) echo "28.4.0" ;;
-  image) exit 0 ;;
+  image) echo '{}' ;;
   run)
     echo "agentbox-exec: usage: ..." >&2
     exit 90
@@ -495,7 +515,7 @@ exit 0
 	if code := Run([]string{"doctor"}, &out, &out); code != 1 {
 		t.Fatalf("doctor exit = %d, want 1:\n%s", code, out.String())
 	}
-	if !strings.Contains(out.String(), "aux protocol 0, host 2") {
+	if !strings.Contains(out.String(), "image helper is incompatible") {
 		t.Fatalf("want protocol mismatch:\n%s", out.String())
 	}
 }
@@ -532,7 +552,7 @@ func TestDoctorCorruptConfigFails(t *testing.T) {
 	}
 }
 
-// TestInspectShowsContainer covers `agentbox inspect`: registry data plus
+// TestInspectShowsContainer covers `agentbox status --details`: registry data plus
 // the live container discovered via labels.
 func TestInspectShowsContainer(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -549,8 +569,8 @@ func TestInspectShowsContainer(t *testing.T) {
 	name := workspace.GenerationName(canonical, workspace.DefaultProfile, 1)
 
 	dockerDir := t.TempDir()
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.image":"ghcr.io/keithcoredumped/agentbox-base:dev"}}}]`,
-		name, id, canonical)
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"2","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.image":"ghcr.io/keithcoredumped/agentbox-base:dev"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+		name, id, id, canonical, cliHostHome(t), "homes/"+id+"/home")
 	stub := fmt.Sprintf(`#!/bin/sh
 case "$1" in
   ps) printf 'cid123\n' ;;
@@ -566,7 +586,7 @@ esac
 	}
 
 	var out, errb bytes.Buffer
-	if code := Run([]string{"inspect", root}, &out, &errb); code != 0 {
+	if code := Run([]string{"status", "--details", root}, &out, &errb); code != 0 {
 		t.Fatalf("inspect exit = %d, stderr = %s", code, errb.String())
 	}
 	for _, want := range []string{canonical, "default", id, name, "running"} {
@@ -579,7 +599,7 @@ esac
 func TestInspectUnmanaged(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	var out, errb bytes.Buffer
-	if code := Run([]string{"inspect", t.TempDir()}, &out, &errb); code != 1 {
+	if code := Run([]string{"status", "--details", t.TempDir()}, &out, &errb); code != 1 {
 		t.Fatalf("inspect exit = %d, want 1", code)
 	}
 	if !strings.Contains(errb.String(), "not inside a managed workspace") {

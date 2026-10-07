@@ -4,95 +4,100 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
-	"github.com/KeithCoreDumped/agentbox/internal/envstate"
-	"github.com/KeithCoreDumped/agentbox/internal/envver"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
 func cmdStatus(args []string, stdout, stderr io.Writer) int {
-	root, _, entry, err := resolveManaged(args)
+	details := false
+	var paths []string
+	for _, a := range args {
+		if a == "--details" {
+			details = true
+		} else if strings.HasPrefix(a, "--") {
+			fmt.Fprintf(stderr, "Agentbox: unknown option %s\n", a)
+			return 2
+		} else {
+			paths = append(paths, a)
+		}
+	}
+	root, _, entry, err := resolveManaged(paths)
 	if err != nil {
-		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
+		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	cfg, cfgErr := config.Load()
-	if cfgErr != nil {
-		fmt.Fprintf(stderr, "Agentbox: config error: %v\n", cfgErr)
-		cfg = config.Default()
-	}
-	id := workspace.ID(root, entry.Profile)
-	st, err := envstate.Load(id)
+	cfg, err := config.Load()
 	if err != nil {
-		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
-		return 1
+		return configFailure(err, root, stderr)
 	}
-	c, ferr := container.Find(id)
-	fmt.Fprintf(stdout, "Workspace:    %s\n", root)
-	applied := envver.Version{}
-	if st != nil {
-		applied = st.Version()
-	} else if c != nil {
-		applied = c.Version()
+	a := container.Evaluate(root, entry.Profile, cfg.Image.Ref())
+	fmt.Fprintf(stdout, "Workspace: %s\nEnvironment: %s -> %s\n", root, a.Applied, a.Target)
+	if a.Blocked {
+		fmt.Fprintln(stdout, "Status: blocked")
+	} else {
+		fmt.Fprintln(stdout, "Status: usable")
 	}
-	latest := container.LatestVersion(cfg.Image.Tag)
-	fmt.Fprintf(stdout, "Environment:  %s\n", applied)
-	fmt.Fprintf(stdout, "Latest:       %s\n", latest)
-	if st != nil {
-		fmt.Fprintf(stdout, "Generation:   %d (active)\n", st.ActiveGeneration)
-		if st.Operation != nil {
-			fmt.Fprintf(stdout, "Operation:    %s %s %s\n", st.Operation.Kind, st.Operation.Status, st.Operation.Phase)
-			if st.Operation.Error != "" {
-				fmt.Fprintf(stdout, "Error:        %s\n", st.Operation.Error)
+	for _, f := range a.Findings {
+		fmt.Fprintln(stdout, "  "+f.Message)
+	}
+	if details {
+		if a.Container != nil {
+			p, _ := container.AppliedProtocol(*a.Container)
+			fmt.Fprintf(stdout, "Helper protocol: %d\n", p)
+		}
+		labels, _ := container.ImageLabels(cfg.Image.Ref())
+		fmt.Fprintf(stdout, "CLI commit: %s\nImage commit: %s\n", version, labels[container.LabelCommit])
+		if a.State != nil {
+			fmt.Fprintf(stdout, "State schema: %d\n", a.State.SchemaVersion)
+			var nums []int
+			for k := range a.State.Generations {
+				n, _ := strconv.Atoi(k)
+				nums = append(nums, n)
+			}
+			sort.Ints(nums)
+			for _, n := range nums {
+				g, _ := a.State.Generation(n)
+				fmt.Fprintf(stdout, "Generation %d: %s, e%d-r%d, snapshot %s\n", n, g.Name, g.CompatEpoch, g.Revision, g.SnapshotImageID)
 			}
 		}
-	}
-	if c != nil {
-		fmt.Fprintf(stdout, "Container:    %s  %s\n", c.Name, c.State)
-		if c.SnapshotImage() != "" {
-			fmt.Fprintf(stdout, "Source:       snapshot %s\n", c.SnapshotImage())
+		if a.Container != nil {
+			for _, m := range a.Container.LiveMounts() {
+				fmt.Fprintf(stdout, "Mount: %s -> %s (%s, %s)\n", m.Source, m.Destination, m.Type, m.Mode)
+			}
 		}
-	} else if ferr != nil {
-		fmt.Fprintf(stdout, "Container:    %v\n", ferr)
-	} else {
-		fmt.Fprintf(stdout, "Container:    not created\n")
+		cmdInspect(paths, stdout, stderr)
 	}
-	fmt.Fprintln(stdout)
-	fmt.Fprintln(stdout, "Upgrade:")
-	switch {
-	case !applied.Versioned() || !latest.Versioned():
-		fmt.Fprintln(stdout, "  Image is unversioned")
-		fmt.Fprintln(stdout, "  Switching to a published GHCR environment requires `agentbox upgrade --rebuild`")
-	case latest.Epoch > applied.Epoch:
-		fmt.Fprintln(stdout, "  Breaking environment upgrade available")
-		fmt.Fprintln(stdout, "  Container rebuild required")
-		fmt.Fprintln(stdout, "  Old container will be retained for rollback.")
-	case latest.Revision > applied.Revision:
-		fmt.Fprintln(stdout, "  Compatible in-place upgrade available")
-		fmt.Fprintln(stdout, "  Container rebuild not required")
-	default:
-		fmt.Fprintln(stdout, "  Environment is current")
+	if a.Blocked {
+		return 1
 	}
 	return 0
 }
 
 func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
+	if code, handled := runAll(args, stdout, stderr, cmdUpgrade); handled {
+		return code
+	}
 	opts := container.UpgradeOptions{}
 	var pathArgs []string
 	for _, a := range args {
 		switch a {
 		case "--rebuild":
 			opts.Rebuild = true
-		case "--retry":
-			opts.Retry = true
+		case "--allow-shadow":
+			opts.AllowShadow = true
 		case "--overwrite-components":
 			opts.OverwriteComponents = true
 		default:
+			if strings.HasPrefix(a, "--") {
+				fmt.Fprintf(stderr, "unknown option %s\n", a)
+				return 2
+			}
 			pathArgs = append(pathArgs, a)
 		}
 	}
@@ -105,7 +110,7 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 	if cfgErr != nil {
 		return configFailure(cfgErr, root, stderr)
 	}
-	c, err := container.Upgrade(root, entry.Profile, cfg.Image.Tag, opts, stderr)
+	c, err := container.Upgrade(root, entry.Profile, cfg.Image.Ref(), opts, stderr)
 	if err != nil {
 		var grantErr *grants.FileError
 		if errors.As(err, &grantErr) {
@@ -142,35 +147,6 @@ func cmdRollback(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func cmdContainer(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 {
-		fmt.Fprintf(stderr, "Agentbox: usage: agentbox container remove --generation N [PATH]\n")
-		return 2
-	}
-	switch args[0] {
-	case "remove", "rm":
-		gen, pathArgs, err := parseGenerationFlag(args[1:])
-		if err != nil {
-			fmt.Fprintf(stderr, "Agentbox: %v\n", err)
-			return 2
-		}
-		root, _, entry, err := resolveManaged(pathArgs)
-		if err != nil {
-			fmt.Fprintf(stderr, "Agentbox: %v\n", err)
-			return 1
-		}
-		if err := container.RemoveGeneration(root, entry.Profile, gen, stderr); err != nil {
-			fmt.Fprintf(stderr, "Agentbox: %v\n", err)
-			return 1
-		}
-		fmt.Fprintf(stdout, "removed generation %d\n", gen)
-		return 0
-	default:
-		fmt.Fprintf(stderr, "Agentbox: unknown container command %q\n", args[0])
-		return 2
-	}
-}
-
 func parseGenerationFlag(args []string) (int, []string, error) {
 	gen := 0
 	var path []string
@@ -201,4 +177,134 @@ func parseGenerationFlag(args []string) (int, []string, error) {
 		return 0, nil, fmt.Errorf("usage: --generation N")
 	}
 	return gen, path, nil
+}
+
+// runAll keeps processing other managed workspaces after a busy or failed one.
+func runAll(args []string, out, errout io.Writer, command func([]string, io.Writer, io.Writer) int) (int, bool) {
+	all := false
+	var flags []string
+	for _, a := range args {
+		if a == "--all" {
+			all = true
+		} else {
+			flags = append(flags, a)
+		}
+	}
+	if !all {
+		return 0, false
+	}
+	// Only options (and prune option values) may accompany --all.
+	for i := 0; i < len(flags); i++ {
+		a := flags[i]
+		if a == "--keep" || a == "--generation" {
+			i++
+			continue
+		}
+		if !strings.HasPrefix(a, "--") {
+			fmt.Fprintln(errout, "--all cannot be combined with PATH")
+			return 2, true
+		}
+	}
+	entries, err := workspace.Entries()
+	if err != nil {
+		fmt.Fprintln(errout, err)
+		return 1, true
+	}
+	roots := make([]string, 0, len(entries))
+	for root := range entries {
+		roots = append(roots, root)
+	}
+	sort.Strings(roots)
+	failed := 0
+	for _, root := range roots {
+		fmt.Fprintf(out, "Workspace: %s\n", root)
+		a := append(append([]string{}, flags...), root)
+		if command(a, out, errout) != 0 {
+			failed++
+		}
+	}
+	fmt.Fprintf(out, "Processed %d workspaces: %d succeeded, %d failed or busy\n", len(roots), len(roots)-failed, failed)
+	if failed > 0 {
+		return 1, true
+	}
+	return 0, true
+}
+func cmdReset(args []string, out, errout io.Writer) int {
+	opts := container.RecreateOptions{}
+	var paths []string
+	for _, a := range args {
+		if a == "--allow-shadow" {
+			opts.AllowShadow = true
+		} else if strings.HasPrefix(a, "--") {
+			fmt.Fprintf(errout, "unknown option %s\n", a)
+			return 2
+		} else {
+			paths = append(paths, a)
+		}
+	}
+	root, _, e, err := resolveManaged(paths)
+	if err != nil {
+		fmt.Fprintln(errout, err)
+		return 1
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return configFailure(err, root, errout)
+	}
+	c, err := container.Reset(root, e.Profile, cfg.Image.Ref(), opts, errout)
+	if err != nil {
+		fmt.Fprintln(errout, err)
+		return 1
+	}
+	fmt.Fprintf(out, "reset to %s; previous generation retained\n", c.Name)
+	return 0
+}
+func cmdPrune(args []string, out, errout io.Writer) int {
+	if code, handled := runAll(args, out, errout, cmdPrune); handled {
+		return code
+	}
+	keep, gen := 0, 0
+	hasKeep, hasGen := false, false
+	var paths []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--keep" || a == "--generation" {
+			if i+1 == len(args) {
+				fmt.Fprintln(errout, "option requires a number")
+				return 2
+			}
+			n, err := strconv.Atoi(args[i+1])
+			if err != nil || n < 0 || (a == "--generation" && n == 0) {
+				fmt.Fprintln(errout, "invalid number")
+				return 2
+			}
+			i++
+			if a == "--keep" {
+				keep = n
+				hasKeep = true
+			} else {
+				gen = n
+				hasGen = true
+			}
+		} else if strings.HasPrefix(a, "--") {
+			fmt.Fprintf(errout, "unknown option %s\n", a)
+			return 2
+		} else {
+			paths = append(paths, a)
+		}
+	}
+	if hasKeep && hasGen {
+		fmt.Fprintln(errout, "--keep and --generation are mutually exclusive")
+		return 2
+	}
+	root, _, e, err := resolveManaged(paths)
+	if err != nil {
+		fmt.Fprintln(errout, err)
+		return 1
+	}
+	if err := container.Prune(root, e.Profile, keep, gen, errout); err != nil {
+		fmt.Fprintln(errout, err)
+		return 1
+	}
+	return 0
 }

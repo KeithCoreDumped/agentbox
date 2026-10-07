@@ -60,13 +60,17 @@ func pendingOperationError(st *envstate.File) error {
 	hint := "run the matching maintenance command to retry"
 	switch op.Kind {
 	case envstate.OpUpgrade:
-		hint = "run `agentbox upgrade --retry`"
+		hint = "run `agentbox upgrade`"
 	case envstate.OpRecreate:
-		hint = "run `agentbox recreate`"
+		hint = "run `agentbox upgrade`"
 	case envstate.OpRebuild:
 		hint = "run `agentbox upgrade --rebuild`"
 	case envstate.OpRollback:
-		hint = "run `agentbox rollback`"
+		hint = fmt.Sprintf("run `agentbox rollback --generation %d`", op.TargetGeneration)
+	case envstate.OpReset:
+		hint = "run `agentbox reset`"
+	case envstate.OpRemove:
+		hint = fmt.Sprintf("run `agentbox prune --generation %d`", op.TargetGeneration)
 	case envstate.OpCreate:
 		hint = "run `agentbox start`"
 	}

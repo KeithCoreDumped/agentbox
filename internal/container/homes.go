@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -186,7 +188,7 @@ func runHomeHelper(image string, extra []string, argv []string, stdin io.Reader)
 	if err := cmd.Run(); err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if strings.Contains(msg, "usage:") || strings.Contains(msg, "--home-") {
-			return nil, fmt.Errorf("image %s agentbox-exec does not support HOME volume helpers; run `agentbox image update`", image)
+			return nil, fmt.Errorf("image %s agentbox-exec does not support HOME volume helpers; run `agentbox image pull`", image)
 		}
 		return nil, dockerError(err, stderr.String())
 	}
@@ -261,6 +263,12 @@ func ExportHome(image, id string, w io.Writer) error {
 
 // ImportHome extracts a tar from r into the volume.
 func ImportHome(image string, r io.Reader, replaceID string) (string, error) {
+	if err := checkAllWritableStates(); err != nil {
+		return "", err
+	}
+	if err := RequireLocalImage(image); err != nil {
+		return "", err
+	}
 	if err := ensureHomeVolume(); err != nil {
 		return "", err
 	}
@@ -286,6 +294,12 @@ func ImportHome(image string, r io.Reader, replaceID string) (string, error) {
 
 // RemoveHome deletes homes/<id> from the volume.
 func RemoveHome(image, id string) error {
+	if err := CheckWritable(id); err != nil {
+		return err
+	}
+	if err := RequireLocalImage(image); err != nil {
+		return err
+	}
 	_, err := runHomeHelper(image, nil, []string{GuestExecBin, "--home-rm", homes.GuestRoot, id}, nil)
 	return err
 }
@@ -386,6 +400,12 @@ func BackupVolume(image string, w io.Writer) error {
 // RestoreVolume validates a whole-volume backup in staging and publishes
 // only IDs that do not already exist.
 func RestoreVolume(image string, r io.Reader) error {
+	if err := checkAllWritableStates(); err != nil {
+		return err
+	}
+	if err := RequireLocalImage(image); err != nil {
+		return err
+	}
 	if err := ensureHomeVolume(); err != nil {
 		return err
 	}
@@ -394,4 +414,17 @@ func RestoreVolume(image string, r io.Reader) error {
 	}
 	_, err := runHomeHelper(image, nil, []string{GuestExecBin, "--home-restore", homes.GuestRoot}, r)
 	return err
+}
+
+func checkAllWritableStates() error {
+	files, err := filepath.Glob(filepath.Join(paths.StateDir(), "environments", "*.json"))
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		if err := CheckWritable(strings.TrimSuffix(filepath.Base(file), ".json")); err != nil {
+			return err
+		}
+	}
+	return nil
 }

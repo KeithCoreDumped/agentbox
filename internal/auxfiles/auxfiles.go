@@ -30,10 +30,9 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
-// ProtocolVersion is the host↔image contract for auxiliary files.
-// agentbox-exec --aux-protocol prints this number; a mismatch or an old
-// wrapper that does not implement the flag means files will not be
-// installed.
+// ProtocolVersion is the complete host↔agentbox-exec helper contract.
+// Increment only when helper arguments, files or output become incompatible.
+// Builds label images with this number; --aux-protocol self-reports it for CI.
 const ProtocolVersion = 2
 
 // SnapshotSubdirName is shared by the host stager and image wrapper.

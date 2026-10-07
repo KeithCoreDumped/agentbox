@@ -142,6 +142,10 @@ COPY --link bin/agentbox-exec${TARGETARCH:+-}${TARGETARCH} /usr/local/bin/agentb
 
 # Environment version: revision is assigned only by the GHCR publish
 # flow. Local `make image` leaves it empty (unversioned).
+ARG AGENTBOX_HELPER_PROTOCOL
+ARG AGENTBOX_COMMIT
+LABEL io.agentbox.helper-protocol=${AGENTBOX_HELPER_PROTOCOL}
+LABEL org.opencontainers.image.revision=${AGENTBOX_COMMIT}
 ARG AGENTBOX_EPOCH=1
 ARG AGENTBOX_REVISION=
 ARG CLAUDE_CODE_VERSION=latest

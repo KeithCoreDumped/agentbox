@@ -188,8 +188,8 @@ details: agentbox logs a1b2c3d4
 | `grok-key-unsupported` | 宿主 Grok 白名单键的值类型不受支持(`02` 第 8.5 节) |
 | `grok-arg-unsupported` | 调用者 argv 含 managed 会话不支持的 Grok 模式(`--leader` / `--leader-socket`、`agent serve` / `headless` / `leader`);只提示,不拦截(`02` 第 8.5 节) |
 | `grok-overlay-dropped` | 调用者设置了 `GROK_CONFIG` / `GROK_CONFIG_PATH`;managed 会话不支持 overlay,未转发,投影照常安装(`02` 第 8.5 节) |
-| `aux-protocol` | 容器内 wrapper 协议不一致,`optional` 附属文件未安装(`02` 第 8.4 节) |
-| `stale-hostname` | 容器 hostname 与推导值不一致,`agentbox recreate` 后生效(`02` 第 3、6 节)。只是外观差异,只在 `list` / `inspect` / `doctor` 显示,不作为会话提示 |
+| `aux-protocol` | 容器 helper 协议不一致会拒绝会话，提示 upgrade 或安装较新 CLI(`02` 第 8.4 节) |
+| `stale-hostname` | 容器 hostname 与推导值不一致,随下一次必要的新代创建生效(`02` 第 3、6 节)。只是外观差异,只在 `list` / `status --details` / `doctor` 显示,不作为会话提示 |
 
 每条提示含 code、一句说明与修复动作,只含名字与路径,不含值。
 
@@ -198,7 +198,7 @@ details: agentbox logs a1b2c3d4
 * **交互终端模式**:会话前不向 stderr 写提示——CLI 随即全屏接管终端,提示会被覆盖。CLI 退出后,shim 在转发退出码前向 stderr 输出汇总:
   ```text
   agentbox: 2 notices for this session (a1b2c3d4):
-    stale-grant    grant changed since the container was created; run `agentbox recreate`
+    stale-grant    grant changed since the container was created; run `agentbox upgrade`
     dropped-proxy  http_proxy points to loopback and was not forwarded
   ```
   shim 被信号终止时不输出汇总,提示仍在日志中;

@@ -207,10 +207,14 @@ case "$1" in
     ;;
   image)
     echo "$@" >> "$dir/calls"
+    if [ "$2" = rm ] && [ -f "$dir/rmi-dependent" ]; then
+      echo "Error response from daemon: conflict: unable to delete $3 (cannot be forced) - image has dependent child images" >&2
+      exit 1
+    fi
     if [ "$3" = "--format" ]; then
       case "$4" in
         "{{.Id}}") echo "sha256:deadbeef" ;;
-        *) if [ -f "$dir/image-labels.json" ]; then cat "$dir/image-labels.json"; else echo '{"io.agentbox.compat-epoch":"1"}'; fi ;;
+        *) if [ -f "$dir/image-labels.json" ]; then cat "$dir/image-labels.json"; else echo '{"io.agentbox.helper-protocol":"2","io.agentbox.compat-epoch":"1"}'; fi ;;
       esac
     fi ;;
   version)
@@ -247,7 +251,12 @@ with open(path) as f: doc = json.load(f)
 c = doc[0]
 labels = c['Config']['Labels']
 mounts = [m for m in c['HostConfig']['Mounts'] if m['Type'] == 'volume']
+devices, groups = [], []
 for i, arg in enumerate(args):
+    if arg == '--device':
+        devices.append({'PathOnHost':args[i+1], 'PathInContainer':args[i+1], 'CgroupPermissions':'rwm'})
+    if arg == '--group-add':
+        groups.append(args[i+1])
     if arg == '--label':
         key, value = args[i+1].split('=', 1)
         labels[key] = value
@@ -255,6 +264,14 @@ for i, arg in enumerate(args):
         parts = args[i+1].split(':')
         mounts.append({'Type':'bind', 'Source':parts[0], 'Target':parts[1], 'ReadOnly':len(parts)>2 and parts[2]=='ro'})
 c['HostConfig']['Mounts'] = mounts
+c['HostConfig']['Devices'] = devices
+c['HostConfig']['GroupAdd'] = groups or None
+# Real Docker reports Mode "z" for volumes, "" for rw binds, "ro" for ro
+# binds, plus the RW flag.
+def mode(m):
+    if m['Type'] == 'volume': return 'z'
+    return 'ro' if m.get('ReadOnly') else ''
+c['Mounts'] = [{'Type':m['Type'], 'Name':m['Source'] if m['Type'] == 'volume' else '', 'Source':m['Source'], 'Destination':m['Target'], 'Mode':mode(m), 'RW':not m.get('ReadOnly')} for m in mounts]
 c['Config']['Image'] = args[-3]
 with open(path, 'w') as f: json.dump(doc, f)
 PY
@@ -291,7 +308,11 @@ PY
     esac
     ;;
   rm)
-    echo "$@" >> "$dir/calls" ;;
+    echo "$@" >> "$dir/calls"
+    cid="$3"
+    rm -f "$dir/json/$cid"
+    if [ -f "$dir/ps" ]; then sed "/^$cid$/d" "$dir/ps" > "$dir/ps.tmp"; mv "$dir/ps.tmp" "$dir/ps"; fi
+    ;;
 esac
 exit 0
 `
@@ -302,7 +323,7 @@ func ensureInspectTemplate(id, root string) string {
 	if err != nil {
 		home = "/home/test"
 	}
-	return fmt.Sprintf(`[{"Id":"__CID__","Name":"/__NAME__","State":{"Status":"__STATE__"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","agentbox.generation":"__GEN__","agentbox.compat-epoch":"1","agentbox.workspace-id":"%s","agentbox.workspace":"%s","agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]},"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Destination":%q}]}]`,
+	return fmt.Sprintf(`[{"Id":"__CID__","Name":"/__NAME__","State":{"Status":"__STATE__"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"2","agentbox.generation":"__GEN__","agentbox.compat-epoch":"1","agentbox.workspace-id":"%s","agentbox.workspace":"%s","agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]},"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Destination":%q}]}]`,
 		id, root, id, home, homes.HomeRel(id), home)
 }
 
@@ -323,7 +344,7 @@ const testPublishedImage = "ghcr.io/keithcoredumped/agentbox-base:dev"
 
 func setImageVersion(t *testing.T, revision int) {
 	t.Helper()
-	data := fmt.Sprintf(`{"io.agentbox.compat-epoch":"1","io.agentbox.revision":"%d"}`, revision)
+	data := fmt.Sprintf(`{"io.agentbox.helper-protocol":"2","io.agentbox.compat-epoch":"1","io.agentbox.revision":"%d"}`, revision)
 	if err := os.WriteFile(filepath.Join(filepath.Dir(dockerBin), "image-labels.json"), []byte(data), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -491,8 +512,8 @@ exit 0
 
 func TestImageAuxProtocol(t *testing.T) {
 	fakeDocker(t, `#!/bin/sh
-if [ "$1" = "run" ]; then
-  echo 2
+if [ "$1" = "image" ]; then
+  echo '{"io.agentbox.helper-protocol":"2"}'
   exit 0
 fi
 exit 0
@@ -505,9 +526,9 @@ exit 0
 
 func TestImageAuxProtocolUnsupported(t *testing.T) {
 	fakeDocker(t, `#!/bin/sh
-if [ "$1" = "run" ]; then
-  echo "agentbox-exec: usage: ..." >&2
-  exit 90
+if [ "$1" = "image" ]; then
+  echo '{}'
+  exit 0
 fi
 exit 0
 `)
@@ -521,8 +542,8 @@ exit 0
 // a stale container keeps its old wrapper after an image retag.
 func TestExecAuxProtocol(t *testing.T) {
 	fakeDocker(t, `#!/bin/sh
-if [ "$1" = "exec" ] && [ "$2" = "c1" ] && [ "$4" = "--aux-protocol" ]; then
-  echo 2
+if [ "$1" = "inspect" ] && [ "$2" = "c1" ]; then
+  echo '[{"Id":"c1","Config":{"Labels":{"io.agentbox.helper-protocol":"2"}}}]'
   exit 0
 fi
 exit 1
@@ -962,11 +983,8 @@ func TestLoadReleaseRejectsCacheForDifferentImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, err := loadRelease("ghcr.io/another/agentbox-base:dev")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m == nil || len(m.Migrations) != 0 || m.Version() != (envver.Version{Epoch: 1, Revision: 2}) {
-		t.Fatalf("loadRelease other image = %+v; cached migration must not be used", m)
+	if err == nil || m != nil || !strings.Contains(err.Error(), "agentbox image pull") {
+		t.Fatalf("different image accepted cached manifest: %+v %v", m, err)
 	}
 }
 

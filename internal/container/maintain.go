@@ -116,7 +116,7 @@ func manifestForRetry(st *envstate.File, cached *release.Manifest) (*release.Man
 		return nil, fmt.Errorf("upgrade operation is missing the original environment manifest")
 	}
 	if cached == nil {
-		return nil, fmt.Errorf("no environment manifest; run `agentbox image update`")
+		return nil, fmt.Errorf("no environment manifest; run `agentbox image pull`")
 	}
 	d, err := release.Digest(cached)
 	if err != nil {
