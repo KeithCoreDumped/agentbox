@@ -54,6 +54,10 @@ func (m LiveMount) key() string { return path.Clean(m.Destination) }
 func CheckShadow(old []LiveMount, g grants.Grant, workspace, runDir, home string, exists func(guestPath string) (bool, error)) ([]ShadowConflict, error) {
 	newMounts := plannedMounts(g, workspace, runDir, home)
 	oldByDest := map[string]LiveMount{}
+	newByDest := map[string]LiveMount{}
+	for _, m := range newMounts {
+		newByDest[m.key()] = m
+	}
 	for _, m := range old {
 		oldByDest[m.key()] = m
 	}
@@ -99,7 +103,7 @@ func CheckShadow(old []LiveMount, g grants.Grant, workspace, runDir, home string
 			if !isParent(nd, od) {
 				continue
 			}
-			if o.Source == n.Source && o.Type == n.Type {
+			if replacement, ok := newByDest[od]; ok && replacement.Source == o.Source && replacement.Type == o.Type {
 				continue
 			}
 			add(ShadowConflict{

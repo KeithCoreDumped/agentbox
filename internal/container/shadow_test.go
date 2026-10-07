@@ -77,3 +77,46 @@ func TestCheckShadowParentHidesChild(t *testing.T) {
 		t.Fatalf("want parent overlap, got %+v", cs)
 	}
 }
+
+func TestCheckShadowInspectedWorkspaceHome(t *testing.T) {
+	for _, volumeName := range []string{homes.VolumeName, ""} {
+		t.Run("name="+volumeName, func(t *testing.T) {
+			old := liveMounts([]inspectLiveMount{
+				{Type: "volume", Name: volumeName, Source: "/var/lib/docker/volumes/agentbox-homes-v1/_data", Destination: "/home/user"},
+				{Type: "bind", Source: "/home/user/tools", Destination: "/home/user/tools"},
+				{Type: "bind", Source: "/home/user/src/demo-app", Destination: "/home/user/src/demo-app"},
+				{Type: "bind", Source: "/run/old", Destination: paths.GuestRunDir},
+			}, []inspectMount{{Type: "volume", Source: homes.VolumeName, Target: "/home/user"}})
+			g := grants.Grant{Mounts: []grants.Mount{{Path: "/home/user/tools", Mode: grants.MountModeRO}}}
+			cs, err := CheckShadow(old, g, "/home/user/src/demo-app", "/run/old", "/home/user", func(string) (bool, error) { return true, nil })
+			if err != nil || len(cs) != 0 {
+				t.Fatalf("unchanged HOME and nested binds: conflicts = %+v, %v", cs, err)
+			}
+		})
+	}
+}
+
+func TestCheckShadowChangedVolumeStillConflicts(t *testing.T) {
+	old := liveMounts([]inspectLiveMount{
+		{Type: "volume", Name: "other-home", Source: "/var/lib/docker/volumes/other-home/_data", Destination: "/home/a"},
+	}, nil)
+	cs, err := CheckShadow(old, grants.Grant{}, "/ws", "/run", "/home/a", func(p string) (bool, error) { return p == "/home/a", nil })
+	if err != nil || len(cs) != 1 || cs[0].OldSource != "other-home" {
+		t.Fatalf("changed HOME: conflicts = %+v, %v", cs, err)
+	}
+}
+
+func TestCheckShadowChangedParentPreservesRemountedChild(t *testing.T) {
+	old := []LiveMount{
+		{Type: "bind", Source: "/old-tools", Destination: "/opt/tools"},
+		{Type: "bind", Source: "/opt/tools/bin", Destination: "/opt/tools/bin"},
+	}
+	g := grants.Grant{Mounts: []grants.Mount{
+		{Path: "/opt/tools", Mode: grants.MountModeRO},
+		{Path: "/opt/tools/bin", Mode: grants.MountModeRO},
+	}}
+	cs, err := CheckShadow(old, g, "/ws", "/run", "/home/a", func(p string) (bool, error) { return p == "/opt/tools", nil })
+	if err != nil || len(cs) != 1 || cs[0].Path != "/opt/tools" {
+		t.Fatalf("only changed parent should conflict: %+v, %v", cs, err)
+	}
+}

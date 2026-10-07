@@ -287,6 +287,7 @@ type inspectContainer struct {
 
 type inspectLiveMount struct {
 	Type        string `json:"Type"`
+	Name        string `json:"Name"`
 	Source      string `json:"Source"`
 	Destination string `json:"Destination"`
 	Mode        string `json:"Mode"`
@@ -357,7 +358,22 @@ func liveMounts(live []inspectLiveMount, host []inspectMount) []LiveMount {
 	if len(live) > 0 {
 		out := make([]LiveMount, 0, len(live))
 		for _, m := range live {
-			out = append(out, LiveMount{Type: m.Type, Source: m.Source, Destination: m.Destination, Mode: m.Mode})
+			source := m.Source
+			if m.Type == "volume" {
+				// Docker's live Source is a daemon filesystem path; compare
+				// volume identity using Name, as in the create options.
+				if m.Name != "" {
+					source = m.Name
+				} else {
+					for _, configured := range host {
+						if configured.Type == "volume" && configured.Target == m.Destination {
+							source = configured.Source
+							break
+						}
+					}
+				}
+			}
+			out = append(out, LiveMount{Type: m.Type, Source: source, Destination: m.Destination, Mode: m.Mode})
 		}
 		return out
 	}
