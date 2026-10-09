@@ -26,6 +26,7 @@ type SnapshotDevice struct {
 
 // Snapshot is run/<container>/grants.json.
 type Snapshot struct {
+	Network string           `json:"network,omitempty"`
 	Digest  string           `json:"digest"`
 	Mounts  []SnapshotMount  `json:"mounts"`
 	Devices []SnapshotDevice `json:"devices,omitempty"`
@@ -33,7 +34,7 @@ type Snapshot struct {
 
 // SnapshotOf records g plus live (dev, inode) of each mount source.
 func SnapshotOf(g Grant) (Snapshot, error) {
-	s := Snapshot{Digest: Digest(g)}
+	s := Snapshot{Digest: Digest(g), Network: g.Network}
 	for _, m := range g.Mounts {
 		dev, ino, err := FileIdent(m.Path)
 		if err != nil {

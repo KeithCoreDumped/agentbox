@@ -68,6 +68,11 @@ func Rollback(root, profile string, generation int, progress io.Writer) (*Info, 
 	if target.HelperProtocol > auxfiles.ProtocolVersion || protocolFromLabels(dest.Labels) > auxfiles.ProtocolVersion {
 		return nil, fmt.Errorf("generation helper requires a newer Agentbox CLI; install a newer CLI")
 	}
+	if dest.Labels[LabelNetwork] == "proxy" {
+		if err := checkProxyTopology(dest); err != nil {
+			return nil, err
+		}
+	}
 	if current, err := Find(id); err != nil {
 		return nil, err
 	} else if current != nil {

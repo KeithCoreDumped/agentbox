@@ -17,15 +17,17 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/proxy"
 	"github.com/KeithCoreDumped/agentbox/internal/reserved"
 )
 
 // Config mirrors config.toml. Missing file or keys fall back to Default.
 type Config struct {
-	Image   Image   `toml:"image"`
-	Routing Routing `toml:"routing"`
-	Session Session `toml:"session"`
-	Logging Logging `toml:"logging"`
+	Proxy   *proxy.Config `toml:"proxy,omitempty"`
+	Image   Image         `toml:"image"`
+	Routing Routing       `toml:"routing"`
+	Session Session       `toml:"session"`
+	Logging Logging       `toml:"logging"`
 }
 
 // Image pins the managed image shared by all workspaces (design 02 §5).
@@ -163,6 +165,14 @@ func Load() (Config, error) {
 		}
 		return cfg, fmt.Errorf("%s: invalid configuration value type", path)
 	}
+	if md.IsDefined("proxy") {
+		defaults := proxy.Default()
+		cfg.Proxy = &defaults
+		if _, err := toml.Decode(string(data), &cfg); err != nil {
+			return cfg, fmt.Errorf("invalid proxy configuration")
+		}
+		cfg.Proxy.FinalExplicit = md.IsDefined("proxy", "final")
+	}
 	// Array-of-table entries must not inherit fields from the built-in
 	// first element. In particular, omitted optional means false.
 	if md.IsDefined("session", "files") {
@@ -278,6 +288,8 @@ func Template() (string, error) {
 		"# Lists replace their complete built-in list. Compatible image updates use `agentbox upgrade`;\n" +
 		"# grant/create-option changes use `agentbox upgrade` (writable layer is kept).\n" +
 		"# Other settings apply on the next invocation. files.optional defaults to false.\n" +
+		"# Optional network proxy: workspace grant network = \"proxy\".\n" +
+		"# [proxy]\n# mode = \"host\"\n# final = \"proxy\"\n# reject = []\n# direct = []\n# proxy = []\n# [proxy.host]\n# upstream = \"socks5://127.0.0.1:7890\"\n# relay_port = 17890\n# [proxy.gateway]\n# enable = false\n# port = 18080\n# Whitelist: final=reject; blacklist: reject=[...]; split: direct=[...].\n" +
 		"# " + strings.ReplaceAll(strings.TrimSuffix(b.String(), "\n"), "\n", "\n# ") + "\n", nil
 }
 

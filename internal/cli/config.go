@@ -13,6 +13,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/proxy"
 )
 
 func cmdConfig(args []string, stdout, stderr io.Writer) int {
@@ -53,6 +54,12 @@ func cmdConfig(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "Agentbox: config error: %v\n", err)
 			return 95
 		}
+		if cfg.Proxy != nil {
+			if _, err := proxy.Render(*cfg.Proxy); err != nil {
+				fmt.Fprintf(stderr, "Agentbox: config error: %v\n", err)
+				return 95
+			}
+		}
 		bad := false
 		for _, f := range cfg.Session.Files {
 			if f.Optional {
@@ -88,6 +95,10 @@ func cmdConfig(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			fmt.Fprintf(stderr, "Agentbox: config error: %v\n", err)
 			return 95
+		}
+		if cfg.Proxy != nil {
+			p := cfg.Proxy.Redacted()
+			cfg.Proxy = &p
 		}
 		var b bytes.Buffer
 		if err := toml.NewEncoder(&b).Encode(cfg); err != nil {

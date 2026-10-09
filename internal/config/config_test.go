@@ -105,3 +105,20 @@ func TestQuotedUnknownKeyLine(t *testing.T) {
 		t.Fatalf("line position: %v", err)
 	}
 }
+
+// A semantically invalid [proxy] is reported by proxied workspaces and
+// config check, not by every Load.
+func TestLoadDefersProxyValidation(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "agentbox", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("[proxy]\nmode = \"standalone\"\n[proxy.standalone]\nconfig = \"/nonexistent.yaml\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil || cfg.Proxy == nil || cfg.Proxy.Mode != "standalone" {
+		t.Fatalf("Load = %+v, %v", cfg.Proxy, err)
+	}
+}

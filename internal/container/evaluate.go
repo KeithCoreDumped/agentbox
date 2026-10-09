@@ -102,6 +102,13 @@ func Evaluate(root, profile, image string) Assessment {
 		return a
 	}
 	a := EvaluateExisting(root, profile, image, c, st)
+	// Proxy notes cost several docker calls; only status/doctor need them
+	// here. Sessions collect them once in the shim.
+	if c != nil {
+		for _, note := range ProxyNotes(*c) {
+			a.add(false, ProxyNoteMessage(note))
+		}
+	}
 	if st != nil {
 		for k, g := range st.Generations {
 			if k != strconv.Itoa(st.ActiveGeneration) {

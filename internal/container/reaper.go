@@ -28,6 +28,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/proxy"
 )
 
 // GuestExecBin is the in-container wrapper baked into the managed image
@@ -239,6 +240,7 @@ func reapExec(containerName, dir, execID string) {
 	if err != nil {
 		return
 	}
+	proxy.NewStore(paths.ProxyDir()).Revoke(containerName, execID)
 	_ = KillExec(containerName, execID)
 	_ = unlock()
 	_ = os.Remove(lockPath)

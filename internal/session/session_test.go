@@ -4,6 +4,7 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/proxy"
 )
 
 func testWhitelist() config.EnvPassthrough {
@@ -412,5 +414,47 @@ func TestExecNotRunning(t *testing.T) {
 	// docker exec must never have been attempted.
 	if _, err := os.Stat(filepath.Join(dir, "execargs")); !os.IsNotExist(err) {
 		t.Fatal("docker exec ran for a stopped container")
+	}
+}
+
+func TestProxyWorkspaceFiltersAllProxyVariables(t *testing.T) {
+	got := FilterProxyEnv([]string{"HTTP_PROXY=http://remote:9", "NO_PROXY=localhost", "ALL_PROXY=socks5://remote:9", "https_proxy=http://remote:9", "ANTHROPIC_API_KEY=token"})
+	if len(got) != 1 || got[0] != "ANTHROPIC_API_KEY=token" {
+		t.Fatalf("proxy environment=%v", got)
+	}
+}
+
+// With the gateway on, only tokens reach the workspace: known keys are
+// replaced and any other forwarded credential is withheld.
+func TestGatewayPlanKeepsRealKeysOnHost(t *testing.T) {
+	wl := config.Default().Session.EnvPassthrough
+	env := []string{
+		"ANTHROPIC_API_KEY=real-anthropic", "ANTHROPIC_BASE_URL=https://api.private.example",
+		"XAI_API_KEY=real-xai", "CODEX_API_KEY=real-codex", "CLAUDE_CODE_OAUTH_TOKEN=real-oauth",
+		"GROK_MODEL=grok-4", "ANTHROPIC_CUSTOM_HEADERS=x: y", "UNLISTED_API_KEY=not-forwarded",
+	}
+	p := planGateway(env, wl, &CodexCredential{Endpoint: "https://api.openai.com/v1", Env: "AGENTBOX_CODEX_API_KEY", Key: "real-bridge"})
+	got := map[string]proxy.Credential{}
+	for _, c := range p.creds {
+		got[c.Env] = c
+	}
+	if got["ANTHROPIC_API_KEY"].Endpoint != "https://api.private.example" || got["ANTHROPIC_API_KEY"].Style != "api-key" ||
+		got["XAI_API_KEY"].Endpoint != "https://api.x.ai/v1" || got["AGENTBOX_CODEX_API_KEY"].Value != "real-bridge" {
+		t.Fatalf("credentials=%+v", p.creds)
+	}
+	if fmt.Sprint(p.urls) != "[ANTHROPIC_BASE_URL GROK_XAI_API_BASE_URL]" {
+		t.Fatalf("urls=%v", p.urls)
+	}
+	if fmt.Sprint(p.withheld) != "[CLAUDE_CODE_OAUTH_TOKEN CODEX_API_KEY]" {
+		t.Fatalf("withheld=%v", p.withheld)
+	}
+	g := Gateway{Withheld: p.withheld}
+	if out := strings.Join(g.Filter(env), " "); strings.Contains(out, "real-codex") || strings.Contains(out, "real-oauth") {
+		t.Fatalf("filter kept a withheld credential: %s", out)
+	}
+
+	p = planGateway([]string{"CLAUDE_CODE_USE_BEDROCK=1", "ANTHROPIC_API_KEY=real", "CODEX_API_KEY=real-codex"}, wl, nil)
+	if len(p.creds) != 0 || len(p.urls) != 0 || fmt.Sprint(p.withheld) != "[CODEX_API_KEY]" || len(p.warnings) != 1 {
+		t.Fatalf("bedrock plan=%+v", p)
 	}
 }

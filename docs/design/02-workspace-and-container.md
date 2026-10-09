@@ -123,6 +123,8 @@ docker create
 * **security-opt**:不设 `--security-opt`,维持 Docker 默认 seccomp 与 AppArmor。容器即隔离边界,不创建 user namespace,也不支持嵌套 bwrap。内层沙箱与审批起始默认由第 8.6 节写入各 CLI 配置,不插模式 flag;
 * env、挂载、设备只在 create 时固化,profile、metadata 或 workspace grant 变更需要 recreate。workspace 文件里的 `permission`(第 8.6、15 节)每次 exec 读取,不用 recreate。
 
+代理 grant 的 create 另加 `--network agentbox-proxy`、network/topology label 和本代 resolv.conf 的只读挂载;网络先于 docker create 创建。启动经临时 NET_ADMIN helper 注入路由,workspace 不获得该 capability。详见 [06](06-network-proxy.md)。
+
 ## 7. 文件系统模型
 
 默认只 bind mount workspace root 与 `/run/agentbox`。容器 `$HOME` 的路径与宿主 HOME 相同,但内容来自共享 named volume `agentbox-homes-v1` 的子路径 `homes/<workspace-id>/home`,**不**自动挂载宿主 HOME、SSH 目录、cloud credentials、browser profile、keychain,也**不**把卷根或 `homes/` 挂给普通 workspace 容器。workspace root 不得等于宿主 HOME 或为其祖先,也不得覆盖该 workspace 的 CLI 状态路径(`~/.claude`、`~/.claude.json`、`~/.codex`、`~/.grok`)。容器自身的 Linux root filesystem 正常可见。
@@ -146,6 +148,8 @@ workspace 或 grant 挂载位于宿主 HOME 内时,Docker 会在本 workspace �
 * 凭据不经配置键或附属文件透传:Claude 的 `env`、`apiKeyHelper` 等键在硬拒绝表中,Codex 凭据只来自 8.1 节的凭据来源解析,Grok 凭据只经 env passthrough(8.5 节);
 * 审批起始默认与 Codex 内层沙箱由 Agentbox 写入各 CLI 配置通道(8.6 节),不从宿主投影对应保留键;
 * MVP 不支持容器内 OAuth 登录、ChatGPT access token、grok.com 浏览器登录或宿主 Keychain 凭据。订阅额度在容器内不可用。
+
+启用代理的 API 凭据网关时,以下桥解析的真实 key/endpoint 保留在宿主,exec 环境和 Codex base_url 投影替换为本次会话 token/网关地址。会话取消、容器停止、keeper 退出均撤销 token;见 [06 第 5 节](06-network-proxy.md#5-凭据网关)。
 
 ### 8.1 Codex 配置桥边界
 
@@ -212,6 +216,8 @@ requires_openai_auth = false
 ```
 
 Agentbox 把投影结果序列化为 Codex `-c key=value` 覆盖,不生成项目级 `.codex/config.toml`,不复制宿主 `config.toml`。模型/provider 投影与 8.6 节的沙箱/审批 `-c` 均先于原始参数注入,因此用户在原始命令中显式给出的 `-c`/`--model`/`--sandbox`/`--ask-for-approval` 仍可覆盖它;保护内部凭据的 shell 环境排除规则除外,不允许用户取消。`sandbox_mode` 与 `approval_policy` 不列入该拒绝表。
+
+Codex 的 exec/review 自带 `-c` 时,shim 也向子命令配置组写入桥的默认项,避免子命令取代全局配置后丢失 provider、网关 endpoint 和 key exclusion。调用者普通配置仍在默认项之后生效。
 
 ### 8.2 Codex key 进程注入
 
@@ -459,6 +465,7 @@ workspace = "/home/alice/src/fpga-proj"   # 必填,canonical path
 
 # 审批起始默认,每次会话读取,不用 recreate(第 8.6 节)
 # permission = "full"   # full(默认) | ask
+# network = "default"   # default(默认) | proxy,改变后 upgrade
 
 # 每个 [[mount]] 块是一项,重复该块即可挂载多个路径
 [[mount]]
@@ -476,6 +483,7 @@ path = "/dev/ttyUSB0"     # 仅 Linux 宿主
 TOML 的行内数组(`mount = [{ path = "..." }, ...]`)解析结果相同,模板与文档只示范 `[[mount]]` 块形式。
 
 * `workspace` 必须等于该 workspace 的 canonical path。hash 单向,文件内路径用于校验以及人和 `doctor` 反查归属;不一致时拒绝创建容器;
+* `network` 可选,只接受 `"default"` / `"proxy"`,进入 digest 与 generation 快照。省略和显式 default 的 digest 与旧版本一致;proxy 要求宿主配置,变更后执行 upgrade,详见 [06](06-network-proxy.md)。
 * `permission` 可选,值为 `"full"` 或 `"ask"`;省略或文件不存在视为 `full`。非法值是配置错误,managed 调用以退出码 95 失败。该键每次 exec 读取,不进第 15.4 节的 digest;
 * 解析分两步:先 Decode(TOML、未知键、`workspace`、`permission`),再校验挂载与设备。create 两步都做;已有容器的 exec 只取 Decode 的 `permission`,挂载源缺失时仍应用审批默认,并沿用 `grant-error` 提示;
 * workspace 改名或移动后 hash 变化,旧文件成为 orphan,与旧容器同样处理(第 11 节),由 `doctor` 报告,不自动迁移;

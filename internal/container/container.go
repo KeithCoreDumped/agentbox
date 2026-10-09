@@ -69,6 +69,8 @@ var ErrDockerNotFound = errors.New("docker CLI not found in PATH")
 
 // Info is one agentbox container discovered via docker inspect.
 type Info struct {
+	StartedAt  string
+	Networks   map[string]string
 	ID         string
 	ImageID    string
 	Name       string
@@ -277,7 +279,8 @@ type inspectContainer struct {
 	ImageID string `json:"Image"`
 	Name    string `json:"Name"` // docker reports names with a leading "/"
 	State   struct {
-		Status string `json:"Status"`
+		Status    string `json:"Status"`
+		StartedAt string `json:"StartedAt"`
 	} `json:"State"`
 	Config struct {
 		Image    string            `json:"Image"`
@@ -293,7 +296,10 @@ type inspectContainer struct {
 		Mounts   []inspectMount   `json:"Mounts"`
 		Binds    []string         `json:"Binds"`
 	} `json:"HostConfig"`
-	Mounts []inspectLiveMount `json:"Mounts"`
+	Mounts          []inspectLiveMount `json:"Mounts"`
+	NetworkSettings struct {
+		Networks map[string]struct{ NetworkID string }
+	}
 }
 
 type inspectDevice struct {
@@ -327,6 +333,9 @@ func inspect(ids []string) ([]Info, error) {
 	if err != nil {
 		return nil, err
 	}
+	return decodeContainerInspect(out)
+}
+func decodeContainerInspect(out []byte) ([]Info, error) {
 	var raw []inspectContainer
 	if err := json.Unmarshal(out, &raw); err != nil {
 		return nil, fmt.Errorf("parsing docker inspect output: %w", err)
@@ -337,7 +346,12 @@ func inspect(ids []string) ([]Info, error) {
 		if labels == nil {
 			labels = map[string]string{}
 		}
+		networks := map[string]string{}
+		for name, n := range c.NetworkSettings.Networks {
+			networks[name] = n.NetworkID
+		}
 		infos = append(infos, Info{
+			StartedAt: c.State.StartedAt, Networks: networks,
 			ID:       c.ID,
 			ImageID:  c.ImageID,
 			Name:     strings.TrimPrefix(c.Name, "/"),
@@ -531,6 +545,9 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 		}
 
 		if c.Running() {
+			if err := startContainer(*c, progress); err != nil {
+				return nil, false, err
+			}
 			startReaper(c.Name, progress)
 			return c, false, nil
 		}
@@ -548,10 +565,11 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 		if err := writeRunMetadata(paths.RunDir(c.Name), root, profile, id, image, c.Generation(), ver, source); err != nil {
 			return nil, false, err
 		}
-		if err := Start(c.ID); err != nil {
+		if err := startContainer(*c, progress); err != nil {
 			return nil, false, err
 		}
 		c.State = "running"
+		refreshProxyInfo(c)
 		startReaper(c.Name, progress)
 		return c, false, nil
 	}
@@ -579,6 +597,7 @@ func prepareCreate(root, profile, imageTag string, progress io.Writer) (grants.G
 }
 
 type createOpts struct {
+	ProxyTopology  string
 	Name           string
 	Hostname       string
 	Root           string
@@ -703,8 +722,7 @@ func createGeneration(o createOpts, progress io.Writer) (*Info, error) {
 	if err := grants.WriteSnapshot(o.RunDir, o.Grant); err != nil {
 		return nil, err
 	}
-	args := createArgs(o)
-	if _, err := runDocker(args...); err != nil {
+	if err := createWorkspaceContainer(&o); err != nil {
 		if existing, ierr := inspectByNameOrID(o.Name); ierr == nil && existing != nil && existing.Name == o.Name {
 			if verr := validateCandidate(*existing, o); verr != nil {
 				return nil, verr
@@ -714,6 +732,23 @@ func createGeneration(o createOpts, progress io.Writer) (*Info, error) {
 		return nil, err
 	}
 	return finishGeneration(o, progress)
+}
+
+// Network topology and container attachment are one transaction with respect
+// to proxy maintenance. Release before finishGeneration takes the start lock.
+func createWorkspaceContainer(o *createOpts) error {
+	if o.Grant.Network == "proxy" {
+		unlock, err := fslock.Lock(paths.ProxyLock())
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if err := prepareProxyCreate(o); err != nil {
+			return err
+		}
+	}
+	_, err := runDocker(createArgs(*o)...)
+	return err
 }
 
 func finishGeneration(o createOpts, progress io.Writer) (*Info, error) {
@@ -728,7 +763,7 @@ func finishGeneration(o createOpts, progress io.Writer) (*Info, error) {
 	if err := validateCandidate(c, o); err != nil {
 		return nil, err
 	}
-	if err := Start(c.ID); err != nil {
+	if err := startContainer(c, progress); err != nil {
 		return nil, err
 	}
 	if err := ensureContainerUser(c.ID, progress); err != nil {
@@ -736,6 +771,7 @@ func finishGeneration(o createOpts, progress io.Writer) (*Info, error) {
 		return nil, err
 	}
 	c.State = "running"
+	refreshProxyInfo(&c)
 	startReaper(c.Name, progress)
 	return &c, nil
 }
@@ -746,6 +782,9 @@ func finishGeneration(o createOpts, progress io.Writer) (*Info, error) {
 func validateCandidate(c Info, o createOpts) error {
 	bad := func(why string) error {
 		return fmt.Errorf("candidate container %s does not match requested generation: %s", c.Name, why)
+	}
+	if err := proxyCandidate(c, o); err != nil {
+		return bad(err.Error())
 	}
 	if c.Name != o.Name || c.Labels[LabelManaged] != "true" || c.Schema() != SchemaV2 ||
 		c.WorkspaceID() != o.ID || c.Workspace() != o.Root || c.Profile() != o.Profile || c.Generation() != o.Generation {
@@ -805,6 +844,9 @@ func validateCandidate(c Info, o createOpts) error {
 			continue
 		}
 		if got.Source == o.RunDir && got.Target == paths.GuestRunDir && !got.ReadOnly {
+			continue
+		}
+		if o.Grant.Network == "proxy" && got.Source == filepath.Join(o.RunDir, "resolv.conf") && got.Target == "/etc/resolv.conf" && got.ReadOnly {
 			continue
 		}
 		allowed := false
@@ -922,6 +964,9 @@ func createArgs(o createOpts) []string {
 		digest = o.Digest
 	}
 	args := []string{"create", "--name", o.Name, "--init"}
+	if o.Grant.Network == "proxy" {
+		args = append(args, "--network", proxyName, "--label", LabelNetwork+"=proxy", "--label", LabelProxyTopology+"="+o.ProxyTopology, "-v", filepath.Join(o.RunDir, "resolv.conf")+":/etc/resolv.conf:ro")
+	}
 	if o.Hostname != "" {
 		args = append(args, "--hostname", o.Hostname)
 	}
@@ -1322,6 +1367,16 @@ func execRoot(nameOrID string, argv []string) (string, error) {
 
 // Start starts a created/stopped container by name or ID.
 func Start(nameOrID string) error {
+	c, e := inspectByNameOrID(nameOrID)
+	if e != nil {
+		return e
+	}
+	if c == nil {
+		return fmt.Errorf("container not found: %s", nameOrID)
+	}
+	return startContainer(*c, io.Discard)
+}
+func rawStart(nameOrID string) error {
 	_, err := runDocker("start", nameOrID)
 	return err
 }

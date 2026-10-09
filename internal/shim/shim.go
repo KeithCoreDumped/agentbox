@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -165,6 +166,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	// §§8, 8.5). Grok credentials are not bridged: they ride the env
 	// passthrough like Claude's.
 	var bridgeArgs, extraEnv, configWarnings []string
+	var codexEndpoint string
 	var credSource codexbridge.Source
 	var grokCfg []byte
 	if name == "codex" {
@@ -179,6 +181,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		}
 		configWarnings = append(configWarnings, b.ConfigWarnings...)
 		bridgeArgs = b.Args
+		codexEndpoint = b.Endpoint
 		credSource = b.Source
 		// Overrides the caller's AGENTBOX_CODEX_API_KEY by name; that one
 		// was only an input to source resolution (design 02 §8.2).
@@ -226,7 +229,8 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	c, created, err := container.EnsureHeld(root, profile, cfg.Image.Ref(), os.Stderr)
 	if err != nil {
 		var grantErr *grants.FileError
-		if errors.As(err, &grantErr) {
+		var proxyErr *container.ProxyConfigError
+		if errors.As(err, &grantErr) || errors.As(err, &proxyErr) {
 			id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
 			fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `agentbox status --details`\ndetails: agentbox logs %s\n", err, id)
 			return exitConfig
@@ -253,6 +257,54 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		execCwd = canonical
 	}
 	execID := session.NewExecID()
+	releaseExec, err := session.LockExec(c.Name, execID)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Agentbox: cannot lock session")
+		return exitProvisioning
+	}
+	defer releaseExec()
+	var codexCred *session.CodexCredential
+	if name == "codex" {
+		for _, kv := range extraEnv {
+			if k, v, _ := strings.Cut(kv, "="); k == codexbridge.APIKeyEnv {
+				codexCred = &session.CodexCredential{Endpoint: codexEndpoint, Env: k, Key: v}
+			}
+		}
+	}
+	gw, err := session.PrepareGateway(*c, execID, name, os.Environ(), cfg.Session.EnvPassthrough, codexCred)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Agentbox: cannot prepare gateway credentials")
+		return exitProvisioning
+	}
+	defer gw.Revoke()
+	configWarnings = append(configWarnings, gw.Warnings...)
+	gatewayEnv := gw.Names
+	if gw.Enabled {
+		// Replace by name so the real Codex key never sits beside its token.
+		replaced := map[string]bool{}
+		for _, kv := range gw.Env {
+			k, _, _ := strings.Cut(kv, "=")
+			replaced[k] = true
+		}
+		kept := extraEnv[:0]
+		for _, kv := range extraEnv {
+			if k, _, _ := strings.Cut(kv, "="); !replaced[k] {
+				kept = append(kept, kv)
+			}
+		}
+		extraEnv = append(kept, gw.Env...)
+		if name == "codex" {
+			for i, arg := range bridgeArgs {
+				key, _, ok := strings.Cut(arg, "=")
+				if ok && strings.HasSuffix(key, ".base_url") {
+					bridgeArgs[i] = key + "=" + strconv.Quote(session.GatewayURL)
+				}
+			}
+			gatewayEnv = append(gatewayEnv, "codex.base_url")
+			sort.Strings(gatewayEnv)
+		}
+	}
+
 	// Per-exec files under the run dir; removed when the session ends,
 	// or by the reaper if this shim dies first (design 03 §4).
 	var cleanup []string
@@ -393,8 +445,12 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	// --model from the caller still wins (design 02 §8.1).
 	cliArgv := append([]string{GuestCLIDir + "/" + name}, bridgeArgs...)
 	cliArgv = append(cliArgv, injectArgs...)
-	cliArgv = append(cliArgv, argv[1:]...)
-	code, err := session.Exec(*c, execID, execCwd, cliArgv, os.Environ(), cfg.Session.EnvPassthrough, extraEnv)
+	userArgs := argv[1:]
+	if name == "codex" {
+		userArgs = codexConfigScopes(bridgeArgs, userArgs)
+	}
+	cliArgv = append(cliArgv, userArgs...)
+	code, err := session.ExecHeld(*c, execID, execCwd, cliArgv, gw.Filter(os.Environ()), cfg.Session.EnvPassthrough, extraEnv)
 	// err == nil means the wrapper ran, and it installs before spawning
 	// the CLI — whatever the CLI's exit code, the removals were applied.
 	if err == nil && confirmRemove {
@@ -404,13 +460,16 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			}
 		}
 	}
-	dropped := session.DroppedLoopbackProxies(os.Environ(), cfg.Session.EnvPassthrough)
+	dropped := session.DroppedProxyEnv(*c, os.Environ(), cfg.Session.EnvPassthrough)
 	notices := collectNotices(*c, cfg, dropped, settingsSkipped, configWarnings)
+	if len(gw.Withheld) > 0 {
+		notices = append(notices, logging.Notice{Code: "gateway-withheld", Message: strings.Join(gw.Withheld, ", ") + " not forwarded: credential gateway is on and does not replace them"})
+	}
 	logSession(sessionLog{
 		name: name, argv: argv, cwd: cwd, decision: d,
 		root: root, profile: profile, container: c, created: created,
 		execID: execID, start: start, code: code, err: err,
-		dropped: dropped, skipped: skippedKeys, warnings: configWarnings,
+		gatewayEnv: gatewayEnv, dropped: dropped, skipped: skippedKeys, warnings: configWarnings,
 		credSource: credSource,
 		permission: permission, permissionSource: permissionSource, notices: notices, optionalMissing: optionalMissing,
 	})
@@ -438,16 +497,27 @@ func collectNotices(c container.Info, cfg config.Config, dropped []string, setti
 		add("upgrade", a.UpgradeHint())
 	}
 	for _, name := range dropped {
-		add("dropped-proxy", name+" points to loopback and was not forwarded")
+		if c.Labels[container.LabelNetwork] == "proxy" {
+			add("dropped-proxy", "proxied workspace; proxy variables are not forwarded: "+name)
+		} else {
+			add("dropped-proxy", name+" points to loopback and was not forwarded")
+		}
 	}
 	if settingsSkipped {
 		add("settings-skipped", "caller passed --settings; Agentbox Claude settings (host projection, approval default) were not applied")
+	}
+	for _, note := range container.ProxyNotes(c) {
+		if note != "network: proxy" {
+			add(note, container.ProxyNoteMessage(note))
+		}
 	}
 	for _, w := range warnings {
 		// Key-type warnings first: they may name a status line key
 		// (tui.status_line, ui.status_line) without being a dropped
 		// status line command.
 		switch {
+		case strings.Contains(w, "gateway bypassed"):
+			add("gateway-bypassed", w)
 		case strings.Contains(w, "session.grok_config") && strings.Contains(w, "unsupported value type"):
 			add("grok-key-unsupported", w)
 		case strings.Contains(w, "session.codex_config") && strings.Contains(w, "unsupported value type"):
@@ -465,6 +535,46 @@ func collectNotices(c container.Info, cfg config.Config, dropped []string, setti
 		}
 	}
 	return out
+}
+
+// Codex's exec/review config group replaces the global -c group when the
+// caller supplies a subcommand -c. Repeat bridge defaults in that group so
+// the provider, gateway URL and key exclusion survive ordinary user options.
+// The caller's overrides still follow these defaults.
+func codexConfigScopes(defaults, args []string) []string {
+	command := -1
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return args
+		}
+		if strings.HasPrefix(arg, "-") {
+			switch arg {
+			case "-c", "--config", "-m", "--model", "-p", "--profile", "-i", "--image", "-s", "--sandbox", "-a", "--ask-for-approval", "-C", "--cd", "--add-dir", "--enable", "--disable":
+				i++
+			}
+			continue
+		}
+		switch arg {
+		case "exec", "e", "review":
+			command = i
+		}
+		break
+	}
+	if command < 0 {
+		return args
+	}
+	for _, arg := range args[command+1:] {
+		if arg == "--" {
+			break
+		}
+		if arg == "--config" || strings.HasPrefix(arg, "--config=") || strings.HasPrefix(arg, "-c") && !strings.HasPrefix(arg, "--") {
+			out := append([]string{}, args[:command+1]...)
+			out = append(out, defaults...)
+			return append(out, args[command+1:]...)
+		}
+	}
+	return args
 }
 
 // codexBridge loads the Codex config bridge from the host environment
@@ -489,6 +599,7 @@ type sessionLog struct {
 	code                             int
 	err                              error
 	dropped, skipped, warnings       []string
+	gatewayEnv                       []string
 	optionalMissing                  []string
 	notices                          []logging.Notice
 	credSource                       codexbridge.Source
@@ -514,6 +625,7 @@ func logSession(s sessionLog) {
 		Argc:                  len(s.argv) - 1,
 		DurationMs:            time.Since(s.start).Milliseconds(),
 		DroppedEnv:            s.dropped,
+		GatewayEnv:            s.gatewayEnv,
 		CodexCredentialSource: string(s.credSource),
 		ConfigSkipped:         s.skipped,
 		Permission:            s.permission,

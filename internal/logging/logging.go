@@ -32,6 +32,7 @@ const (
 // Event is one invocation record. Lines stay under 4 KB so concurrent
 // appends are atomic.
 type Event struct {
+	GatewayEnv            []string `json:"gatewayEnv,omitempty"`
 	Time                  string   `json:"time"`
 	Event                 string   `json:"event"` // "session" | "passthrough" | ...
 	CLI                   string   `json:"cli"`

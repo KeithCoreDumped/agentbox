@@ -61,6 +61,8 @@ Grok 的 key 与 endpoint(`XAI_API_KEY`、`GROK_XAI_API_BASE_URL` 等)与 Claude
 
 `CODEX_HOME`、`CODEX_API_KEY`、`CODEX_ACCESS_TOKEN` 即使被 `CODEX_` 前缀命中也必须拒绝转发;`CLAUDE_CONFIG_DIR` 即使被 `CLAUDE_` 前缀命中也必须拒绝转发。`GROK_HOME`、`GROK_CONFIG`、`GROK_CONFIG_PATH`、`GROK_AUTH_PROVIDER_COMMAND`、`GROK_LOG_FILE` 即使被 `GROK_` 前缀命中也必须拒绝转发。`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 与 `GROK_HOME` / `GROK_CONFIG_PATH` / `GROK_LOG_FILE` / `GROK_AUTH_PROVIDER_COMMAND` 会把宿主路径或宿主命令错误带入 Linux 容器(宿主 Claude settings 由 `02` 第 8.3 节投影,宿主 Grok config 由 `02` 第 8.5 节投影,不靠这些变量);`GROK_CONFIG` 是调用者 overlay,managed 会话不支持;`CODEX_API_KEY` / `CODEX_ACCESS_TOKEN` 会绕过单一凭据桥。`AGENTBOX_CODEX_BASE_URL` 与 `AGENTBOX_CODEX_API_KEY` 是 Codex 配置桥的可选输入(`02` 第 8.1 节凭据来源),由 shim 消费,不作为普通 passthrough 变量进入容器。
 
+代理 workspace 不转发任何 `*_proxy` 变量(大小写不敏感,包括 NO_PROXY)。active gateway 开启时,已知 API key 与 endpoint 经宿主登记替换为会话 token/网关地址,`gatewayEnv` 只记录被替换的名字。详见 [06](06-network-proxy.md)。
+
 ### 2.1 值不进 Docker argv
 
 禁止构造 `docker exec -e NAME=value`。Docker argv 可被同一宿主上的进程列表观察,这会暴露 API key、AionUI runtime/bridge token 及其他白名单值。
@@ -83,7 +85,7 @@ Grok 的 key 与 endpoint(`XAI_API_KEY`、`GROK_XAI_API_BASE_URL` 等)与 Claude
 
 容器位于 Docker 默认 bridge 网络,容器内的 `127.0.0.1` / `localhost` 是容器自身的 loopback,而不是宿主。宿主常见的代理设置(如 `http_proxy=http://127.0.0.1:7890`)原样转发后,容器内 CLI 的所有请求都会被拒绝连接。2026-09 在 WSL2 mirrored 网络 + Docker Engine 上实测:代理实际监听在 Windows loopback,bridge 容器无论用 `127.0.0.1` 还是 `host.docker.internal`(`host-gateway`)都连不上,只有 `--network host` 可达;同一环境下 bridge 容器不经代理可直连 API endpoint。
 
-Agentbox 不做代理地址改写,也不为此改变容器网络模式。规则:
+以下规则适用于默认网络 workspace:
 
 1. 名字以 `_proxy` 结尾(大小写不敏感,`NO_PROXY` / `no_proxy` 除外)且已通过白名单的变量,若值的 host 是 loopback 字面量,则**不转发**,容器内该变量不存在,CLI 直连;
 2. loopback 判定仅看字面量,不做 DNS 解析:`127.0.0.0/8`、`::1`(含 IPv4-mapped)、`localhost`、`*.localhost`、`0.0.0.0` / `::`。无 scheme 的值(`127.0.0.1:7890`)按 `http://` 解析;无法解析的值原样转发;
@@ -92,6 +94,8 @@ Agentbox 不做代理地址改写,也不为此改变容器网络模式。规则:
 5. 需要让容器走代理的用户,应把代理变量写成容器可达的非 loopback 地址(宿主局域网 IP 且代理允许 LAN 连接;Docker Desktop / OrbStack 上可用 `host.docker.internal`,Linux Docker Engine 上 Agentbox 不添加 `--add-host`,该名字不可解析)。可达性由用户负责。
 
 同类问题 `ANTHROPIC_BASE_URL` 等 endpoint 变量指向 loopback 时同样不可达,但它们不是代理变量,本节不处理,原样转发。
+
+grant 选择 `network = "proxy"` 后,宿主 loopback 代理通过 keeper relay 提供给 sidecar,ws 经 TUN 出站,无需转发上述代理变量。见 [06 第 2 节](06-network-proxy.md#2-拓扑与内核边界)。
 
 ## 3. 退出码
 

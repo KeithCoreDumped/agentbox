@@ -17,6 +17,7 @@ func Template(canonical, goos string) string {
 	if goos == "linux" {
 		s += "\n# [[device]]\n# path = \"/dev/ttyUSB0\"\n"
 	}
+	s += "\n# Network: omitted/default = Docker bridge; proxy = shared TUN sidecar.\n# network = \"proxy\"  # requires [proxy] in config.toml; apply with agentbox upgrade\n"
 	return s
 }
 

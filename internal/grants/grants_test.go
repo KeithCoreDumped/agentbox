@@ -469,3 +469,21 @@ func TestLoadPermissionSkipsResourceChecks(t *testing.T) {
 		t.Fatalf("unknown key: %v", err)
 	}
 }
+
+func TestNetworkDigestCompatibility(t *testing.T) {
+	if Digest(Grant{}) != Digest(Grant{Network: "default"}) {
+		t.Fatal("default network changed existing digest")
+	}
+	if Digest(Grant{}) == Digest(Grant{Network: "proxy"}) {
+		t.Fatal("proxy network did not change digest")
+	}
+	for _, network := range []string{"proxy", "default"} {
+		g, e := Parse([]byte("workspace = \"/tmp/workspace\"\nnetwork = \""+network+"\"\n"), "/tmp/workspace")
+		if e != nil || g.Network != network {
+			t.Fatalf("network parse: %v", e)
+		}
+	}
+	if _, e := Parse([]byte("workspace = \"/tmp/workspace\"\nnetwork = \"unknown\"\n"), "/tmp/workspace"); e == nil {
+		t.Fatal("invalid network accepted")
+	}
+}

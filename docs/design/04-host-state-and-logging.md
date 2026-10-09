@@ -12,6 +12,7 @@
 
 ~/.local/state/agentbox/
     workspaces.json             managed workspace 列表
+    locks/proxy.lock                     全局代理维护独占 / 启动及登记共享
     locks/<workspace-id>.lock            provisioning 锁
     locks/<workspace-id>.maintain.lock   会话共享 / 维护独占
     environments/<workspace-id>.json     active generation、已应用 revision 与 helper 协议，schema 2
@@ -26,6 +27,16 @@
         exec/<exec-id>.grok-config.toml       Grok config 投影(02 §8.5),会话结束删除
         exec/<exec-id>.files.json             附属配置文件清单(02 §8.4)
         files/                                附属配置文件快照
+    proxy/                     仅宿主可见,不挂进 workspace
+        topology.json          固定 network ID 与 subnet
+        pending/<digest>/      config.yaml/bootstrap.sh/snapshot.json
+        active/<digest>/       生效配置快照
+        active.json            applying/ready/failed 指针
+        gw/                    token 哈希 -> 凭据登记(0600)
+        gw-index/<container>/  撤销索引与宿主 session flock(0600)
+        keeper.lock            singleton flock
+        keeper.sock            控制与健康接口(0600)
+        keeper.log[.1]         4 MiB 轮转
     logs/
         agentbox.jsonl
 
@@ -118,6 +129,8 @@ agentbox home list|export|import|rm|backup|restore
 
 "必需附属文件在宿主上存在"依赖宿主状态,不属于静态校验;`config check` 顺带报告,会话在投递时再判定。
 
+代理管理命令为 `proxy status/check/restart/stop [--force]/logs [-f]`,详见 [06 第 6 节](06-network-proxy.md#6-命令与验证)。
+
 ### 3.3 logs
 
 ```text
@@ -168,7 +181,8 @@ agentbox logs --json             原样输出 JSONL
 * host passthrough 因进程替换只写 `event: "passthrough"` 的 start 记录,无 duration/exitCode;
 * `reason` 记录 routing 命中的规则(`managed-env-guard`、`mode-override`、`host-command`、`version-probe`、`workspace-match`、`no-match`);
 * `errorCategory` 取 `agentbox` / `config` / `docker` / `provisioning` / `cli` 之一;`config` 对应退出码 95(`03` 第 3 节);
-* `droppedEnv`(可选,managed session)列出因指向 loopback 而未转发的代理变量名(`03` 第 2.2 节),只记名字,不记值;为空时省略;
+* `gatewayEnv`(可选)只列出网关替换的凭据/endpoint 名字,不记真实值、token 或 URL;详见 [06](06-network-proxy.md);
+* `droppedEnv`(可选,managed session)列出因指向 loopback 或 workspace 已走 TUN 而未转发的代理变量名(`03` 第 2.2 节),只记名字,不记值;为空时省略;
 * `codexCredentialSource`(managed Codex session)记录本次生效的 Codex 凭据来源 `env` 或 `host`(`02` 第 8.1 节),只记来源名,不记 endpoint 或 key;凭据来源解析失败而拒绝的会话(`event: "reject"`)不写该字段;
 * `configSkipped`(可选)列出因调用者自带 `--settings` 而未应用的 Claude 投影键名,不含值;为空时省略。此时 8.6 节的 `permissions` 也不写入。Grok 不让位,被丢弃的 overlay 变量只以提示记录;
 * `permission`(managed session)为本次写入的审批默认 `full` 或 `ask`;`permissionSource` 为 `default`(文件省略或缺失)或 `workspace`(文件显式给出)。二者都不是秘密,可以直接记;为空时省略;

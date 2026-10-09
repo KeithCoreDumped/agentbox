@@ -49,6 +49,7 @@ Usage:
   agentbox config init|path|show|check  manage and validate configuration
   agentbox grant init [PATH]   create a workspace grant template
   agentbox logs               show execution logs
+  agentbox proxy status|check|restart|stop|logs  shared network proxy
   agentbox doctor             check environment health
   agentbox home ...           workspace CLI HOME volume (list, export, backup)
   agentbox version            print version
@@ -95,6 +96,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdExec(args[1:], stdout, stderr)
 	case "image":
 		return cmdImage(args[1:], stdout, stderr)
+	case "proxy":
+		return cmdProxy(args[1:], stdout, stderr)
+	case "__proxy-keeper-spawn":
+		return container.ProxyKeeperSpawn()
+	case "__proxy-keeper":
+		return container.RunProxyKeeper()
 	case "doctor":
 		return cmdDoctor(args[1:], stdout, stderr)
 	case "config":
@@ -439,7 +446,7 @@ func staleNote(c container.Info, cfg config.Config, currentDigest string) []stri
 	if container.ImageStale(c, cfg.Image.Ref(), want) {
 		notes = append(notes, "stale")
 	}
-	return notes
+	return append(notes, container.ProxyNotes(c)...)
 }
 
 // grantNotes compares the container's recorded grant digest with the
@@ -646,7 +653,8 @@ func cmdStart(args []string, stdout, stderr io.Writer) int {
 	c, created, err := container.StartWorkspace(root, entry.Profile, cfg.Image.Ref(), stderr)
 	if err != nil {
 		var grantErr *grants.FileError
-		if errors.As(err, &grantErr) {
+		var proxyErr *container.ProxyConfigError
+		if errors.As(err, &grantErr) || errors.As(err, &proxyErr) {
 			return configFailure(err, root, stderr)
 		}
 		fmt.Fprintf(stderr, "Agentbox: failed to start container: %v\n", err)
@@ -752,7 +760,8 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	c, _, err := container.EnsureHeld(root, entry.Profile, cfg.Image.Ref(), stderr)
 	if err != nil {
 		var grantErr *grants.FileError
-		if errors.As(err, &grantErr) {
+		var proxyErr *container.ProxyConfigError
+		if errors.As(err, &grantErr) || errors.As(err, &proxyErr) {
 			return configFailure(err, root, stderr)
 		}
 		fmt.Fprintf(stderr,
@@ -760,7 +769,26 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 			root, workspace.ContainerName(root, entry.Profile), err)
 		return 92
 	}
-	code, err := session.Exec(*c, session.NewExecID(), execCwd, args[sep+1:], os.Environ(), cfg.Session.EnvPassthrough, nil)
+	execID := session.NewExecID()
+	release, e := session.LockExec(c.Name, execID)
+	if e != nil {
+		fmt.Fprintln(stderr, e)
+		return 92
+	}
+	defer release()
+	gw, e := session.PrepareGateway(*c, execID, "exec", os.Environ(), cfg.Session.EnvPassthrough, nil)
+	if e != nil {
+		fmt.Fprintln(stderr, e)
+		return 92
+	}
+	defer gw.Revoke()
+	for _, w := range gw.Warnings {
+		fmt.Fprintln(stderr, "agentbox: "+w)
+	}
+	if len(gw.Withheld) > 0 {
+		fmt.Fprintf(stderr, "agentbox: %s not forwarded: credential gateway is on and does not replace them\n", strings.Join(gw.Withheld, ", "))
+	}
+	code, err := session.ExecHeld(*c, execID, execCwd, args[sep+1:], gw.Filter(os.Environ()), cfg.Session.EnvPassthrough, gw.Env)
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 92
@@ -790,6 +818,12 @@ func cmdImage(args []string, stdout, stderr io.Writer) int {
 		if err := container.PullRelease(cfg.Image.Ref(), stdout); err != nil {
 			fmt.Fprintf(stderr, "Agentbox: environment manifest: %v\n", err)
 			return 1
+		}
+		if cfg.Proxy != nil {
+			if err := container.PullImage(cfg.Proxy.Ref(), stdout); err != nil {
+				fmt.Fprintln(stderr, "Agentbox: proxy image pull failed")
+				return 1
+			}
 		}
 		return 0
 	default:

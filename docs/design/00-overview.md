@@ -232,11 +232,13 @@ agentbox image pull          # 预热镜像,避免首个会话超时
 
 ## 9. 第一阶段不实现
 
-GUI、AionUI fork、ACP proxy、remote nodes、workspace sync、multi-host migration、filesystem filtering、FUSE、network proxy、permission approval UI、image builder UI、credential vault、OAuth 登录流程、profile DSL、grant 复用、GPU/CUDA 透传、glibc 兼容镜像、容器内安装内容的持久化、automatic image upgrade、idle GC、mobile client、Tailscale、Web API、Kubernetes、container snapshot migration。
+GUI、AionUI fork、ACP proxy、remote nodes、workspace sync、multi-host migration、filesystem filtering、FUSE、permission approval UI、image builder UI、通用 credential vault、OAuth 登录流程、profile DSL、grant 复用、GPU/CUDA 透传、glibc 兼容镜像、容器内安装内容的持久化、automatic image upgrade、idle GC、mobile client、Tailscale、Web API、Kubernetes、container snapshot migration。
 
 ---
 
 ## 10. 已知限制
+
+Network proxy 和网关式 API key 代理见 [06-network-proxy.md](06-network-proxy.md);目前仅支持 Linux Engine/WSL2 mirrored,不提供通用 credential vault。
 
 * **Grok Build / AionUI**:AionUI 默认经 bundled Node 执行 `npx`,PATH shim 拦不到;需把 Grok 的 `command_override` 指到 `~/.local/lib/agentbox/bin/grok`。grok.com 浏览器登录在容器内不可用,managed 会话需要调用环境提供 `XAI_API_KEY`。调用者的 `GROK_CONFIG` / `GROK_CONFIG_PATH` overlay 暂不支持;`grok agent serve` / `headless` / `leader` 与 `--leader` 暂不支持,Agentbox 不拦截,只记提示,由 grok 在容器内自然失败。
 * **Claude 订阅额度**:容器内 Claude 只能通过 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY` 走 API 计费,Pro/Max 订阅额度不可用。这同样适用于终端交互会话;`claude login` 命中 host 白名单,登录的是宿主而非容器。

@@ -74,6 +74,20 @@ func NewExecID() string {
 // which is what the per-container reaper blocks on. On TERM/INT/HUP the
 // shim additionally runs the reverse-kill fast path before exiting.
 func Exec(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvPassthrough, extraEnv []string) (int, error) {
+	return execSession(c, execID, cwd, argv, environ, wl, extraEnv, false)
+}
+func ExecHeld(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvPassthrough, extraEnv []string) (int, error) {
+	return execSession(c, execID, cwd, argv, environ, wl, extraEnv, true)
+}
+func LockExec(name, id string) (func(), error) {
+	path := filepath.Join(paths.RunExecDir(name), id+".lock")
+	unlock, e := fslock.Lock(path)
+	if e != nil {
+		return nil, e
+	}
+	return func() { _ = unlock(); _ = os.Remove(path) }, nil
+}
+func execSession(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvPassthrough, extraEnv []string, held bool) (int, error) {
 	if len(argv) == 0 || argv[0] == "" {
 		return 0, &ProvisionError{Cause: "empty command"}
 	}
@@ -96,20 +110,22 @@ func Exec(c container.Info, execID, cwd string, argv, environ []string, wl confi
 	// Hold the exec-id flock until the session ends. On a clean exit the
 	// file is removed; on SIGKILL only the kernel release remains, which
 	// is precisely what the reaper needs to observe (design 03 §4).
-	lockPath := filepath.Join(paths.RunExecDir(c.Name), execID+".lock")
-	unlock, err := fslock.Lock(lockPath)
-	if err != nil {
-		return 0, &ProvisionError{Cause: "exec lock: " + err.Error()}
+	if !held {
+		unlock, e := LockExec(c.Name, execID)
+		if e != nil {
+			return 0, &ProvisionError{Cause: "exec lock: " + e.Error()}
+		}
+		defer unlock()
 	}
-	defer func() {
-		_ = unlock()
-		_ = os.Remove(lockPath)
-	}()
 
 	// Values never enter docker argv, which any local process can read:
 	// argv carries only -e NAME and the docker client resolves each value
 	// from its own environment (design 03 §2.1).
-	names, clientEnv := dockerEnv(os.Environ(), append(passthroughEnv(environ, wl), extraEnv...))
+	forwarded := append(passthroughEnv(environ, wl), extraEnv...)
+	if c.Labels[container.LabelNetwork] == "proxy" {
+		forwarded = FilterProxyEnv(forwarded)
+	}
+	names, clientEnv := dockerEnv(os.Environ(), forwarded)
 	tty := isTerminal(os.Stdin) && isTerminal(os.Stdout)
 	args := []string{"exec", "-i"}
 	if tty {
@@ -344,4 +360,29 @@ func envAllowed(key string, wl config.EnvPassthrough) bool {
 		}
 	}
 	return false
+}
+
+func FilterProxyEnv(environ []string) []string {
+	var out []string
+	for _, kv := range environ {
+		k, _, _ := strings.Cut(kv, "=")
+		if !strings.HasSuffix(strings.ToLower(k), "_proxy") {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+func DroppedProxyEnv(c container.Info, environ []string, wl config.EnvPassthrough) []string {
+	if c.Labels[container.LabelNetwork] != "proxy" {
+		return DroppedLoopbackProxies(environ, wl)
+	}
+	var names []string
+	for _, kv := range environ {
+		k, _, _ := strings.Cut(kv, "=")
+		if envAllowed(k, wl) && strings.HasSuffix(strings.ToLower(k), "_proxy") {
+			names = append(names, k)
+		}
+	}
+	sort.Strings(names)
+	return names
 }

@@ -136,3 +136,6 @@ func CanonicalDir(dir string) string {
 	}
 	return filepath.Clean(dir)
 }
+
+func ProxyDir() string  { return filepath.Join(StateDir(), "proxy") }
+func ProxyLock() string { return filepath.Join(LocksDir(), "proxy.lock") }

@@ -102,6 +102,7 @@ func ResolveSource(getenv func(string) string) (Source, error) {
 
 // Bridge is the per-process effective Codex configuration.
 type Bridge struct {
+	Endpoint string
 	// Source is the credential source in effect.
 	Source Source
 	// Args are `-c key=value` pairs to place before the caller's argv so
@@ -162,7 +163,7 @@ func Load(getenv func(string) string, keys []string, fullAccess bool) (*Bridge, 
 		return nil, err
 	}
 	args = append(args, PermissionArgs(fullAccess)...)
-	return &Bridge{Source: src, Args: args, APIKey: key, Warnings: warnings, ConfigWarnings: pwarnings}, nil
+	return &Bridge{Endpoint: endpoint, Source: src, Args: args, APIKey: key, Warnings: warnings, ConfigWarnings: pwarnings}, nil
 }
 
 // Endpoint resolves the Responses endpoint for src: AGENTBOX_CODEX_BASE_URL

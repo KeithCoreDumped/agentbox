@@ -113,7 +113,8 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 	c, err := container.Upgrade(root, entry.Profile, cfg.Image.Ref(), opts, stderr)
 	if err != nil {
 		var grantErr *grants.FileError
-		if errors.As(err, &grantErr) {
+		var proxyErr *container.ProxyConfigError
+		if errors.As(err, &grantErr) || errors.As(err, &proxyErr) {
 			return configFailure(err, root, stderr)
 		}
 		if errors.Is(err, container.ErrActiveExec) {
@@ -140,6 +141,10 @@ func cmdRollback(args []string, stdout, stderr io.Writer) int {
 	}
 	c, err := container.Rollback(root, entry.Profile, gen, stderr)
 	if err != nil {
+		var proxyErr *container.ProxyConfigError
+		if errors.As(err, &proxyErr) {
+			return configFailure(err, root, stderr)
+		}
 		fmt.Fprintf(stderr, "Agentbox: rollback failed: %v\n", err)
 		return 1
 	}
@@ -253,6 +258,10 @@ func cmdReset(args []string, out, errout io.Writer) int {
 	}
 	c, err := container.Reset(root, e.Profile, cfg.Image.Ref(), opts, errout)
 	if err != nil {
+		var proxyErr *container.ProxyConfigError
+		if errors.As(err, &proxyErr) {
+			return configFailure(err, root, errout)
+		}
 		fmt.Fprintln(errout, err)
 		return 1
 	}

@@ -86,6 +86,7 @@ type Device struct {
 // the approval default as written in the file ("" when omitted).
 // Permission is read on every exec and never part of the digest.
 type Grant struct {
+	Network    string
 	Workspace  string
 	Permission string
 	Mounts     []Mount
@@ -102,7 +103,7 @@ func (g Grant) EffectivePermission() (permission, source string) {
 
 // Empty reports whether g has no mounts and no devices.
 func (g Grant) Empty() bool {
-	return len(g.Mounts) == 0 && len(g.Devices) == 0
+	return len(g.Mounts) == 0 && len(g.Devices) == 0 && g.Network != "proxy"
 }
 
 // FilePath is ~/.config/agentbox/workspaces/<project>-<short-hash>.toml
@@ -155,6 +156,7 @@ func LoadPermission(canonical, profile string) (permission, source string, err e
 }
 
 type fileTOML struct {
+	Network    string       `toml:"network"`
 	Workspace  string       `toml:"workspace"`
 	Permission string       `toml:"permission"`
 	Mounts     []mountTOML  `toml:"mount"`
@@ -196,6 +198,9 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 	if md.IsDefined("permission") && f.Permission != PermissionFull && f.Permission != PermissionAsk {
 		return fileTOML{}, fmt.Errorf("permission must be %q or %q", PermissionFull, PermissionAsk)
 	}
+	if md.IsDefined("network") && f.Network != "default" && f.Network != "proxy" {
+		return fileTOML{}, fmt.Errorf("network must be default or proxy")
+	}
 	return f, nil
 }
 
@@ -206,7 +211,7 @@ func Parse(data []byte, canonical string) (Grant, error) {
 	if err != nil {
 		return Grant{}, err
 	}
-	g := Grant{Workspace: canonical, Permission: f.Permission}
+	g := Grant{Workspace: canonical, Permission: f.Permission, Network: f.Network}
 	seen := make([]string, 0, len(f.Mounts))
 	for _, m := range f.Mounts {
 		norm, err := validateMount(m, canonical, seen)
@@ -344,6 +349,9 @@ func isCharOrBlock(fi os.FileInfo) bool {
 func Digest(g Grant) string {
 	var b strings.Builder
 	b.WriteString("v1\n")
+	if g.Network == "proxy" {
+		b.WriteString("network proxy\n")
+	}
 	mounts := append([]Mount(nil), g.Mounts...)
 	sort.Slice(mounts, func(i, j int) bool { return mounts[i].Path < mounts[j].Path })
 	for _, m := range mounts {

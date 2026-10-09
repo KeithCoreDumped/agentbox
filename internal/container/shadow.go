@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
@@ -66,6 +67,9 @@ func CheckShadow(old []LiveMount, g grants.Grant, workspace, runDir, home string
 
 	for _, n := range newMounts {
 		dest := n.key()
+		if dest == "/etc/resolv.conf" {
+			continue
+		}
 		o, had := oldByDest[dest]
 		changed := !had || o.Source != n.Source || o.Type != n.Type
 		if !changed {
@@ -122,6 +126,9 @@ func plannedMounts(g grants.Grant, workspace, runDir, home string) []LiveMount {
 		{Type: "bind", Source: workspace, Destination: workspace},
 		{Type: "bind", Source: runDir, Destination: paths.GuestRunDir},
 		{Type: "volume", Source: homes.VolumeName, Destination: home},
+	}
+	if g.Network == "proxy" {
+		out = append(out, LiveMount{Type: "bind", Source: filepath.Join(runDir, "resolv.conf"), Destination: "/etc/resolv.conf", Mode: "ro"})
 	}
 	for _, m := range g.Mounts {
 		out = append(out, LiveMount{Type: "bind", Source: m.Path, Destination: m.Path, Mode: m.Mode})

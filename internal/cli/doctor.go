@@ -25,6 +25,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/proxy"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
 	"github.com/KeithCoreDumped/agentbox/internal/shim"
 	versionpkg "github.com/KeithCoreDumped/agentbox/internal/version"
@@ -254,8 +255,20 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	// 11. Loopback proxies are withheld from managed sessions (design 03
 	// §2.2): the container would reach its own loopback, not the host
 	// proxy. Names only; values are never printed.
+	if cfg.Proxy != nil {
+		d.begin("Proxy")
+		d.flushSection()
+		if err := container.ProxyDoctor(d.out); err != nil {
+			d.fail("%v", err)
+		} else {
+			d.ok("proxy configuration and topology inspected")
+		}
+		if cfg.Proxy.CustomImage() {
+			d.warn("proxy.image overrides the built-in %s; use it only to mirror that version", proxy.DefaultImage)
+		}
+	}
 	d.begin("Network")
-	if dropped := session.DroppedLoopbackProxies(os.Environ(), cfg.Session.EnvPassthrough); len(dropped) > 0 {
+	if dropped := session.DroppedLoopbackProxies(os.Environ(), cfg.Session.EnvPassthrough); len(dropped) > 0 && hasDefaultWorkspace() {
 		d.warn("%s point at loopback and are not forwarded; managed sessions connect directly (use a non-loopback proxy address to proxy them)",
 			strings.Join(dropped, ", "))
 	}
@@ -748,4 +761,17 @@ func dirIndex(pathEnv, dir string) int {
 		}
 	}
 	return -1
+}
+
+func hasDefaultWorkspace() bool {
+	cs, e := container.List()
+	if e != nil || len(cs) == 0 {
+		return true
+	}
+	for _, c := range cs {
+		if c.Labels[container.LabelNetwork] != "proxy" {
+			return true
+		}
+	}
+	return false
 }

@@ -106,3 +106,36 @@ func TestChildEnv(t *testing.T) {
 		t.Errorf("AGENTBOX_MANAGED should be preserved: %v", got)
 	}
 }
+
+// A subcommand config group must contain the credential boundary even when
+// the caller also supplied global config, and later caller options must win.
+func TestCodexSubcommandConfigKeepsCredentialBoundary(t *testing.T) {
+	defaults := []string{"-c", `model_provider="gateway"`, "-c", `model_providers.gateway.base_url="http://gw.agentbox:8080"`, "-c", `shell_environment_policy.exclude=["AGENTBOX_CODEX_API_KEY"]`, "-c", `model="default"`}
+	for _, input := range [][]string{
+		{"exec", "-c", `model="chosen"`, "hello"},
+		{"-c", `model="global"`, "exec", "--config", `model="chosen"`, "hello"},
+		{"--model", "global", "review", `--config=model="chosen"`},
+	} {
+		got := codexConfigScopes(defaults, input)
+		command := 0
+		for i, arg := range got {
+			if arg == "exec" || arg == "review" {
+				command = i
+				break
+			}
+		}
+		group := strings.Join(got[command+1:], " ")
+		for _, boundary := range []string{`model_provider="gateway"`, `base_url="http://gw.agentbox:8080"`, `exclude=["AGENTBOX_CODEX_API_KEY"]`} {
+			if !strings.Contains(group, boundary) {
+				t.Fatalf("subcommand lost %s: %s", boundary, group)
+			}
+		}
+		if strings.LastIndex(group, `model="chosen"`) < strings.LastIndex(group, `model="default"`) {
+			t.Fatal("defaults replaced caller model")
+		}
+	}
+	input := []string{"exec", "--", "-c"}
+	if got := codexConfigScopes(defaults, input); strings.Join(got, " ") != strings.Join(input, " ") {
+		t.Fatal("prompt altered")
+	}
+}

@@ -1027,3 +1027,30 @@ func TestHostMountsIncludesDockerBinds(t *testing.T) {
 		t.Fatalf("hostMounts = %+v", mounts)
 	}
 }
+
+func TestCreateArgsProxyNetwork(t *testing.T) {
+	g := grants.Grant{Network: "proxy"}
+	args := createArgs(createOpts{
+		Name: "n", Hostname: "managed-proj", Root: "/ws", Profile: "default", ID: "id", ImageTag: "img", Digest: "dig",
+		RunDir: "/run/n", User: "alice", Home: "/home/alice", Grant: g, Generation: 1, ProxyTopology: "topo",
+	})
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--network agentbox-proxy",
+		"--label agentbox.network=proxy",
+		"--label agentbox.proxy-topology=topo",
+		"-v /run/n/resolv.conf:/etc/resolv.conf:ro",
+		"--hostname managed-proj",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("createArgs missing %q:\n%s", want, joined)
+		}
+	}
+	found := false
+	for _, m := range plannedMounts(g, "/ws", "/run/n", "/home/alice") {
+		found = found || m.Destination == "/etc/resolv.conf" && m.Source == "/run/n/resolv.conf" && m.Mode == "ro"
+	}
+	if !found {
+		t.Fatal("plannedMounts lacks the managed resolv.conf")
+	}
+}
