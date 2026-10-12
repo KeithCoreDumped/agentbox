@@ -13,6 +13,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/testutil"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -388,9 +389,10 @@ func TestUpgradeCurrentDoesNotSnapshot(t *testing.T) {
 	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"2","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
 		name, id, id, canonical, id, home, "homes/"+id+"/home")
 	stub := fmt.Sprintf(`#!/bin/sh
+%s
 dir=%q
 template=%q
-/bin/mkdir -p "$dir"
+"$mkdir" -p "$dir"
 case "$1" in
   ps) for f in "$dir"/cid*.json; do if [ -f "$f" ]; then n=${f##*/}; echo "${n%%.json}"; fi; done ;;
   inspect)
@@ -398,11 +400,11 @@ case "$1" in
     first=1; printf '['
     for target in "$@"; do
       file="$dir/$target.json"
-      [ -f "$file" ] || file="$dir/$(/bin/cat "$dir/name-$target" 2>/dev/null).json"
+      [ -f "$file" ] || file="$dir/$("$cat" "$dir/name-$target" 2>/dev/null).json"
       [ -f "$file" ] || exit 1
       [ "$first" = 1 ] || printf ','
       first=0
-      /bin/sed 's/^\[//;s/\]$//' "$file"
+      "$sed" 's/^\[//;s/\]$//' "$file"
     done
     printf ']\n' ;;
   image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; else echo '{"io.agentbox.helper-protocol":"2"}'; fi ;;
@@ -410,10 +412,10 @@ case "$1" in
   volume) printf '[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]\n' ;;
   run) : ;;
   create)
-    n=$(/bin/cat "$dir/seq" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$dir/seq"
+    n=$("$cat" "$dir/seq" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$dir/seq"
     cid="cid$n"
     shift
-    /usr/bin/python3 - "$dir/$cid.json" "$template" "$cid" "$@" <<'PY'
+    "$python3" - "$dir/$cid.json" "$template" "$cid" "$@" <<'PY'
 import json,sys
 path, template, cid, *args = sys.argv[1:]
 c = json.loads(template)[0]
@@ -436,9 +438,9 @@ PY
     echo "$cid" ;;
   commit) echo sha256:snap ;;
   start|stop)
-    target="$2"; [ -f "$dir/$target.json" ] || target=$(/bin/cat "$dir/name-$target" 2>/dev/null)
+    target="$2"; [ -f "$dir/$target.json" ] || target=$("$cat" "$dir/name-$target" 2>/dev/null)
     [ -n "$target" ] || exit 1
-    /usr/bin/python3 - "$dir/$target.json" "$1" <<'PY'
+    "$python3" - "$dir/$target.json" "$1" <<'PY'
 import json,sys
 path, action = sys.argv[1:]
 with open(path) as f: doc=json.load(f)
@@ -450,7 +452,7 @@ PY
   rm) : ;;
 esac
 exit 0
-`, created, inspect)
+`, testutil.ShellTools(t, "cat", "mkdir", "sed", "python3"), created, inspect)
 	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -244,7 +243,7 @@ case "$1" in
     sed -e "s|__CID__|$cid|g" -e "s|__NAME__|$name|g" -e "s|__GEN__|$gen|g" -e "s|__STATE__|running|g" \
       "$dir/template.json" > "$dir/json/$cid"
     shift
-    /usr/bin/python3 - "$dir/json/$cid" "$@" <<'PY'
+    python3 - "$dir/json/$cid" "$@" <<'PY'
 import json, sys
 path, *args = sys.argv[1:]
 with open(path) as f: doc = json.load(f)
@@ -417,12 +416,8 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(paths.RunDir(name), grants.SnapshotName)); err != nil {
 		t.Fatalf("grants.json: %v", err)
 	}
-	if runtime.GOOS == "linux" {
-		if !strings.Contains(string(calls), "exec -u 0") || !strings.Contains(string(calls), "--ensure-user") {
-			t.Errorf("linux create must run ensure-user:\n%s", calls)
-		}
-	} else if strings.Contains(string(calls), "--ensure-user") {
-		t.Errorf("ensure-user is linux-only:\n%s", calls)
+	if !strings.Contains(string(calls), "exec -u 0") || !strings.Contains(string(calls), "--ensure-user") {
+		t.Errorf("create must run ensure-user:\n%s", calls)
 	}
 
 	// Second call must reuse the running container — no second create.

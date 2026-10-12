@@ -18,7 +18,10 @@ import (
 
 func TestUnifiedStatusDoctorSameReadOnlyAssessment(t *testing.T) {
 	setupDoctor(t, "2.0.5", "2.0.5", false)
-	root := t.TempDir()
+	root, err := workspace.Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	workspace.Manage(root, "default")
 	id := workspace.ID(root, "default")
 	st := envstate.File{SchemaVersion: 1, ActiveGeneration: 1, ContainerID: "cid"}

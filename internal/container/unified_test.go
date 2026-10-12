@@ -34,6 +34,17 @@ func unifiedFixture(t *testing.T) (string, string, *Info) {
 	}
 	return root, id, c
 }
+
+// canonicalTempDir returns a grant-mountable temp dir; macOS TempDir lives
+// under the /var -> /private/var symlink.
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := workspace.Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
 func TestUnifiedResetAndPrune(t *testing.T) {
 	root, id, old := unifiedFixture(t)
 	c, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard)
@@ -180,7 +191,7 @@ func TestUnifiedFutureProtocolRefusesWrites(t *testing.T) {
 }
 func TestUnifiedUpgradeCreationParametersPreservesLayer(t *testing.T) {
 	root, id, old := unifiedFixture(t)
-	mount := t.TempDir()
+	mount := canonicalTempDir(t)
 	gpath := grants.FilePath(root, "default")
 	os.MkdirAll(filepath.Dir(gpath), 0700)
 	os.WriteFile(gpath, []byte("workspace = "+strconv.Quote(root)+"\n[[mount]]\npath = "+strconv.Quote(mount)+"\nmode = \"ro\"\n"), 0600)
@@ -256,7 +267,7 @@ func TestUnifiedEpochRequiresExplicitRebuild(t *testing.T) {
 func TestUnifiedShadowRequiresExplicitOption(t *testing.T) {
 	root, id, _ := unifiedFixture(t)
 	dir := filepath.Dir(dockerBin)
-	mount := t.TempDir()
+	mount := canonicalTempDir(t)
 	path := grants.FilePath(root, "default")
 	os.MkdirAll(filepath.Dir(path), 0700)
 	os.WriteFile(path, []byte("workspace = "+strconv.Quote(root)+"\n[[mount]]\npath = "+strconv.Quote(mount)+"\n"), 0600)

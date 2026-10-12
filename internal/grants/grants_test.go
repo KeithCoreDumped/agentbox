@@ -49,10 +49,11 @@ func TestParseWorkspaceMismatch(t *testing.T) {
 
 func TestParseNonCanonicalSource(t *testing.T) {
 	dir := mountFixture(t)
-	link := filepath.Join(filepath.Dir(dir), "link")
+	link := dir + "-link"
 	if err := os.Symlink(dir, link); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.Remove(link) })
 	doc := "workspace = \"" + testWorkspace + "\"\n\n[[mount]]\npath = \"" + link + "\"\n"
 	_, err := Parse([]byte(doc), testWorkspace)
 	if err == nil || !strings.Contains(err.Error(), "not canonical") {
@@ -73,7 +74,13 @@ func TestParseRejectsSources(t *testing.T) {
 		want string
 	}{
 		{"/", "path is /"},
-		{"/etc", "depth is less than 2"},
+	}
+	// macOS /etc is a symlink to /private/etc and fails canonicalization first.
+	if canon, err := workspace.Canonicalize("/etc"); err == nil && canon == "/etc" {
+		cases = append(cases, struct {
+			path string
+			want string
+		}{"/etc", "depth is less than 2"})
 	}
 	if fi, err := os.Stat("/usr"); err == nil && fi.IsDir() {
 		cases = append(cases, struct {

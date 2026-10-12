@@ -15,6 +15,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
+	"github.com/KeithCoreDumped/agentbox/internal/testutil"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -370,7 +371,7 @@ func setupManaged(t *testing.T, h *helperEnv) (ws, canonical, id, name, stubDir 
 		t.Fatal(err)
 	}
 	stub := `#!/bin/sh
-dir="` + stubDir + `"
+` + testutil.ShellTools(t, "cat", "python3") + `dir="` + stubDir + `"
 case "$1" in
   ps) [ -f "$dir/created" ] && echo "cid123" ;;
   image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; else echo '{"io.agentbox.helper-protocol":"2"}'; fi ;;
@@ -379,9 +380,9 @@ case "$1" in
     printf '%s\n' '[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]' ;;
   run) case " $* " in *" --home-stat "*) printf '%s\n' '` + string(entryJSON) + `' ;; esac ;;
   inspect)
-    if [ -f "$dir/created" ]; then /bin/cat "$dir/created"; else exit 1; fi ;;
+    if [ -f "$dir/created" ]; then "$cat" "$dir/created"; else exit 1; fi ;;
   create)
-    /usr/bin/python3 - "$dir/template.json" "$dir/created" "$@" <<'PY'
+    "$python3" - "$dir/template.json" "$dir/created" "$@" <<'PY'
 import json,sys
 template, output, *args = sys.argv[1:]
 with open(template) as f: c=json.load(f)[0]
@@ -1175,7 +1176,7 @@ exit 0
 		t.Fatal(err)
 	}
 	runDir := filepath.Join(h.home, "state", "agentbox", "run", name, "exec")
-	capture := `    /bin/cat "` + runDir + `"/*.claude-settings.json > "$dir/settings"` + "\n" + `    echo "$@" > "$dir/execargs"`
+	capture := `    "$cat" "` + runDir + `"/*.claude-settings.json > "$dir/settings"` + "\n" + `    echo "$@" > "$dir/execargs"`
 	patched := strings.Replace(string(stub), `    echo "$@" > "$dir/execargs"`, capture, 1)
 	if err := os.WriteFile(filepath.Join(stubDir, "docker"), []byte(patched), 0o755); err != nil {
 		t.Fatal(err)

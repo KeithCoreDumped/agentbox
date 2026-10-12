@@ -147,7 +147,10 @@ func TestDoctorHealthy(t *testing.T) {
 
 func TestDoctorReportsWorkspaceCoveringHostHome(t *testing.T) {
 	setupDoctor(t, "2.0.5 (Claude Code)", "2.0.5 (Claude Code)", false)
-	home := os.Getenv("HOME")
+	home, err := workspace.Canonicalize(os.Getenv("HOME"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := workspace.Manage(home, workspace.DefaultProfile); err != nil {
 		t.Fatal(err)
 	}
