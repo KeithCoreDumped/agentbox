@@ -593,7 +593,7 @@ rm -f "$source"`
 // it: the env image is FROM scratch and has no shell or cat. The
 // placeholder command is never executed.
 func readImageFile(ref, name string) ([]byte, error) {
-	out, err := runDocker("create", ref, "none")
+	out, err := runDocker("create", "--platform", envImagePlatform, ref, "none")
 	if err != nil {
 		return nil, err
 	}
@@ -614,6 +614,12 @@ func readImageFile(ref, name string) ([]byte, error) {
 	return io.ReadAll(tr)
 }
 
+// envImagePlatform pins the env image platform. It is FROM scratch and
+// holds only arch-independent manifest.json, and published tags are
+// immutable: e1-r2 exists only as linux/amd64, so pulling with the host
+// platform fails on arm64.
+const envImagePlatform = "linux/amd64"
+
 // PullRelease pulls the companion env image and caches the manifest.
 // Existing containers are not modified.
 func PullRelease(imageTag string, w io.Writer) error {
@@ -626,7 +632,7 @@ func PullRelease(imageTag string, w io.Writer) error {
 		}
 		ref = strings.Replace(name, "agentbox-base", "agentbox-env", 1) + ":" + v.String()
 	}
-	if err := PullImage(ref, w); err != nil {
+	if err := pullImage(w, "pull", "--platform", envImagePlatform, ref); err != nil {
 		if v.Versioned() {
 			return fmt.Errorf("cannot pull target environment manifest: %w", err)
 		}

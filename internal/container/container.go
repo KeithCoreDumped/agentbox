@@ -1124,8 +1124,12 @@ func ImagePresent(tag string) (bool, error) {
 
 // PullImage runs `docker pull` with output streamed to w.
 func PullImage(tag string, w io.Writer) error {
+	return pullImage(w, "pull", tag)
+}
+
+func pullImage(w io.Writer, args ...string) error {
 	var stderr bytes.Buffer
-	cmd := exec.Command(dockerBin, "pull", tag)
+	cmd := exec.Command(dockerBin, args...)
 	cmd.Stdout = w
 	cmd.Stderr = io.MultiWriter(w, &stderr)
 	if err := cmd.Run(); err != nil {
