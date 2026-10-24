@@ -17,9 +17,9 @@
 
 统一检查、诊断与迁移的后续方案见 [261007-unified-maintenance.md](docs/plans/261007-unified-maintenance.md)（待实施）。
 
-全量 GPU 授权计划见 [261022-gpu-grant.md](docs/plans/261022-gpu-grant.md)（已实现 `gpu = true` 共享全部 GPU；完整 managed GPU 主机验收待完成）。
+全量 GPU 授权计划见 [261022-gpu-grant.md](docs/plans/261022-gpu-grant.md)（已实现 `gpu = true` 共享全部 GPU；managed 单卡 CUDA 计算、开关新代与回滚已验证；其余实机项见计划）。
 
-rootless Docker 部署适配见 [261022-rootless-deployment.md](docs/plans/261022-rootless-deployment.md)（已实现本机自有 rootless daemon 支持；正式镜像的完整远端会话验收待完成）。
+rootless Docker 部署适配见 [261022-rootless-deployment.md](docs/plans/261022-rootless-deployment.md)（已实现本机自有 rootless daemon 支持；rootful 与远端 rootless managed 生命周期验收已通过，认证 CLI 会话仍待验证）。
 
 本版本不接管旧格式容器或状态。全新安装步骤见 [docs/install-fresh.md](docs/install-fresh.md)。
 
@@ -62,6 +62,8 @@ Linux 宿主先安装并配置 NVIDIA 驱动与 NVIDIA Container Toolkit，rootl
 workspace = "/home/user/project"
 gpu = true
 ```
+
+已有失败的环境升级操作会保留 journal 并沿原操作重试；关闭 GPU 不会取消或绕过该日志。先通过 `agentbox status --details` 查看阶段并保留 journal，恢复原升级所需条件后重试，勿手工删除状态来跳过迁移。
 
 运行 `agentbox upgrade .` 后新代获得全部 NVIDIA GPU，与其他任务共享，不独占、不提供显存或算力配额。省略或 `false` 不请求 GPU。GPU 开关在创建时生效，编辑文件不会立即撤销旧容器权限；升级失败或回滚后旧代仍可能拥有 GPU。保留的旧代可被用户直接通过 Docker 启动。NVIDIA 设备不能经 `[[device]]` 单独授予。GPU 开关也不要求 CUDA 基础镜像；CUDA runtime、框架或 `nvcc` 由项目或派生镜像提供。
 
