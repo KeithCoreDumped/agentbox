@@ -19,7 +19,8 @@
     release/manifest.json                缓存的 GHCR 环境 manifest
     run/<container>/            bind mount 到容器 /run/agentbox
         container.json
-        grants.json                           create 时的 grant 与挂载源 (dev, inode),供 doctor 比对(02 §15.4)
+        gpu-driver                            GPU 容器最近一次启动的宿主驱动版本首行;读取失败删除
+        grants.json                           create 时的 grant(含 GPU 开关)与挂载源 (dev, inode),供 doctor 比对(02 §15.4)
         reaper.lock
         exec/<exec-id>.lock
         exec/<exec-id>.pid
@@ -210,3 +211,9 @@ agentbox logs --json             原样输出 JSONL
 `reset` 创建新代且不做快照；`upgrade` / `reset` 都保留旧代和 HOME。`prune --keep N` 保留最新 N 个旧代（活动代另外保留），默认回收全部旧代，或用 `--generation N` 指定旧代。未完成操作与任何容器、代或操作引用的快照受保护，删除错误写入日志并可重试。Agentbox commit 的孤立快照也只由显式 prune 回收。占用空间显示逻辑大小，多个镜像共享层可能重复计数。
 
 普通会话不恢复未完成维护，拒绝不兼容 helper 或旧 schema；可兼容的 revision 和创建参数变化只输出 upgrade 提示。显式 `start` 可恢复自身的 create，其他命令只恢复自己的操作类型。`--all` 在失败或忙碌后继续处理其他 workspace，任一失败最终退出非零。
+
+## GPU 与 rootless 诊断
+
+`status --details` / `doctor` 展示期望 GPU 为全部/关闭,实际 DeviceRequests 为全部/关闭/不匹配/未知;实际请求与 grant 不符需 upgrade。缺少 HostConfig 或 inspect 失败明确记未知,不阻止维护执行时重新检查。驱动对比读取宿主 `/proc/driver/nvidia/version` 与 `run/<container>/gpu-driver`,报告一致/驱动已变化需重启/未知。两者均只读,不运行 `nvidia-smi`、不启动容器或 CUDA 探测,不代表驱动/计算健康。默认 runtime 为 nvidia 或镜像 Config.Env 含 NVIDIA_VISIBLE_DEVICES 时,doctor 警告关闭 grant 仍可能经 NVIDIA runtime 获得 GPU。
+
+rootless daemon 探测失败时,容器用户项为未知并保留 Docker 原因,其余检查继续。rootless proxy 项显示不支持,不检查 sidecar/keeper。创建和维护则在模式无法判定或 rootless proxy 时失败,不猜测用户映射。

@@ -17,9 +17,9 @@
 
 统一检查、诊断与迁移的后续方案见 [261007-unified-maintenance.md](docs/plans/261007-unified-maintenance.md)（待实施）。
 
-全量 GPU 授权计划见 [261022-gpu-grant.md](docs/plans/261022-gpu-grant.md)（待实施；`gpu = true` 共享全部 GPU）。
+全量 GPU 授权计划见 [261022-gpu-grant.md](docs/plans/261022-gpu-grant.md)（已实现 `gpu = true` 共享全部 GPU；完整 managed GPU 主机验收待完成）。
 
-rootless Docker 部署适配见 [261022-rootless-deployment.md](docs/plans/261022-rootless-deployment.md)（方案待验证；当前 rootless 部署阻塞）。
+rootless Docker 部署适配见 [261022-rootless-deployment.md](docs/plans/261022-rootless-deployment.md)（已实现本机自有 rootless daemon 支持；正式镜像的完整远端会话验收待完成）。
 
 本版本不接管旧格式容器或状态。全新安装步骤见 [docs/install-fresh.md](docs/install-fresh.md)。
 
@@ -49,3 +49,22 @@ managed 容器的 hostname 是 `managed-<project>`(非 default profile 时为 `m
   type = "command"
   command = "hostname"
   ```
+
+## rootless Docker 与 NVIDIA GPU
+
+本机自有 rootless Docker 使用容器 `0:0` 映射宿主用户，workspace、grant、运行目录与 HOME 辅助操作沿用相同路径，宿主新文件归当前用户所有。Agentbox 从 Docker 的 `SecurityOptions` 检测模式；rootless 端点须为当前用户拥有的 unix socket，不支持 SSH/TCP 或他人的 rootless daemon。宿主以 root 运行仍被拒绝。需重建含新 helper 的镜像；仅升级宿主 CLI 不足以完成部署。
+
+rootless 中 CLI 用户名和 HOME 仍为宿主值；helper 在 euid 为 0 且未设置 `IS_SANDBOX` 时注入 `IS_SANDBOX=1`，供 Claude bypass 模式使用。这依赖 Claude 未文档化的开关，升级 Claude 后须复验。重复 UID 0 条目会令部分账户工具告警，拒绝 root 的工具需自行配置。通过 sudo/su 切换其他 UID 可能生成 subuid 属主文件，须在容器内清理。rootless 暂不支持 `network = "proxy"`。
+
+Linux 宿主先安装并配置 NVIDIA 驱动与 NVIDIA Container Toolkit，rootless 还须完成 Toolkit 的 rootless 配置（如 `no-cgroups`）。Agentbox 不修改宿主配置。在 `agentbox grant init .` 输出的文件中，所有 TOML 表之前加入：
+
+```toml
+workspace = "/home/user/project"
+gpu = true
+```
+
+运行 `agentbox upgrade .` 后新代获得全部 NVIDIA GPU，与其他任务共享，不独占、不提供显存或算力配额。省略或 `false` 不请求 GPU。GPU 开关在创建时生效，编辑文件不会立即撤销旧容器权限；升级失败或回滚后旧代仍可能拥有 GPU。保留的旧代可被用户直接通过 Docker 启动。NVIDIA 设备不能经 `[[device]]` 单独授予。GPU 开关也不要求 CUDA 基础镜像；CUDA runtime、框架或 `nvcc` 由项目或派生镜像提供。
+
+任务可用 `CUDA_VISIBLE_DEVICES=0` 自行选卡；它不缩小容器授权。Agentbox 不自动转发宿主同名变量。容器保持独立 PID namespace，不挂载宿主 `/proc` 或 Docker socket；NVML 仍可能返回外部 GPU 进程信息。不要把这些外部 PID 直接作为容器内信号目标。
+
+GPU 容器每次启动记录宿主驱动版本，会话前发现变化时，空闲容器自动重启，有活动会话则要求先结束会话；也可手动 `agentbox stop` 后 `agentbox start`。无记录或读不到宿主驱动版本时不自动重启。真实驱动升级后的恢复仍待宿主维护窗口验收。`status --details` 和 `doctor` 只读报告期望/实际 GPU 请求与驱动记录，不执行 `nvidia-smi` 或 CUDA 计算；若默认 runtime 为 NVIDIA 或镜像设置 `NVIDIA_VISIBLE_DEVICES`，关闭 grant 后仍可能暴露 GPU，doctor 会警告。

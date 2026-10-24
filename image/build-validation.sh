@@ -1,0 +1,76 @@
+#!/bin/sh
+# Build an isolated acceptance image from a locally available managed base.
+# Existing CLI/tool layers and their component labels are inherited unchanged.
+# Usage: image/build-validation.sh BASE_IMAGE NEW_TAG [VALIDATION_REVISION]
+# This is not the published environment/manifest release workflow.
+set -eu
+
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+  echo "usage: $0 BASE_IMAGE NEW_TAG [VALIDATION_REVISION=4]" >&2
+  exit 2
+fi
+base_ref=$1
+target_ref=$2
+validation_revision=${3:-4}
+case "$validation_revision" in
+  ''|*[!0-9]*|0) echo 'validation revision must be a positive integer' >&2; exit 2 ;;
+esac
+if [ "$base_ref" = "$target_ref" ]; then
+  echo 'use a separate validation tag; do not overwrite the base tag' >&2
+  exit 2
+fi
+if docker image inspect "$target_ref" >/dev/null 2>&1; then
+  echo 'validation tag already exists; choose a new tag' >&2
+  exit 2
+fi
+
+repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_dir"
+# Resolve a mutable tag once. FROM uses only this precise local image ID.
+base_id=$(docker image inspect --format '{{.Id}}' "$base_ref")
+base_os=$(docker image inspect --format '{{.Os}}' "$base_id")
+base_arch=$(docker image inspect --format '{{.Architecture}}' "$base_id")
+base_epoch=$(docker image inspect --format '{{index .Config.Labels "io.agentbox.compat-epoch"}}' "$base_id")
+repo_epoch=$(cat environment/epoch)
+if [ "$base_os" != linux ] || [ "$base_epoch" != "$repo_epoch" ]; then
+  echo 'base must be a Linux managed image in the current compatibility epoch' >&2
+  exit 2
+fi
+case "$base_arch" in amd64|arm64) ;; *) echo "unsupported base architecture: $base_arch" >&2; exit 2 ;; esac
+helper_protocol=$(go run ./internal/auxfiles/protocol)
+if [ "$helper_protocol" != 3 ]; then
+  echo "expected formal helper protocol 3, got $helper_protocol; integrate rootless implementation first" >&2
+  exit 2
+fi
+source_commit=$(git rev-parse HEAD)
+source_state=$(git describe --always --dirty)
+staging_dir=$(mktemp -d "${TMPDIR:-/tmp}/agentbox-validation.XXXXXX")
+trap 'rm -rf "$staging_dir"' EXIT HUP INT TERM
+CGO_ENABLED=0 GOOS=linux GOARCH="$base_arch" go build -o "$staging_dir/agentbox-exec" ./cmd/agentbox-exec
+cat > "$staging_dir/Dockerfile" <<'DOCKERFILE'
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+COPY agentbox-exec /usr/local/bin/agentbox-exec
+ARG HELPER_PROTOCOL
+ARG COMPAT_EPOCH
+ARG VALIDATION_REVISION
+ARG SOURCE_COMMIT
+ARG SOURCE_STATE
+LABEL io.agentbox.helper-protocol=${HELPER_PROTOCOL} \
+      io.agentbox.compat-epoch=${COMPAT_EPOCH} \
+      io.agentbox.revision=${VALIDATION_REVISION} \
+      org.opencontainers.image.revision=${SOURCE_COMMIT} \
+      io.agentbox.validation-only=true \
+      io.agentbox.validation.source-state=${SOURCE_STATE}
+DOCKERFILE
+
+docker build --pull=false --network=none --platform "linux/$base_arch" \
+  --build-arg "BASE_IMAGE=$base_id" \
+  --build-arg "HELPER_PROTOCOL=$helper_protocol" \
+  --build-arg "COMPAT_EPOCH=$repo_epoch" \
+  --build-arg "VALIDATION_REVISION=$validation_revision" \
+  --build-arg "SOURCE_COMMIT=$source_commit" \
+  --build-arg "SOURCE_STATE=$source_state" \
+  --tag "$target_ref" "$staging_dir"
+docker image inspect --format 'validation image: {{.Id}} labels={{json .Config.Labels}}' "$target_ref"
+printf 'base image: %s\nsource: %s (%s)\n' "$base_id" "$source_commit" "$source_state"

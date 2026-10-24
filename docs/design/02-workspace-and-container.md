@@ -93,7 +93,7 @@ docker create
   --init
   --hostname <hostname>         第 3 节
   --label ...
-  --user <host-uid>:<host-gid>  Linux 与 macOS 宿主
+  --user <host-uid>:<host-gid>  rootful;rootless 为 0:0
   -e HOME=<host-home>
   -e USER=<host-user>
   -e AGENTBOX_MANAGED=1
@@ -109,6 +109,7 @@ docker create
   -v <mount>:<mount>[:ro]       每个 workspace grant 挂载(第 15 节)
   --device <dev>                每个 workspace grant 设备,仅 Linux 宿主
   --group-add <gid>             设备属组,仅 Linux 宿主
+  --gpus all                   仅 Linux 且 grant gpu = true
   <image> sleep infinity
 ```
 
@@ -116,14 +117,16 @@ docker create
 
 * **hostname**:`managed-<project>[-<profile>]`(第 3 节),让宿主与容器共用的 statusline 配置能区分两边;不参与身份判定,不写 label,`validateCandidate` 也不校验。实际值从 `docker inspect` 的 `Config.Hostname` 读取,与推导值不符(如本功能之前创建的容器,Docker 默认用容器 ID 前 12 位)时 `list` / `status --details` / `doctor` 标 `stale-hostname`,`agentbox upgrade` 后生效。snapshot 镜像携带的旧 hostname 被显式 `--hostname` 覆盖;
 * **PID 1**:`--init` 提供 tini 收割孤儿;主进程 `sleep infinity` 保持容器 running 以供 exec;
-* **运行用户**:镜像构建时删除继承的 `node` 用户、组及 `/home/node`,不设置 `USER` 或 `ENV HOME`。Linux 与 macOS 均在 create 时用 `--user <host-uid>:<host-gid>` 指定宿主用户,并以 `HOME`、`USER` 固化宿主用户名与 HOME 路径。容器内 CLI 因此以非 root 身份运行;Claude Code 在 euid=0 下拒绝 `--dangerously-skip-permissions`/`--allow-dangerously-skip-permissions` 并 exit 1,而 AionCore 固定会传后者。宿主 uid 为 0 时拒绝 manage 与 create;
+* **运行用户**:镜像构建时删除继承的 `node` 用户、组及 `/home/node`,不设置 `USER` 或 `ENV HOME`。rootful Docker 以 `--user <host-uid>:<host-gid>` 运行 CLI;rootless 使用 `0:0`,映射当前宿主用户。两者 `USER`、`HOME` 均为宿主值。模式按进程缓存,由 `docker info.SecurityOptions` 的 `name=rootless` 判定,检测失败报错;rootless 要求当前 Docker 端点为当前 uid 拥有的 unix socket,SSH/TCP 或他人的 daemon 拒绝。容器用户比对随模式改变而要求重建;status/doctor 检测失败时仅标用户项未知。宿主 uid 为 0 仍拒绝 manage 与 create;
+* **rootless Claude**:`agentbox-exec --` 在 euid 为 0 且环境未设置 `IS_SANDBOX` 时注入 `1`,已有值保留,非 root 不注入。所有 CLI 会话都经 wrapper,包括 AionCore 的 `--allow-dangerously-skip-permissions`。该开关未文档化,Claude 升级须复验;失败直接报错。create 不写该变量,避免 commit 后跨模式残留,评估也不比较该变量;
 * **`/run/agentbox`** 是宿主目录 `~/.local/state/agentbox/run/<container>/` 的 bind mount,不是 tmpfs,内容随容器 stop/start 保留;`container.json` 在每次 create 与 start 前由宿主写入;
-* **容器内 root**:镜像安装 `sudo`,`/etc/sudoers.d/agentbox` 为 `ALL ALL=(ALL:ALL) NOPASSWD: ALL`,默认开启、不提供开关。主进程仍是非 root 用户,只有经 `sudo` 调起的子命令是 root,不触发 Claude Code 的 euid=0 限制。安全含义见 `00` 第 5 节;
-* **passwd 条目**:sudo 要求当前 uid 存在于 `/etc/passwd`。Linux 与 macOS 均在每次 create 后、首个会话前,以 `docker exec -u 0 <container> agentbox-exec --ensure-user <uid> <gid>` 补齐 passwd/group 条目。wrapper 从 create 时固化的 `USER`、`HOME` 读取用户名和 home;gid 已存在时沿用组,否则新增组,但组名被其他 gid 占用时报错;uid 已存在时只有用户名与 home 均匹配才视为幂等,uid 或用户名冲突也报错。wrapper 创建 HOME 并在属主不符时将目录本身改为目标 uid:gid,不递归修改 volume 内容。条目位于容器可写层,stop/start 保留,recreate 后重新补齐。任何 ensure-user 失败都删除刚创建的容器并报错;
-* **security-opt**:不设 `--security-opt`,维持 Docker 默认 seccomp 与 AppArmor。容器即隔离边界,不创建 user namespace,也不支持嵌套 bwrap。内层沙箱与审批起始默认由第 8.6 节写入各 CLI 配置,不插模式 flag;
+* **容器内 root**:镜像安装 `sudo`,`/etc/sudoers.d/agentbox` 为 `ALL ALL=(ALL:ALL) NOPASSWD: ALL`,默认开启、不提供开关。rootful 主进程是非 root 用户;rootless 主进程已是容器 UID 0,sudo 不增加宿主权限。安全含义见 `00` 第 5 节;
+* **passwd 条目**:sudo 要求当前 uid 存在于 `/etc/passwd`。Linux 与 macOS 均在每次 create 后、首个会话前,以 `docker exec -u 0 <container> agentbox-exec --ensure-user <uid> <gid>` 补齐 passwd/group 条目。wrapper 从 create 时固化的 `USER`、`HOME` 读取用户名和 home;gid 已存在时沿用组,否则新增组,但组名被其他 gid 占用时报错;uid 已存在时只有用户名与 home 均匹配才视为幂等,uid 或用户名冲突也报错。wrapper 创建 HOME 并在属主不符时将目录本身改为目标 uid:gid,不递归修改 volume 内容。rootless 的目标为 `0:0`,将宿主用户名的 UID 0 条目插入 passwd 首行,保留原 root 条目,补齐禁用密码的 shadow 条目;按 UID 查询返回宿主名与 HOME,按名查询 root 仍可用。首个 UID 0 条目已是其他名称或 HOME 则拒绝,相同内容幂等。条目位于容器可写层,stop/start 保留,recreate 后重新补齐。任何 ensure-user 失败都删除刚创建的容器并报错;
+* **rootless 限制**:重复 UID 0 会令 `pwck`、`useradd` 等账户工具告警;假定 UID 0 名为 root 或拒绝 root 的工具需自行处理。切换其他 UID 的进程可能在宿主挂载生成 subuid 属主文件,由容器内 root 清理。不递归 chown workspace 或开放全局权限。HOME 初始化和辅助容器也使用 `0:0`;helper 协议升级要求重建镜像。
+* **security-opt**:不设 `--security-opt`,维持 Docker 默认 seccomp 与 AppArmor。容器即隔离边界,不额外创建 user namespace(rootless daemon 自带映射),也不支持嵌套 bwrap。内层沙箱与审批起始默认由第 8.6 节写入各 CLI 配置,不插模式 flag;
 * env、挂载、设备只在 create 时固化,profile、metadata 或 workspace grant 变更需要 recreate。workspace 文件里的 `permission`(第 8.6、15 节)每次 exec 读取,不用 recreate。
 
-代理 grant 的 create 另加 `--network agentbox-proxy`、network/topology label 和本代 resolv.conf 的只读挂载;网络先于 docker create 创建。启动经临时 NET_ADMIN helper 注入路由,workspace 不获得该 capability。详见 [06](06-network-proxy.md)。
+rootless 的 `network = "proxy"` 在创建、维护与 `agentbox proxy` 子命令执行前拒绝;status/doctor 报告不支持,不探测 keeper/sidecar。rootful 代理 grant 的 create 另加 `--network agentbox-proxy`、network/topology label 和本代 resolv.conf 的只读挂载;网络先于 docker create 创建。启动经临时 NET_ADMIN helper 注入路由,workspace 不获得该 capability。详见 [06](06-network-proxy.md)。
 
 ## 7. 文件系统模型
 
@@ -499,6 +502,7 @@ TOML 的行内数组(`mount = [{ path = "..." }, ...]`)解析结果相同,模板
 
 * 已填好的 `workspace` 字段(注明不要修改);
 * 说明:挂载与设备只在容器创建时读取、修改后需 `agentbox upgrade` 以及 recreate 丢失的内容、`stale-grant` 的含义;`permission` 每次会话读取、不用 recreate;env、Claude/Codex/Grok 白名单设置、附属文件不在此处而在全局 `config.toml`;
+* Linux 模板在所有表之前加入注释 `# gpu = true`,说明全部 GPU 共享且变更需 upgrade;顶层 network 示例同样位于表之前;
 * 注释掉的 `permission` 示例与取值说明(`full` / `ask`,见第 8.6 节);
 * `[[mount]]` 段:两个注释掉的示例块(表明可重复)、常见限制摘要(绝对 canonical 路径、不含 `:`、默认 `ro`、主要拒绝的源与目标关系),完整规则指向本节;
 * `[[device]]` 段:Linux 宿主写两个注释掉的示例块与属组说明;macOS 宿主只写一行"本平台不支持设备透传";
@@ -548,16 +552,28 @@ edit it before first use if the agent needs extra mounts or devices
 * 仅 Linux 宿主;macOS 宿主上 Docker 运行在虚拟机内,宿主设备节点无法传入,存在 `[[device]]` 时拒绝创建并说明原因;
 * `path` 须为 canonical 的字符或块设备节点,以 `--device <path>` 同路径传入(默认 `rwm`);
 * 容器以 `--user <uid>:<gid>` 运行,只带主组。Agentbox 对每个设备节点的宿主属组追加 `--group-add <gid>`,使容器内用户拥有与宿主用户同组的访问权;宿主用户本身无权访问的设备,容器内同样无权(除非经 `sudo`);
-* GPU 不经 `[[device]]` 授予。GPU(`--gpus` / CDI)与 CUDA 用户态随专用镜像另行设计,本版本不实现。
+* NVIDIA GPU 经顶层 `gpu = true` 授予,不经 `[[device]]`。拒绝 `/dev/nvidia*`、`/dev/nvidia-caps/*` 及字符设备主号 195(包括自定义路径),错误提示删除对应 device 并在所有表之前加入 `gpu = true`。动态主号的 UVM/caps 依路径拒绝,不读 `/proc/devices`。其他设备如 `/dev/dri/*` 沿用一般规则。
+
+#### 全量 GPU 授权
+
+`gpu` 必须是顶层布尔值并位于所有 `[[mount]]` / `[[device]]` 等表之前;表内误写会报未知键并提示移到所有表之前。省略和 `false` 等价,非 Linux 宿主拒绝 `true`。启用通过 `--gpus all` 请求全部 NVIDIA GPU,可与 rootful proxy 同用;不设置 `NVIDIA_DRIVER_CAPABILITIES` 或 `CUDA_VISIBLE_DEVICES`,HOME/镜像探测等辅助容器不继承授权。宿主须先配置 NVIDIA Container Toolkit,rootless 另需 rootless Toolkit 配置,Agentbox 不修改 daemon 或自动安装驱动。
+
+GPU 为共享资源,不独占、不调度、不提供显存/算力配额。CUDA runtime、cuDNN、框架或编译器由项目环境/派生镜像提供,无需更换为 CUDA 专用基础镜像。任务可用 `CUDA_VISIBLE_DEVICES` 选卡,不改变授权;编号可能与宿主不同,精确对应应查询 UUID。保持默认独立 PID namespace,不开放宿主 `/proc`、Docker socket、特权或额外 capability。NVML 可能仍显示外部任务信息,接受该残留,不拦截或伪装输出,外部 PID 不可直接作为容器信号目标。
 
 ### 15.4 变更与 stale
 
-* 挂载与设备只在 docker create 时读取。规范化后的 grant(挂载按 `path` 排序,含 `mode`;设备按 `path` 排序,含宿主属组 gid)计算 sha256,写入 label `agentbox.grants-digest`;`permission` 不进入摘要。无 grant 文件时为空集合的摘要。缺少该 label 的旧容器视为空集合,不因升级而整体变为 stale;
+* 挂载、设备与 GPU 开关只在 docker create 时读取。规范化后的 grant(挂载按 `path` 排序,含 `mode`;设备按 `path` 排序,含宿主属组 gid)计算 sha256,写入 label `agentbox.grants-digest`;仅启用 GPU 时在 network 记录之后、mount 之前追加 `gpu all` 摘要记录,省略/false 的旧摘要保持不变;`permission` 不进入摘要。无 grant 文件时为空集合的摘要。缺少该 label 的旧容器视为空集合,不因升级而整体变为 stale;
 * grant 摘要与当前文件不一致(含设备属组变化)时 `agentbox list` 标记 `stale-grant`(区别于镜像的 `stale`),grant 文件不可读或校验失败时标记 `grant-error`;会话中两者都记为提示(`03` 第 6 节)。不自动 recreate,由用户执行 `agentbox upgrade`(第 11 节),避免丢失容器内安装的内容;
 * grant 文件读取或校验失败时:容器不存在则以退出码 95 拒绝创建;容器已存在则照常复用——挂载与设备只在 create 时使用,已有容器的配置本身有效——并记为提示,`list` 与 `doctor` 报告错误。`permission` 非法或 TOML/未知键错误属于 Decode 失败,已有容器的本次会话也以退出码 95 失败(第 8.6 节);
 * 校验失败有两类来源。文件内容错误:TOML 语法、未知键、`workspace` 不匹配(多为从其他 workspace 复制)、路径为空或非绝对、含 `:`、非 canonical(例如 `/opt/xilinx` 是指向 `/tools/Xilinx` 的 symlink,macOS 上 `/tmp` 解析为 `/private/tmp`)、`mode` 非法、命中第 15.2/15.3 节的拒绝规则、设备重复、macOS 上存在 `[[device]]`。宿主状态变化:挂载源被删除或重命名、NAS 或移动硬盘未挂载、USB 设备拔出或重新枚举为其他节点、目录被换成 symlink、权限变化。后一类意味着同一文件可能今天有效、明天失效,校验只以创建那一刻为准;
 * Docker 不支持对已存在容器增删挂载,因此修改挂载列表只能 recreate。经宿主 root 的 mount propagation 或 `nsenter` 热挂载只适用于 Linux、需要宿主 root,且须借 symlink 维持路径一致而破坏 realpath 一致性,不采用;
 * 挂载源**目录内容**的变化实时可见,无需 recreate。例外是源目录本身被替换(删除后重建、重命名、升级时换新目录):bind mount 绑定的是 create 时的目录,容器会继续看到旧目录。create 时把每个挂载源的 `(dev, inode)` 记入 `run/<container>/grants.json`,`doctor` 与当前宿主 stat 比较,不一致时提示 recreate。
+
+GPU 开关变化须 upgrade 创建新代,stop/start 不能改变请求;不要求单独 rebuild 或拉取基础镜像。编辑 grant 或升级失败都不会撤销旧代 GPU;rollback 恢复目标代原请求,目标仍拥有全部 GPU 而当前 grant 关闭时单独警告,保留旧代也可被用户直接通过 Docker 启动。维护继续遵循忙碌拒绝、HOME/可写层保留与失败恢复规则。
+
+实际状态从 inspect 的 `HostConfig.DeviceRequests` 核对:无请求为关闭;恰好一条、Count=-1、无 DeviceIDs/Options、Driver 为空或 nvidia、Capabilities 任一组包含 gpu 为全部;其余不匹配。缺少 HostConfig 或 inspect 失败为未知,不假定通过且不阻止维护自行检查。候选除 digest/bind mounts 外也须核对实际请求。候选启动失败即清理并恢复当前代;已有代不删除。保留 Docker 原因并提示配置 Toolkit 或关闭 GPU 后 upgrade,不回退无 GPU 容器。
+
+GPU 容器启动成功后将宿主 `/proc/driver/nvidia/version` 首行原子记录为 run 目录的 `gpu-driver`;读取失败移除旧记录。进入会话前,实际全部 GPU 且运行中的容器若驱动记录变化,在启动锁内检查会话,空闲则 stop/start 并更新记录,有会话则拒绝进入并提示结束会话后重试。不终止任务,不循环重试;无记录/无法读取不重启。手动 stop/start 同样更新记录。同版本驱动的挂载重新注入已有原型证据,真实驱动升级后的恢复仍待维护窗口验收。
 
 ### 15.5 宿主二进制兼容性
 
@@ -574,6 +590,8 @@ edit it before first use if the agent needs extra mounts or devices
 
 * grant 文件可解析、`workspace` 字段匹配、`permission` 合法或省略、全部挂载与设备通过 15.2/15.3 校验;报告生效的审批默认(`full` 或 `ask`);
 * 挂载源 `(dev, inode)` 与 `grants.json` 记录一致(15.4);
+* status --details 与 doctor 展示期望 GPU(全部/关闭)、实际请求(全部/关闭/不匹配/未知),以及驱动记录的一致/需重启/未知。只读检查,不执行 nvidia-smi 或创建探测容器,不声称 CUDA 健康;
+* daemon DefaultRuntime 为 nvidia 或容器镜像 Config.Env 含 NVIDIA_VISIBLE_DEVICES 时,doctor 警告 gpu=false 仍可能通过 NVIDIA runtime 暴露 GPU,Agentbox 不覆盖该环境变量;
 * 挂载目标已存在于镜像中时警告(镜像内容被覆盖);
 * 挂载目录内指向挂载范围之外的 symlink(绝对路径,或相对路径经 `..` 逃逸)给出警告,列出前若干条。扫描限制深度与条目数,只在 `doctor` 中执行,不在会话路径上执行;
 * glibc 比较与 macOS 提示(15.5);镜像 glibc 版本每次 `doctor` 只取一次;

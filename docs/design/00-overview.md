@@ -130,7 +130,7 @@ grant 以 per-workspace 文件形式存放在宿主 `~/.config/agentbox/workspac
 
 容器内 `$HOME` 与宿主 HOME 使用相同路径,但内容来自共享 named volume `agentbox-homes-v1` 中按 workspace ID 隔离的子目录,不是宿主 HOME 的 bind mount,也不是按 profile 共享的整卷 HOME。只有 workspace 与显式 grant 的宿主路径会进入容器;位于 HOME 内的 workspace 或 grant 作为嵌套挂载出现(`02` 第 7 节)。
 
-**容器内 root**:agent 可经免密 `sudo` 获得容器内 root,用于安装工具链依赖等,默认开启、不提供开关。不把 sudo 限制为 `apt-get`/`dpkg`:apt hook、自制 deb 都能取得完整 root,这类限制只是假象。容器内 root 能触及的宿主资源仍只有 workspace、grant 挂载(`ro` 仍只读)、grant 设备与 `/run/agentbox`;不加 `--privileged`、不追加 capability,因此不能重新 mount 或访问其他设备。代价:
+**容器内 root**:rootful Docker 下 agent 可经免密 `sudo` 获得容器内 root,用于安装工具链依赖等,默认开启、不提供开关。不把 sudo 限制为 `apt-get`/`dpkg`:apt hook、自制 deb 都能取得完整 root,这类限制只是假象。容器内 root 能触及的宿主资源仍只有 workspace、grant 挂载(`ro` 仍只读)、grant 设备与 `/run/agentbox`;不加 `--privileged`、不追加 capability,因此不能重新 mount 或访问其他设备。代价:
 
 * Linux rootful Docker 下,容器内 root 写入 workspace 或 `rw` 挂载的文件在宿主上属于 root;
 * 容器内 root 可无视宿主权限位读写上述已挂载路径中的文件;
@@ -232,7 +232,7 @@ agentbox image pull          # 预热镜像,避免首个会话超时
 
 ## 9. 第一阶段不实现
 
-GUI、AionUI fork、ACP proxy、remote nodes、workspace sync、multi-host migration、filesystem filtering、FUSE、permission approval UI、image builder UI、通用 credential vault、OAuth 登录流程、profile DSL、grant 复用、GPU/CUDA 透传、glibc 兼容镜像、容器内安装内容的持久化、automatic image upgrade、idle GC、mobile client、Tailscale、Web API、Kubernetes、container snapshot migration。
+GUI、AionUI fork、ACP proxy、remote nodes、workspace sync、multi-host migration、filesystem filtering、FUSE、permission approval UI、image builder UI、通用 credential vault、OAuth 登录流程、profile DSL、grant 复用、GPU 调度与配额、glibc 兼容镜像、容器内安装内容的持久化、automatic image upgrade、idle GC、mobile client、Tailscale、Web API、Kubernetes、container snapshot migration。
 
 ---
 
@@ -248,6 +248,6 @@ Network proxy 和网关式 API key 代理见 [06-network-proxy.md](06-network-pr
 * **首次 pull**:镜像未预热时首个会话可能超过 AionUI 的启动超时,需先 `agentbox image pull`。
 * **挂载宿主二进制**:镜像 glibc(trixie 2.41)低于宿主时,grant 挂载的宿主二进制可能无法运行;macOS 宿主的原生二进制无法在容器内运行(`02` 第 15.5 节)。
 * **容器内安装随兼容升级保留**:经 `sudo` 安装的依赖在 `upgrade` 与 snapshot `upgrade` 后仍在;跨 epoch 需显式 `--rebuild`。修改 grant 挂载列表必须 recreate(`02` 第 15.4 节)。
-* **设备仅限 Linux**:macOS 上 Docker 运行在虚拟机内,宿主设备无法经 grant 传入。
+* **设备与 GPU 仅限 Linux**:macOS 上 Docker 运行在虚拟机内,宿主设备无法经 grant 传入。`gpu = true` 通过 NVIDIA Container Toolkit 共享全部 GPU,不提供独占、调度或配额,不代装 CUDA 用户态。rootless Docker 以容器 UID 0 映射当前宿主用户,仅支持本机自有 unix socket daemon;proxy 网络暂不支持 rootless。详见 `02` 第 6、15 节。
 * **容器内嵌套沙箱**:不安装 bubblewrap / socat,不放宽 Docker 默认 seccomp / AppArmor。容器即隔离边界;CLI 内层沙箱(bwrap)不可用。Codex 配置桥写入 `sandbox_mode=danger-full-access`;调用者仍可用 `--sandbox` 改回 `workspace-write`,shell 命令会因 bwrap 失败。
 * **审批起始默认**:Agentbox 写入各 CLI 配置,不插模式 flag。调用者自带 `--settings` 时 Claude 的 bypass 默认也不写入。管道/AionUI 下 `permission = "ask"` 的审批提示无人应答。
