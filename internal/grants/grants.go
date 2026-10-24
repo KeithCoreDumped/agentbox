@@ -158,6 +158,25 @@ func LoadPermission(canonical, profile string) (permission, source string, err e
 	return permission, source, nil
 }
 
+// LoadNetwork reads the configured network without validating resource paths.
+// Retained generations can be rolled back even after a grant mount disappears.
+// Decode errors remain errors so a rootless proxy request cannot be hidden.
+func LoadNetwork(canonical, profile string) (string, error) {
+	path := FilePath(canonical, profile)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", &FileError{Path: path, Err: err}
+	}
+	f, err := decode(data, canonical)
+	if err != nil {
+		return "", &FileError{Path: path, Err: err}
+	}
+	return f.Network, nil
+}
+
 type fileTOML struct {
 	GPU        bool         `toml:"gpu"`
 	Network    string       `toml:"network"`

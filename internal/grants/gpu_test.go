@@ -123,3 +123,34 @@ func TestNVIDIADevicePathsRejectedBeforeStat(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadNetworkSkipsResourceChecks(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if network, err := LoadNetwork(testWorkspace, "default"); err != nil || network != "" {
+		t.Fatalf("missing file: %q, %v", network, err)
+	}
+	path := FilePath(testWorkspace, "default")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, network := range []string{"default", "proxy"} {
+		doc := "workspace = \"" + testWorkspace + "\"\nnetwork = \"" + network + "\"\n[[mount]]\npath = \"/nonexistent/agentbox-gone\"\n"
+		if err := os.WriteFile(path, []byte(doc), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(testWorkspace, "default"); err == nil {
+			t.Fatal("Load accepted missing mount")
+		}
+		if got, err := LoadNetwork(testWorkspace, "default"); err != nil || got != network {
+			t.Fatalf("network %q, %v", got, err)
+		}
+	}
+	for _, body := range []string{"network = \"unknown\"\n", "[[mount]]\nnetwork = \"proxy\"\n"} {
+		if err := os.WriteFile(path, []byte("workspace = \""+testWorkspace+"\"\n"+body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadNetwork(testWorkspace, "default"); err == nil {
+			t.Fatal("invalid network accepted")
+		}
+	}
+}
