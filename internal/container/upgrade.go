@@ -18,6 +18,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/envver"
+	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/migrate"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
@@ -89,6 +90,28 @@ func Upgrade(root, profile, imageTag string, opts UpgradeOptions, progress io.Wr
 	}
 	if err != nil {
 		return nil, err
+	}
+	// Revoke GPU authorization before migrations that may need to start the
+	// source container. Snapshotting a stopped container does not require its
+	// NVIDIA hook to work, and the new generation retains the applied version
+	// until ordinary helper/component migration succeeds.
+	if st == nil || st.Operation == nil {
+		current, findErr := Find(id)
+		if findErr != nil {
+			return nil, findErr
+		}
+		if current != nil && !current.Running() && current.GPUState() == GPUAll {
+			g, grantErr := grants.Load(root, profile)
+			if grantErr != nil {
+				return nil, grantErr
+			}
+			if !g.GPU {
+				fmt.Fprintln(progress, "agentbox: revoking GPU authorization in a snapshot generation before environment migration")
+				if _, err := recreateLocked(root, profile, id, pinned, RecreateOptions{AllowShadow: opts.AllowShadow}, progress); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	c, err := upgradeLocked(root, profile, id, pinned, opts, progress, man)
 	if err != nil {

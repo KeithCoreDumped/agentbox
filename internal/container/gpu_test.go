@@ -379,3 +379,42 @@ func TestGPUDriverMissingRecordDoesNotRestart(t *testing.T) {
 		t.Fatal(string(calls))
 	}
 }
+
+func TestGPUDisableBeforeRevisionMigration(t *testing.T) {
+	root, id, old := gpuFixture(t)
+	setImageVersion(t, 2)
+	st, _ := envstate.Load(id)
+	st.SetApplied(1, 1)
+	if err := envstate.Save(id, st); err != nil {
+		t.Fatal(err)
+	}
+	if err := cacheRelease(testPublishedImage, &release.Manifest{SchemaVersion: 1, CompatEpoch: 1, Revision: 2, Migrations: []release.Migration{{From: 1, To: 2, ID: "rev2", Steps: []release.Step{{ID: "step", Kind: "command", Apply: []string{"true"}}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(dockerBin)
+	if err := Stop(old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fail-start-"+old.ID), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "calls"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	setGPUGrant(t, root, false)
+	c, err := Upgrade(root, "default", testPublishedImage, UpgradeOptions{}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ID == old.ID || c.GPUState() != GPUOff {
+		t.Fatalf("new generation %+v", c)
+	}
+	st, _ = envstate.Load(id)
+	if st.Revision != 2 || st.Operation != nil {
+		t.Fatalf("state %+v", st)
+	}
+	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	if strings.Contains(string(calls), "start "+old.ID) {
+		t.Fatal(string(calls))
+	}
+}

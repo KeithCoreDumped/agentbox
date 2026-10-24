@@ -20,12 +20,10 @@ env = dict(os.environ, CLAUDE_CONFIG_DIR=str(base / "claude-config"), XDG_CONFIG
            XDG_STATE_HOME=str(base / "state"))
 config = base / "config/agentbox"
 config.mkdir(parents=True)
-(config / "config.toml").write_text('[image]\ntag = ' + json.dumps(image) + '\n')
+(config / "config.toml").write_text('[image]\ntag = ' + json.dumps(image) + '\n[session.env_passthrough]\nkeys = ["CUDA_VISIBLE_DEVICES"]\n')
 for key in list(env):
     if key.startswith(("ANTHROPIC_", "OPENAI_", "XAI_")):
         del env[key]
-shim = base / "claude"
-shim.symlink_to(binary)
 
 
 def run(*args, ok=True):
@@ -88,9 +86,9 @@ try:
         memory, utilization = [int(x.strip()) for x in metrics.split(",")]
         assert memory < 64 and utilization == 0, "selected GPU is busy"
         kernel = Path(__file__).with_name("gpu-smoke.py").read_text()
-        run("docker", "exec", "-e", "CUDA_VISIBLE_DEVICES=" + selected_gpu,
-            first["Id"], "timeout", "30", "/usr/local/bin/agentbox-exec", "--",
-            "python3", "-c", kernel)
+        env["CUDA_VISIBLE_DEVICES"] = selected_gpu
+        ab("exec", str(root), "--", "timeout", "30", "python3", "-c", kernel)
+        del env["CUDA_VISIBLE_DEVICES"]
     else:
         print("CUDA compute skipped: set AGENTBOX_TEST_GPU_UUID to an idle GPU UUID")
     ab("status", "--details", str(root))
