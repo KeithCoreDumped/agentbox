@@ -1,19 +1,21 @@
 #!/bin/sh
 # Build an isolated acceptance image from a locally available managed base.
 # Existing CLI/tool layers and their component labels are inherited unchanged.
-# Usage: image/build-validation.sh BASE_IMAGE NEW_TAG [VALIDATION_REVISION]
+# Usage: image/build-validation.sh BASE_IMAGE NEW_TAG [unversioned|REVISION]
 # This is not the published environment/manifest release workflow.
 set -eu
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-  echo "usage: $0 BASE_IMAGE NEW_TAG [VALIDATION_REVISION=4]" >&2
+  echo "usage: $0 BASE_IMAGE NEW_TAG [unversioned|REVISION]" >&2
   exit 2
 fi
 base_ref=$1
 target_ref=$2
-validation_revision=${3:-4}
+validation_revision=${3:-unversioned}
 case "$validation_revision" in
-  ''|*[!0-9]*|0) echo 'validation revision must be a positive integer' >&2; exit 2 ;;
+  unversioned) validation_revision= ;;
+  ''|*[!0-9]*|0) echo 'validation revision must be unversioned or a positive integer' >&2; exit 2 ;;
+  *) echo 'versioned validation requires a matching environment manifest bound to the resulting image ID; this script does not create one' >&2 ;;
 esac
 if [ "$base_ref" = "$target_ref" ]; then
   echo 'use a separate validation tag; do not overwrite the base tag' >&2
@@ -53,7 +55,8 @@ FROM ${BASE_IMAGE}
 COPY agentbox-exec /usr/local/bin/agentbox-exec
 ARG HELPER_PROTOCOL
 ARG COMPAT_EPOCH
-ARG VALIDATION_REVISION
+# Empty explicitly clears the base image's inherited published revision.
+ARG VALIDATION_REVISION=
 ARG SOURCE_COMMIT
 ARG SOURCE_STATE
 LABEL io.agentbox.helper-protocol=${HELPER_PROTOCOL} \
