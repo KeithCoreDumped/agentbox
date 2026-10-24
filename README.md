@@ -17,6 +17,10 @@
 
 统一检查、诊断与迁移的后续方案见 [261007-unified-maintenance.md](docs/plans/261007-unified-maintenance.md)（待实施）。
 
+全量 GPU 授权计划见 [261022-gpu-grant.md](docs/plans/261022-gpu-grant.md)（待实施；`gpu = true` 共享全部 GPU）。
+
+rootless Docker 部署适配见 [261022-rootless-deployment.md](docs/plans/261022-rootless-deployment.md)（方案待验证；当前 rootless 部署阻塞）。
+
 本版本不接管旧格式容器或状态。全新安装步骤见 [docs/install-fresh.md](docs/install-fresh.md)。
 
 实现者应先读 `00`,再按 `00` 第 8 节的开发顺序逐个模块阅读对应文档。
