@@ -231,3 +231,35 @@ func readFile(t *testing.T, path string) string {
 	}
 	return string(b)
 }
+
+func TestEnsureRootlessUser(t *testing.T) {
+	redirectNSS(t)
+	home := filepath.Join(t.TempDir(), "alice")
+	original := "root:x:0:0:root:/root:/bin/bash\nnode:x:1000:1000::/home/node:/bin/sh\n"
+	writeNSS(t, original, "root:x:0:\n")
+	if err := ensureUser(0, 0, "alice", home); err != nil {
+		t.Fatal(err)
+	}
+	passwd := readFile(t, passwdFile)
+	if passwd != "alice:x:0:0::"+home+":/bin/sh\n"+original {
+		t.Fatalf("passwd = %q", passwd)
+	}
+	shadow := readFile(t, shadowFile)
+	if !strings.Contains(shadow, "alice:!:") {
+		t.Fatalf("shadow = %q", shadow)
+	}
+	if err := ensureUser(0, 0, "alice", home); err != nil {
+		t.Fatal(err)
+	}
+	if passwd != readFile(t, passwdFile) || shadow != readFile(t, shadowFile) {
+		t.Fatal("UID 0 setup not idempotent")
+	}
+	for _, tc := range []struct{ name, home string }{{"bob", home}, {"alice", home + "-other"}, {"root", "/root"}} {
+		if err := ensureUser(0, 0, tc.name, tc.home); err == nil {
+			t.Fatalf("accepted conflicting identity %s:%s", tc.name, tc.home)
+		}
+		if passwd != readFile(t, passwdFile) {
+			t.Fatal("conflict changed passwd")
+		}
+	}
+}

@@ -180,6 +180,7 @@ func TestPassthroughVersionProbe(t *testing.T) {
 
 // installDockerStub prepends a stub `docker` to the helper's PATH.
 func (h *helperEnv) installDockerStub(t *testing.T, script string) {
+	script = strings.Replace(script, "#!/bin/sh", "#!/bin/sh\nif [ \"$1\" = info ] && [ \"$3\" = '{{json .SecurityOptions}}' ]; then echo '[]'; exit 0; fi", 1)
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
@@ -195,6 +196,7 @@ func (h *helperEnv) installDockerStub(t *testing.T, script string) {
 func TestVersionProbeAnswersFromImage(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
 	h.installDockerStub(t, `#!/bin/sh
+if [ "$1" = info ] && [ "$3" = '{{json .SecurityOptions}}' ]; then echo '[]'; exit 0; fi
 case "$1" in
   image) exit 0 ;;                          # image inspect: present
   run) echo "9.9.9 (Claude Code)"; exit 0 ;;
@@ -372,9 +374,10 @@ func setupManaged(t *testing.T, h *helperEnv) (ws, canonical, id, name, stubDir 
 	}
 	stub := `#!/bin/sh
 ` + testutil.ShellTools(t, "cat", "python3") + `dir="` + stubDir + `"
+if [ "$1" = info ] && [ "$3" = '{{json .SecurityOptions}}' ]; then echo '[]'; exit 0; fi
 case "$1" in
   ps) [ -f "$dir/created" ] && echo "cid123" ;;
-  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; else echo '{"io.agentbox.helper-protocol":"2"}'; fi ;;
+  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; else echo '{"io.agentbox.helper-protocol":"3"}'; fi ;;
   version) echo "27.1.0" ;;
   volume)
     printf '%s\n' '[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]' ;;
@@ -404,7 +407,7 @@ PY
     if [ "$4" = "--aux-protocol" ]; then
       echo probe >> "$dir/auxprobes"
       [ -f "$dir/auxold" ] && { echo "agentbox-exec: usage: ..." >&2; exit 90; }
-      echo 2; exit 0
+      echo 3; exit 0
     fi
     echo "$@" > "$dir/execargs"
     echo "key:${AGENTBOX_CODEX_API_KEY:-unset}" > "$dir/execkey"

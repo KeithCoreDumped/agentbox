@@ -147,9 +147,10 @@ func TestExecUsesRequestedSubdirectoryAsWorkingDirectory(t *testing.T) {
 	execArgs := filepath.Join(dockerDir, "execargs")
 	id := workspace.ID(canonicalRoot, workspace.DefaultProfile)
 	name := workspace.GenerationName(canonicalRoot, workspace.DefaultProfile, 1)
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"2","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"3","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
 		name, id, id, canonicalRoot, cliHostHome(t), "homes/"+id+"/home")
 	stub := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = info ] && [ "$3" = '{{json .SecurityOptions}}' ]; then echo '[]'; exit 0; fi
 case "$1" in
   ps) printf 'cid123\n' ;;
   inspect) printf '%%s\n' '%s' ;;
@@ -243,6 +244,7 @@ func TestListMarksGrantDigestStale(t *testing.T) {
 	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.image":"ghcr.io/keithcoredumped/agentbox-base:dev"}}}]`,
 		name, id, canonical)
 	stub := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = info ] && [ "$3" = '{{json .SecurityOptions}}' ]; then echo '[]'; exit 0; fi
 case "$1" in
   ps) printf 'cid123\n' ;;
   inspect) printf '%%s\n' '%s' ;;
@@ -386,13 +388,14 @@ func TestUpgradeCurrentDoesNotSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"2","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"3","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
 		name, id, id, canonical, id, home, "homes/"+id+"/home")
 	stub := fmt.Sprintf(`#!/bin/sh
 %s
 dir=%q
 template=%q
 "$mkdir" -p "$dir"
+if [ "$1" = info ] && [ "$3" = '{{json .SecurityOptions}}' ]; then echo '[]'; exit 0; fi
 case "$1" in
   ps) for f in "$dir"/cid*.json; do if [ -f "$f" ]; then n=${f##*/}; echo "${n%%.json}"; fi; done ;;
   inspect)
@@ -407,7 +410,7 @@ case "$1" in
       "$sed" 's/^\[//;s/\]$//' "$file"
     done
     printf ']\n' ;;
-  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; else echo '{"io.agentbox.helper-protocol":"2"}'; fi ;;
+  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; else echo '{"io.agentbox.helper-protocol":"3"}'; fi ;;
   version) echo 27.1.0 ;;
   volume) printf '[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]\n' ;;
   run) : ;;
@@ -492,7 +495,7 @@ func TestStatusCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	dockerDir := t.TempDir()
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"2","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"3","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
 		name, id, id, canonical, cliHostHome(t), "homes/"+id+"/home")
 	stub := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\n  ps) echo cid123 ;;\n  inspect) printf '%%s\\n' '%s' ;;\nesac\n", inspect)
 	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {

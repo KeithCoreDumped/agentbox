@@ -22,6 +22,8 @@ const (
 	maxWalk  = 100000
 )
 
+var chownRoot = os.Chown
+
 // InitRoot prepares the only shared directory in a new volume. The
 // volume mountpoint belongs to root on Docker's local driver, so this
 // operation runs once as root; workspace entries are still created by
@@ -30,12 +32,12 @@ func InitRoot(root string, uid, gid int) error {
 	if err := validateRoot(root); err != nil {
 		return err
 	}
-	if uid <= 0 || gid < 0 {
+	if uid < 0 || gid < 0 {
 		return fmt.Errorf("invalid host uid or gid")
 	}
 	homesDir := filepath.Join(root, "homes")
 	if err := os.Mkdir(homesDir, dirPerm); err == nil {
-		return os.Chown(homesDir, uid, gid)
+		return chownRoot(homesDir, uid, gid)
 	} else if !errors.Is(err, fs.ErrExist) {
 		return err
 	}

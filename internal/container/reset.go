@@ -12,6 +12,9 @@ import (
 
 // Reset retains the old generation and creates a clean writable layer.
 func Reset(root, profile, image string, opts RecreateOptions, w io.Writer) (*Info, error) {
+	if err := checkWorkspaceDaemon(root, profile); err != nil {
+		return nil, err
+	}
 	if profile == "" {
 		profile = workspace.DefaultProfile
 	}

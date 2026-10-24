@@ -114,6 +114,7 @@ func runWrapped(argv []string) int {
 	}
 
 	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = sandboxEnv(os.Environ(), geteuid())
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	// Own process group: --kill signals the whole group so subprocesses
 	// the CLI spawned die with it, while the wrapper itself stays outside
@@ -269,4 +270,18 @@ func killSession(execID string) int {
 func groupAlive(pgid int) bool {
 	err := syscall.Kill(-pgid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+// sandboxEnv enables Claude's bypass mode for rootless UID 0 sessions.
+// Preserve explicit settings, including an empty value.
+func sandboxEnv(env []string, euid int) []string {
+	if euid != 0 {
+		return env
+	}
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "IS_SANDBOX=") {
+			return env
+		}
+	}
+	return append(env, "IS_SANDBOX=1")
 }

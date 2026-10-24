@@ -215,3 +215,25 @@ func TestRestoreVolumeTarValidatesBeforePublishing(t *testing.T) {
 		t.Fatal("existing ID must not be overwritten")
 	}
 }
+
+func TestInitRootAcceptsContainerUIDZero(t *testing.T) {
+	old := chownRoot
+	t.Cleanup(func() { chownRoot = old })
+	called := false
+	chownRoot = func(path string, uid, gid int) error {
+		called = true
+		if uid != 0 || gid != 0 {
+			t.Fatalf("ownership = %d:%d", uid, gid)
+		}
+		return nil
+	}
+	if err := InitRoot(t.TempDir(), 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Fatal("UID 0 initialization did not set ownership")
+	}
+	if err := InitRoot(t.TempDir(), -1, 0); err == nil {
+		t.Fatal("accepted negative UID")
+	}
+}

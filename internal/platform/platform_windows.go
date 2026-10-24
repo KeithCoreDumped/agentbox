@@ -28,9 +28,9 @@ func DetachAttr() *syscall.SysProcAttr {
 // TODO(tier-2): Docker Desktop on Windows shareable-path model.
 var dockerShareableDirs []string
 
-// ContainerUser is empty on Windows: Docker Desktop does not take a
+// hostContainerUser is empty on Windows: Docker Desktop does not take a
 // uid:gid --user for Linux containers from Windows hosts.
-func ContainerUser() string { return "" }
+func hostContainerUser() string { return "" }
 
 // HostUser is a tier-2 stub: Windows hosts are not supported with the
 // host-aligned Linux container user (design 02 §6).

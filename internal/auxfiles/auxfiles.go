@@ -33,7 +33,7 @@ import (
 // ProtocolVersion is the complete host↔agentbox-exec helper contract.
 // Increment only when helper arguments, files or output become incompatible.
 // Builds label images with this number; --aux-protocol self-reports it for CI.
-const ProtocolVersion = 2
+const ProtocolVersion = 3
 
 // SnapshotSubdirName is shared by the host stager and image wrapper.
 const SnapshotSubdirName = "snapshots"

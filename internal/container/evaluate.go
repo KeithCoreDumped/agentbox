@@ -143,6 +143,20 @@ func Evaluate(root, profile, image string) Assessment {
 }
 func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) Assessment {
 	a := Assessment{Container: c, State: st, Target: ImageVersion(image)}
+	cu, cuErr := containerUser()
+	if cuErr != nil {
+		a.add(false, fmt.Sprintf("container user: unknown: %v", cuErr))
+	}
+	g, grantErr := grants.Load(root, profile)
+	if grantErr != nil {
+		a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox status --details`", grantErr))
+	}
+	if grantErr == nil && g.Network == "proxy" {
+		if err := checkRootlessNetwork(g.Network); err != nil {
+			a.add(false, err.Error())
+		}
+	}
+
 	imageReady := false
 	if p, err := ImageAuxProtocol(image); err != nil {
 		if c != nil {
@@ -226,10 +240,7 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 	if a.Applied.Versioned() && a.Target.Versioned() && (a.Target.Epoch < a.Applied.Epoch || (a.Target.Epoch == a.Applied.Epoch && a.Target.Revision < a.Applied.Revision)) {
 		a.add(false, "configured environment is older than the applied environment; upgrade cannot downgrade it")
 	}
-	g, err := grants.Load(root, profile)
-	if err != nil {
-		a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox status --details`", err))
-	} else {
+	if grantErr == nil {
 		if actual := c.GPUState(); actual == GPUUnknown {
 			a.add(false, "current GPU request: unknown (Docker inspect lacks HostConfig)")
 		} else if actual != ExpectedGPU(g.GPU) {
@@ -238,12 +249,13 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 		if c.GPUState() == GPUAll {
 			a.add(false, "GPU driver: "+GPUDriverState(*c))
 		}
+
 		if grants.Digest(g) != c.GrantsDigest() || len(grants.ReplacedMounts(paths.RunDir(c.Name))) > 0 {
 			a.Recreate = true
 		}
 		if _, home, err := platform.HostUser(); err == nil {
 			wanted := plannedMounts(g, root, paths.RunDir(c.Name), home)
-			if c.User != nil && *c.User != platform.ContainerUser() {
+			if cuErr == nil && c.User != nil && *c.User != cu {
 				a.Recreate = true
 			}
 			if c.Init != nil && !*c.Init {

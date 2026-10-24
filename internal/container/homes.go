@@ -7,10 +7,8 @@ import (
 	"fmt"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
@@ -67,9 +65,17 @@ func ensureWorkspaceHome(root, profile, id, imageTag string) error {
 }
 
 func initHomeRoot(image string) error {
+	cu, err := containerUser()
+	if err != nil {
+		return err
+	}
+	uid, gid, ok := strings.Cut(cu, ":")
+	if !ok {
+		return fmt.Errorf("invalid container user %q", cu)
+	}
 	args := []string{"run", "--rm", "--user", "0", "--mount", "type=volume,src=" + homes.VolumeName + ",dst=" + homes.GuestRoot,
-		image, GuestExecBin, "--home-init", homes.GuestRoot, strconv.Itoa(os.Getuid()), strconv.Itoa(os.Getgid())}
-	_, err := runDocker(args...)
+		image, GuestExecBin, "--home-init", homes.GuestRoot, uid, gid}
+	_, err = runDocker(args...)
 	if err != nil {
 		return fmt.Errorf("initializing home volume: %w", err)
 	}
@@ -160,7 +166,10 @@ func requireVolumeSubpath() error {
 }
 
 func runHomeHelper(image string, extra []string, argv []string, stdin io.Reader) ([]byte, error) {
-	cu := platform.ContainerUser()
+	cu, err := containerUser()
+	if err != nil {
+		return nil, err
+	}
 	args := []string{"run", "--rm"}
 	if stdin != nil {
 		args = append(args, "-i")
@@ -236,7 +245,10 @@ func ExportHome(image, id string, w io.Writer) error {
 	if err := verifyHomeVolume(); err != nil {
 		return err
 	}
-	cu := platform.ContainerUser()
+	cu, err := containerUser()
+	if err != nil {
+		return err
+	}
 	name, _, err := platform.HostUser()
 	if err != nil {
 		return err
@@ -372,7 +384,10 @@ func BackupVolume(image string, w io.Writer) error {
 	if err := verifyHomeVolume(); err != nil {
 		return err
 	}
-	cu := platform.ContainerUser()
+	cu, err := containerUser()
+	if err != nil {
+		return err
+	}
 	name, _, err := platform.HostUser()
 	if err != nil {
 		return err

@@ -128,6 +128,26 @@ func ensurePasswdEntry(uid, gid int, user, home string) error {
 	if err != nil {
 		return err
 	}
+	if uid == 0 {
+		if user == "root" || gid != 0 {
+			return fmt.Errorf("UID 0 requires a non-root host username and GID 0")
+		}
+		if first, ok := db.byID[0]; ok && first == user && db.home[0] == home {
+			return nil
+		}
+		if _, ok := db.byName[user]; ok {
+			return fmt.Errorf("username %q already exists", user)
+		}
+		if first, ok := db.byID[0]; ok && first != "root" {
+			return fmt.Errorf("uid 0 already exists as %q home %q", first, db.home[0])
+		}
+		line := fmt.Sprintf("%s:x:0:0::%s:%s\n", user, home, ensureShell)
+		fi, err := os.Stat(passwdFile)
+		if err != nil {
+			return err
+		}
+		return atomicfile.Write(passwdFile, append([]byte(line), raw...), fi.Mode().Perm())
+	}
 	if name, ok := db.byID[uid]; ok {
 		if name == user && db.home[uid] == home {
 			return nil

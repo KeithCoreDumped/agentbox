@@ -75,6 +75,9 @@ func refreshProxyInfo(c *Info) {
 	}
 }
 func proxyPlatform() (string, error) {
+	if err := checkRootlessNetwork("proxy"); err != nil {
+		return "", err
+	}
 	b, e := runDocker("info", "--format", "{{.OperatingSystem}}")
 	if e != nil {
 		return "", e
@@ -648,6 +651,9 @@ func ProxyNotes(c Info) []string {
 	if c.Labels[LabelNetwork] != "proxy" {
 		return nil
 	}
+	if err := checkRootlessNetwork("proxy"); err != nil {
+		return []string{err.Error()}
+	}
 	out := []string{"network: proxy"}
 	a, s, e := proxy.LoadActive(paths.ProxyDir())
 	side, _ := proxySidecar()
@@ -842,4 +848,17 @@ func proxySidecar() (*Info, error) {
 		return nil, fmt.Errorf("invalid sidecar inspect result")
 	}
 	return &list[0], nil
+}
+
+// CheckProxySupport rejects rootless before touching sidecars or keepers.
+func CheckProxySupport() error { return checkRootlessNetwork("proxy") }
+func checkRootlessNetwork(network string) error {
+	rootless, err := dockerRootless()
+	if err != nil {
+		return err
+	}
+	if rootless && network == "proxy" {
+		return &ProxyConfigError{fmt.Errorf("rootless Docker does not support proxy networking")}
+	}
+	return nil
 }

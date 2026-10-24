@@ -248,6 +248,9 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 
 	// 10. Workspace grants (design 02 §15.6).
 	d.begin("Workspaces")
+	if _, err := platform.ContainerUser(); err != nil {
+		d.warn("container user: unknown: %v", err)
+	}
 	_, hostHome, hostErr := platform.HostUser()
 	if hostErr != nil {
 		d.fail("host user: %v", hostErr)

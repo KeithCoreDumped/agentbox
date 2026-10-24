@@ -12,6 +12,10 @@ func cmdProxy(args []string, out, errout io.Writer) int {
 		fmt.Fprintln(errout, "usage: agentbox proxy status|check|restart|stop [--force]|logs [-f]")
 		return 2
 	}
+	if err := container.CheckProxySupport(); err != nil {
+		fmt.Fprintln(errout, "Agentbox:", err)
+		return 95
+	}
 	var e error
 	switch args[0] {
 	case "status":

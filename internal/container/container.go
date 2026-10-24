@@ -62,6 +62,10 @@ const (
 // dockerBin names the docker CLI; tests point it at a stub.
 var dockerBin = "docker"
 
+var dockerRootless = func() (bool, error) { return platform.DockerRootless(dockerBin) }
+
+var containerUser = func() (string, error) { return platform.ContainerUserForDocker(dockerBin) }
+
 // ErrDockerNotFound marks a missing docker CLI (as opposed to a daemon
 // or command failure). Callers may treat it as "agentbox is inert" —
 // without docker no managed path can ever run.
@@ -609,6 +613,9 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 // Grants are read only when creating; an existing container is reused
 // even if the grant file is now invalid (design 02 §15.4).
 func prepareCreate(root, profile, imageTag string, progress io.Writer) (grants.Grant, error) {
+	if err := checkWorkspaceDaemon(root, profile); err != nil {
+		return grants.Grant{}, err
+	}
 	g, err := grants.Load(root, profile)
 	if err != nil {
 		return grants.Grant{}, fmt.Errorf("workspace grant: %w", err)
@@ -770,7 +777,11 @@ func createWorkspaceContainer(o *createOpts) error {
 			return err
 		}
 	}
-	_, err := runDocker(createArgs(*o)...)
+	args, err := createArgs(*o)
+	if err != nil {
+		return err
+	}
+	_, err = runDocker(args...)
 	return err
 }
 
@@ -978,7 +989,14 @@ func heldExecLocks(containerName string) ([]string, error) {
 // workspace + run-dir bind mounts, the per-workspace HOME subpath, and
 // `sleep infinity` as the long-lived main process. Snapshot labels/env
 // from docker commit are overwritten by this explicit set.
-func createArgs(o createOpts) []string {
+func createArgs(o createOpts) ([]string, error) {
+	u, err := containerUser()
+	if err != nil {
+		return nil, err
+	}
+	if err := checkRootlessNetwork(o.Grant.Network); err != nil {
+		return nil, err
+	}
 	project := workspace.Project(o.Root)
 	rev := ""
 	if o.Version.Revision > 0 {
@@ -1027,7 +1045,7 @@ func createArgs(o createOpts) []string {
 	for _, l := range labels {
 		args = append(args, "--label", l[0]+"="+l[1])
 	}
-	if u := platform.ContainerUser(); u != "" {
+	if u != "" {
 		args = append(args, "--user", u)
 	}
 	for _, e := range [][2]string{
@@ -1065,14 +1083,20 @@ func createArgs(o createOpts) []string {
 		image = o.SnapshotID
 	}
 	args = append(args, image, "sleep", "infinity")
-	return args
+	return args, nil
 }
 
 // ensureContainerUser runs agentbox-exec --ensure-user as root so sudo
 // can resolve the host uid on Linux and macOS (design 02 §6).
 func ensureContainerUser(nameOrID string, progress io.Writer) error {
-	uid := strconv.Itoa(os.Getuid())
-	gid := strconv.Itoa(os.Getgid())
+	cu, err := containerUser()
+	if err != nil {
+		return err
+	}
+	uid, gid, ok := strings.Cut(cu, ":")
+	if !ok {
+		return fmt.Errorf("invalid container user %q", cu)
+	}
 	var stderr bytes.Buffer
 	cmd := exec.Command(dockerBin, "exec", "-u", "0", nameOrID, GuestExecBin, "--ensure-user", uid, gid)
 	cmd.Stderr = &stderr
@@ -1562,4 +1586,18 @@ func CheckWritable(id string) error {
 		}
 	}
 	return nil
+}
+
+func checkWorkspaceDaemon(root, profile string) error {
+	if _, err := containerUser(); err != nil {
+		return err
+	}
+	if profile == "" {
+		profile = workspace.DefaultProfile
+	}
+	g, err := grants.Load(root, profile)
+	if err != nil {
+		return fmt.Errorf("workspace grant: %w", err)
+	}
+	return checkRootlessNetwork(g.Network)
 }

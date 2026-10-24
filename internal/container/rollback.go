@@ -19,6 +19,9 @@ import (
 
 // Rollback switches the active pointer to an existing generation.
 func Rollback(root, profile string, generation int, progress io.Writer) (*Info, error) {
+	if err := checkWorkspaceDaemon(root, profile); err != nil {
+		return nil, err
+	}
 	if profile == "" {
 		profile = workspace.DefaultProfile
 	}
@@ -68,6 +71,9 @@ func Rollback(root, profile string, generation int, progress io.Writer) (*Info, 
 	dest := infos[0]
 	if target.HelperProtocol > auxfiles.ProtocolVersion || protocolFromLabels(dest.Labels) > auxfiles.ProtocolVersion {
 		return nil, fmt.Errorf("generation helper requires a newer Agentbox CLI; install a newer CLI")
+	}
+	if err := checkRootlessNetwork(dest.Labels[LabelNetwork]); err != nil {
+		return nil, err
 	}
 	if dest.Labels[LabelNetwork] == "proxy" {
 		if err := checkProxyTopology(dest); err != nil {

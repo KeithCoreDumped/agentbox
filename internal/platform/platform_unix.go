@@ -42,22 +42,20 @@ func OwnedByCurrentUser(fi fs.FileInfo) bool {
 }
 
 var (
-	getuid       = os.Getuid
-	currentUser  = user.Current
-	userHomeDir  = os.UserHomeDir
-	usernameRe   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*$`)
+	getuid      = os.Getuid
+	currentUser = user.Current
+	userHomeDir = os.UserHomeDir
+	usernameRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*$`)
 )
 
-// ContainerUser returns "uid:gid" for docker create --user. Linux and
-// macOS both run as the host user so workspace bind-mount ownership and
-// the in-container passwd entry match the host (design 02 §6).
-func ContainerUser() string {
+// hostContainerUser is the rootful mapping: container and host IDs match.
+func hostContainerUser() string {
 	return strconv.Itoa(getuid()) + ":" + strconv.Itoa(os.Getgid())
 }
 
 // HostUser returns the host username and canonical HOME used as the
-// container USER / HOME (design 02 §6). Root is refused: Claude Code
-// rejects --dangerously-skip-permissions when euid is 0.
+// container USER / HOME (design 02 §6). Host root remains unsupported;
+// rootless container UID 0 is a separate, namespaced identity.
 func HostUser() (name, home string, err error) {
 	if getuid() == 0 {
 		return "", "", fmt.Errorf("agentbox must not run as root")

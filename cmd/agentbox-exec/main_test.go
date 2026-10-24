@@ -118,7 +118,7 @@ func TestRunWrappedInstallsAuxFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(pidDir, "inst1.files.json"),
-		[]byte(`{"version":2,"install":[".config/x/s.json"]}`), 0o600); err != nil {
+		[]byte(`{"version":3,"install":[".config/x/s.json"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if code := runWrapped([]string{"sh", "-c", `test -f "$HOME/.config/x/s.json"`}); code != 0 {
@@ -127,7 +127,7 @@ func TestRunWrappedInstallsAuxFiles(t *testing.T) {
 }
 
 func TestAuxProtocolContract(t *testing.T) {
-	if auxfiles.ProtocolFlag != "--aux-protocol" || auxfiles.ProtocolVersion != 2 {
+	if auxfiles.ProtocolFlag != "--aux-protocol" || auxfiles.ProtocolVersion != 3 {
 		t.Fatalf("protocol contract drifted: %s %d", auxfiles.ProtocolFlag, auxfiles.ProtocolVersion)
 	}
 }
@@ -203,6 +203,23 @@ func TestValidExecID(t *testing.T) {
 	for _, bad := range []string{"", "..", "../x", "a/b", `a\b`, strings.Repeat("x", 200)} {
 		if validExecID(bad) {
 			t.Errorf("validExecID(%q) = true", bad)
+		}
+	}
+}
+
+func TestSandboxEnv(t *testing.T) {
+	for _, tc := range []struct {
+		uid  int
+		env  []string
+		want string
+	}{
+		{0, []string{"HOME=/home/alice"}, "HOME=/home/alice,IS_SANDBOX=1"},
+		{0, []string{"IS_SANDBOX="}, "IS_SANDBOX="},
+		{0, []string{"IS_SANDBOX=0"}, "IS_SANDBOX=0"},
+		{1000, []string{"HOME=/home/alice"}, "HOME=/home/alice"},
+	} {
+		if got := strings.Join(sandboxEnv(tc.env, tc.uid), ","); got != tc.want {
+			t.Fatalf("sandbox env = %q, want %q", got, tc.want)
 		}
 	}
 }

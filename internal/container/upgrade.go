@@ -36,6 +36,9 @@ type UpgradeOptions struct {
 // Upgrade applies a compatible revision migration, or an explicit
 // cross-epoch rebuild when Rebuild is set.
 func Upgrade(root, profile, imageTag string, opts UpgradeOptions, progress io.Writer) (*Info, error) {
+	if err := checkWorkspaceDaemon(root, profile); err != nil {
+		return nil, err
+	}
 	if profile == "" {
 		profile = workspace.DefaultProfile
 	}

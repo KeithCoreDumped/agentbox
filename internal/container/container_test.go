@@ -21,6 +21,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
+
 	"github.com/KeithCoreDumped/agentbox/internal/release"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
@@ -29,11 +30,15 @@ import (
 func fakeDocker(t *testing.T, script string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "docker")
+	script = strings.Replace(script, "#!/bin/sh", "#!/bin/sh\nif [ \"$1\" = info ] && [ \"$3\" = '{{json .SecurityOptions}}' ]; then printf '[]\\n'; exit 0; fi", 1)
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	old := dockerBin
 	dockerBin = path
+	oldCU := containerUser
+	containerUser = func() (string, error) { return fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), nil }
+	t.Cleanup(func() { containerUser = oldCU })
 	t.Cleanup(func() { dockerBin = old })
 }
 
@@ -213,7 +218,7 @@ case "$1" in
     if [ "$3" = "--format" ]; then
       case "$4" in
         "{{.Id}}") echo "sha256:deadbeef" ;;
-        *) if [ -f "$dir/image-labels.json" ]; then cat "$dir/image-labels.json"; else echo '{"io.agentbox.helper-protocol":"2","io.agentbox.compat-epoch":"1"}'; fi ;;
+        *) if [ -f "$dir/image-labels.json" ]; then cat "$dir/image-labels.json"; else echo '{"io.agentbox.helper-protocol":"3","io.agentbox.compat-epoch":"1"}'; fi ;;
       esac
     fi ;;
   version)
@@ -326,7 +331,7 @@ func ensureInspectTemplate(id, root string) string {
 	if err != nil {
 		home = "/home/test"
 	}
-	return fmt.Sprintf(`[{"Id":"__CID__","Name":"/__NAME__","State":{"Status":"__STATE__"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"2","agentbox.generation":"__GEN__","agentbox.compat-epoch":"1","agentbox.workspace-id":"%s","agentbox.workspace":"%s","agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]},"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Destination":%q}]}]`,
+	return fmt.Sprintf(`[{"Id":"__CID__","Name":"/__NAME__","State":{"Status":"__STATE__"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"3","agentbox.generation":"__GEN__","agentbox.compat-epoch":"1","agentbox.workspace-id":"%s","agentbox.workspace":"%s","agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]},"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Destination":%q}]}]`,
 		id, root, id, home, homes.HomeRel(id), home)
 }
 
@@ -347,7 +352,7 @@ const testPublishedImage = "ghcr.io/keithcoredumped/agentbox-base:dev"
 
 func setImageVersion(t *testing.T, revision int) {
 	t.Helper()
-	data := fmt.Sprintf(`{"io.agentbox.helper-protocol":"2","io.agentbox.compat-epoch":"1","io.agentbox.revision":"%d"}`, revision)
+	data := fmt.Sprintf(`{"io.agentbox.helper-protocol":"3","io.agentbox.compat-epoch":"1","io.agentbox.revision":"%d"}`, revision)
 	if err := os.WriteFile(filepath.Join(filepath.Dir(dockerBin), "image-labels.json"), []byte(data), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +407,7 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 			t.Errorf("create args missing %q:\n%s", want, create)
 		}
 	}
-	if u := platform.ContainerUser(); u != "" && !strings.Contains(create, "--user "+u) {
+	if u, _ := containerUser(); u != "" && !strings.Contains(create, "--user "+u) {
 		t.Errorf("create args missing --user %s:\n%s", u, create)
 	}
 
@@ -512,13 +517,13 @@ exit 0
 func TestImageAuxProtocol(t *testing.T) {
 	fakeDocker(t, `#!/bin/sh
 if [ "$1" = "image" ]; then
-  echo '{"io.agentbox.helper-protocol":"2"}'
+  echo '{"io.agentbox.helper-protocol":"3"}'
   exit 0
 fi
 exit 0
 `)
 	v, err := ImageAuxProtocol("img:tag")
-	if err != nil || v != 2 {
+	if err != nil || v != 3 {
 		t.Fatalf("ImageAuxProtocol = %d, %v", v, err)
 	}
 }
@@ -542,13 +547,13 @@ exit 0
 func TestExecAuxProtocol(t *testing.T) {
 	fakeDocker(t, `#!/bin/sh
 if [ "$1" = "inspect" ] && [ "$2" = "c1" ]; then
-  echo '[{"Id":"c1","Config":{"Labels":{"io.agentbox.helper-protocol":"2"}}}]'
+  echo '[{"Id":"c1","Config":{"Labels":{"io.agentbox.helper-protocol":"3"}}}]'
   exit 0
 fi
 exit 1
 `)
 	v, err := ExecAuxProtocol("c1")
-	if err != nil || v != 2 {
+	if err != nil || v != 3 {
 		t.Fatalf("ExecAuxProtocol = %d, %v", v, err)
 	}
 }
@@ -601,7 +606,7 @@ func TestEnsureConcurrentCreatesOnce(t *testing.T) {
 }
 
 func TestCreateArgsLayout(t *testing.T) {
-	args := createArgs(createOpts{
+	args := mustCreateArgs(t, createOpts{
 		Name: "proj-managed-abc-g1", Hostname: "managed-proj", Root: "/Users/alice/src/proj", Profile: "default",
 		ID: "id123", ImageTag: "img:tag", Digest: "sha256:x", BaseImage: "img:tag", BaseDigest: "sha256:x",
 		RunDir: "/host/run/proj-managed-abc-g1", User: "alice", Home: "/Users/alice",
@@ -647,7 +652,7 @@ func TestCreateArgsGrantMountsAndDevices(t *testing.T) {
 			{Path: "/dev/ttyUSB1", GID: 20},
 		},
 	}
-	args := createArgs(createOpts{
+	args := mustCreateArgs(t, createOpts{
 		Name: "n", Root: "/ws", Profile: "default", ID: "id", ImageTag: "img", Digest: "dig",
 		RunDir: "/run", User: "alice", Home: "/home/alice", Grant: g, Generation: 1,
 	})
@@ -1029,7 +1034,7 @@ func TestHostMountsIncludesDockerBinds(t *testing.T) {
 
 func TestCreateArgsProxyNetwork(t *testing.T) {
 	g := grants.Grant{Network: "proxy"}
-	args := createArgs(createOpts{
+	args := mustCreateArgs(t, createOpts{
 		Name: "n", Hostname: "managed-proj", Root: "/ws", Profile: "default", ID: "id", ImageTag: "img", Digest: "dig",
 		RunDir: "/run/n", User: "alice", Home: "/home/alice", Grant: g, Generation: 1, ProxyTopology: "topo",
 	})
@@ -1052,4 +1057,19 @@ func TestCreateArgsProxyNetwork(t *testing.T) {
 	if !found {
 		t.Fatal("plannedMounts lacks the managed resolv.conf")
 	}
+}
+
+func mustCreateArgs(t *testing.T, o createOpts) []string {
+	t.Helper()
+	oldMode := dockerRootless
+	dockerRootless = func() (bool, error) { return false, nil }
+	defer func() { dockerRootless = oldMode }()
+	old := containerUser
+	containerUser = func() (string, error) { return fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), nil }
+	defer func() { containerUser = old }()
+	args, err := createArgs(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return args
 }
