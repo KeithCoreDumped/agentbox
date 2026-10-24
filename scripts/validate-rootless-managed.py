@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Explicit isolated managed validation: validate-rootless-managed.py CLI IMAGE.
+"""Explicit isolated managed validation: validate-rootless-managed.py [--rootful] CLI IMAGE.
 
 Requires a rebuilt Linux image with helper protocol 3 and local Docker. Creates
 only a temporary workspace/config/HOME and deletes only its recorded resources.
 No real CLI authentication files or tokens are read. Full authenticated sessions
 and CUDA computation are separate checks.
 """
+import argparse
 import fcntl
 import hashlib
 import json
@@ -13,14 +14,17 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 
-if len(sys.argv) != 3:
-    sys.exit(__doc__)
-cli, image = str(Path(sys.argv[1]).resolve()), sys.argv[2]
-base = Path(tempfile.mkdtemp(prefix="agentbox-rootless-validation-"))
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--rootful", action="store_true", help="validate the rootful host UID/GID mapping instead")
+parser.add_argument("cli", help="path to the freshly built Agentbox CLI")
+parser.add_argument("image", help="local validation image with the formal helper")
+args = parser.parse_args()
+cli, image = str(Path(args.cli).resolve()), args.image
+mode = "rootful" if args.rootful else "rootless"
+base = Path(tempfile.mkdtemp(prefix="agentbox-" + mode + "-validation-"))
 ws, home, rw, ro = [base / name for name in ("workspace", "home", "rw", "ro")]
 for path in (ws, home, rw, ro):
     path.mkdir(mode=0o700)
@@ -75,7 +79,7 @@ def wait_for(test, message, seconds=20):
 volume_existed = docker("volume", "inspect", "agentbox-homes-v1", check=False).returncode == 0
 try:
     options = json.loads(docker("info", "--format", "{{json .SecurityOptions}}").stdout)
-    assert "name=rootless" in options, "this script specifically validates rootless Docker"
+    assert ("name=rootless" in options) != args.rootful, "expected " + mode + " Docker daemon"
     ab("manage", ws)
     grants = list((config / "workspaces").glob("*.toml"))
     assert len(grants) == 1
@@ -90,21 +94,24 @@ try:
     info = json.loads(docker("inspect", cid).stdout)[0]
     name = info["Name"].lstrip("/")
     home_id = info["Config"]["Labels"]["agentbox.home-id"]
-    assert info["Config"]["User"] == "0:0"
+    expected_user = f"{os.getuid()}:{os.getgid()}" if args.rootful else "0:0"
+    assert info["Config"]["User"] == expected_user, info["Config"]["User"]
     assert not any(x.startswith("IS_SANDBOX=") for x in info["Config"].get("Env", []))
     assert info["HostConfig"].get("PidMode", "") != "host"
     assert not info["HostConfig"].get("Privileged", False)
     assert not any(m["Source"] in ("/proc", "/var/run/docker.sock") for m in info["Mounts"])
     username = subprocess.check_output(["id", "-un"]).decode().strip()
-    identity = guest('printf "%s\\n%s\\n%s\\n%s\\n" "$(id -u)" "$(whoami)" "$HOME" "$IS_SANDBOX"').decode().splitlines()
-    assert identity == ["0", username, str(home), "1"], identity
+    identity = guest('printf "%s\\n%s\\n%s\\n%s\\n%s\\n" "$(id -u)" "$(whoami)" "$HOME" "$IS_SANDBOX" "${IS_SANDBOX+x}"').decode().splitlines()
+    expected_uid = str(os.getuid()) if args.rootful else "0"
+    expected_sandbox = ["", ""] if args.rootful else ["1", "x"]
+    assert identity == [expected_uid, username, str(home), *expected_sandbox], identity
     guest('printf workspace > "$1/new"; printf changed >> "$1/new"; printf rw > "$2/new"; cat "$3/readable"; '
           'if printf denied > "$3/forbidden"; then exit 1; fi; '
           'test -r /run/agentbox/container.json; printf home > "$HOME/rootless-marker"', ws, rw, ro)
     for file in (ws / "new", rw / "new"):
         st = file.stat()
         assert (st.st_uid, st.st_gid) == (os.getuid(), os.getgid()), str(file)
-    print("PASS managed create, identity, private binds, rw/ro grants, host file ownership, sandbox exec environment")
+    print("PASS " + mode + " managed create, identity, private binds, rw/ro grants, host file ownership, sandbox exec environment")
     # A fabricated fixture, rather than a user's credential, exercises the
     # exact 0700 runtime bind used for staged configuration and credentials.
     runtime = base / "state" / "agentbox" / "run" / name
@@ -118,7 +125,7 @@ try:
     # Exercise the detached host reaper with a deliberately orphaned test exec.
     # Its held lock prevents premature cleanup until the child has published
     # its PID; releasing that lock simulates a shim exiting without cleanup.
-    exec_id = "rootlessvalidation"
+    exec_id = mode + "validation"
     lock = (runtime / "exec" / (exec_id + ".lock")).open("w")
     fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
     child = subprocess.Popen(["docker", "exec", "-e", "AGENTBOX_EXEC_ID=" + exec_id,
