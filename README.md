@@ -17,9 +17,9 @@
 
 统一检查、诊断与迁移的后续方案见 [261007-unified-maintenance.md](docs/plans/261007-unified-maintenance.md)（待实施）。
 
-全量 GPU 授权计划见 [261022-gpu-grant.md](docs/plans/261022-gpu-grant.md)（已实现 `gpu = true` 共享全部 GPU；managed 单卡 CUDA 计算、开关新代与回滚已验证；其余实机项见计划）。
+全量 GPU 授权计划见 [261022-gpu-grant.md](docs/plans/261022-gpu-grant.md)（已实现 `gpu = true` 共享全部 GPU；managed 单卡 CUDA 计算、开关新代、关闭后撤销与回滚已验证；其余实机项见计划）。
 
-rootless Docker 部署适配见 [261022-rootless-deployment.md](docs/plans/261022-rootless-deployment.md)（已实现本机自有 rootless daemon 支持；rootful 与远端 rootless managed 生命周期验收已通过，认证 CLI 会话仍待验证）。
+rootless Docker 部署适配见 [261022-rootless-deployment.md](docs/plans/261022-rootless-deployment.md)（已实现本机自有 rootless daemon 支持；rootful 与远端 rootless managed 生命周期验收已通过，认证 Claude/Codex/Grok 会话已验证，AionCore 实际集成暂缓）。
 
 本版本不接管旧格式容器或状态。全新安装步骤见 [docs/install-fresh.md](docs/install-fresh.md)。
 
