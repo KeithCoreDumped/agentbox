@@ -48,6 +48,8 @@ const SnapshotName = "grants.json"
 
 // hostHome supplies the container's HOME. Tests replace it to exercise
 // mount relationships without depending on the developer's home path.
+var hostOS = runtime.GOOS
+
 var hostHome = func() (string, error) {
 	_, home, err := platform.HostUser()
 	return home, err
@@ -86,6 +88,7 @@ type Device struct {
 // the approval default as written in the file ("" when omitted).
 // Permission is read on every exec and never part of the digest.
 type Grant struct {
+	GPU        bool
 	Network    string
 	Workspace  string
 	Permission string
@@ -101,9 +104,9 @@ func (g Grant) EffectivePermission() (permission, source string) {
 	return g.Permission, PermissionSourceWorkspace
 }
 
-// Empty reports whether g has no mounts and no devices.
+// Empty reports whether g requests no extra resources.
 func (g Grant) Empty() bool {
-	return len(g.Mounts) == 0 && len(g.Devices) == 0 && g.Network != "proxy"
+	return len(g.Mounts) == 0 && len(g.Devices) == 0 && g.Network != "proxy" && !g.GPU
 }
 
 // FilePath is ~/.config/agentbox/workspaces/<project>-<short-hash>.toml
@@ -156,6 +159,7 @@ func LoadPermission(canonical, profile string) (permission, source string, err e
 }
 
 type fileTOML struct {
+	GPU        bool         `toml:"gpu"`
 	Network    string       `toml:"network"`
 	Workspace  string       `toml:"workspace"`
 	Permission string       `toml:"permission"`
@@ -176,6 +180,16 @@ type deviceTOML struct {
 // workspace field and permission. It does not touch the host, so a
 // grant whose mount sources vanished still yields its permission.
 func decode(data []byte, canonical string) (fileTOML, error) {
+	// Inspect the top-level GPU value separately so type errors identify the
+	// key without echoing potentially sensitive TOML source text.
+	var raw map[string]any
+	if _, err := toml.Decode(string(data), &raw); err == nil {
+		if value, exists := raw["gpu"]; exists {
+			if _, ok := value.(bool); !ok {
+				return fileTOML{}, errors.New("gpu must be a boolean")
+			}
+		}
+	}
 	var f fileTOML
 	md, err := toml.Decode(string(data), &f)
 	if err != nil {
@@ -188,7 +202,11 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 	if keys := md.Undecoded(); len(keys) > 0 {
 		var problems []string
 		for _, key := range keys {
-			problems = append(problems, "unknown grant key "+key.String())
+			problem := "unknown grant key " + key.String()
+			if len(key) > 1 && key[len(key)-1] == "gpu" {
+				problem += "; gpu 须移到所有表之前 (move gpu before all tables)"
+			}
+			problems = append(problems, problem)
 		}
 		return fileTOML{}, errors.New(strings.Join(problems, "; "))
 	}
@@ -211,7 +229,10 @@ func Parse(data []byte, canonical string) (Grant, error) {
 	if err != nil {
 		return Grant{}, err
 	}
-	g := Grant{Workspace: canonical, Permission: f.Permission, Network: f.Network}
+	if f.GPU && hostOS != "linux" {
+		return Grant{}, errors.New("gpu = true is only supported on Linux hosts")
+	}
+	g := Grant{GPU: f.GPU, Workspace: canonical, Permission: f.Permission, Network: f.Network}
 	seen := make([]string, 0, len(f.Mounts))
 	for _, m := range f.Mounts {
 		norm, err := validateMount(m, canonical, seen)
@@ -221,7 +242,7 @@ func Parse(data []byte, canonical string) (Grant, error) {
 		g.Mounts = append(g.Mounts, norm)
 		seen = append(seen, norm.Path)
 	}
-	if len(f.Devices) > 0 && runtime.GOOS != "linux" {
+	if len(f.Devices) > 0 && hostOS != "linux" {
 		return Grant{}, fmt.Errorf("[[device]] is only supported on Linux hosts; Docker on this platform cannot pass through host device nodes")
 	}
 	seenDev := map[string]bool{}
@@ -298,6 +319,9 @@ func validateDevice(d deviceTOML) (Device, error) {
 	if d.Path == "" {
 		return Device{}, errors.New("[[device]] path is empty")
 	}
+	if strings.HasPrefix(d.Path, "/dev/nvidia") {
+		return Device{}, nvidiaDeviceError(d.Path)
+	}
 	if err := checkAbsoluteCanonical(d.Path, "grant device"); err != nil {
 		return Device{}, err
 	}
@@ -308,11 +332,18 @@ func validateDevice(d deviceTOML) (Device, error) {
 	if !isCharOrBlock(fi) {
 		return Device{}, fmt.Errorf("grant device %q is not a character or block device", d.Path)
 	}
+	if isNVIDIADevice(fi) {
+		return Device{}, nvidiaDeviceError(d.Path)
+	}
 	gid, err := fileGID(fi)
 	if err != nil {
 		return Device{}, fmt.Errorf("grant device %q: %w", d.Path, err)
 	}
 	return Device{Path: d.Path, GID: gid}, nil
+}
+
+func nvidiaDeviceError(path string) error {
+	return fmt.Errorf("grant device %q is an NVIDIA device: remove its [[device]] entry and add gpu = true before all tables (在所有表之前)", path)
 }
 
 func checkAbsoluteCanonical(path, kind string) error {
@@ -351,6 +382,9 @@ func Digest(g Grant) string {
 	b.WriteString("v1\n")
 	if g.Network == "proxy" {
 		b.WriteString("network proxy\n")
+	}
+	if g.GPU {
+		b.WriteString("gpu all\n")
 	}
 	mounts := append([]Mount(nil), g.Mounts...)
 	sort.Slice(mounts, func(i, j int) bool { return mounts[i].Path < mounts[j].Path })

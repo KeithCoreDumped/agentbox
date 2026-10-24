@@ -13,11 +13,38 @@ func Template(canonical, goos string) string {
 	if goos == "" {
 		goos = runtime.GOOS
 	}
-	s := fmt.Sprintf("# Agentbox workspace grants. Edit before the first managed session.\n# Mounts are read-only unless mode = \"rw\". Changes require agentbox upgrade.\nworkspace = %q\n\n# Starting approval mode for managed sessions, read on every session (no\n# recreate). \"full\" (default): Claude bypassPermissions, Codex\n# approval_policy=never, Grok always-approve. \"ask\": each CLI's own default.\n# CLI flags such as --permission-mode still override it.\n# permission = \"full\"\n\n# [[mount]]\n# path = \"/absolute/shared/data\"\n# mode = \"ro\"\n", canonical)
+	s := fmt.Sprintf(`# Agentbox workspace grants. Edit before the first managed session.
+# Mounts are read-only unless mode = "rw". Changes require agentbox upgrade.
+workspace = %q
+
+# Starting approval mode for managed sessions, read on every session (no
+# recreate). "full" (default): Claude bypassPermissions, Codex
+# approval_policy=never, Grok always-approve. "ask": each CLI's own default.
+# CLI flags such as --permission-mode still override it.
+# permission = "full"
+
+# Network: omitted/default = Docker bridge; proxy = shared TUN sidecar.
+# network = "proxy"  # requires [proxy] in config.toml; rootful Docker only
+`, canonical)
 	if goos == "linux" {
-		s += "\n# [[device]]\n# path = \"/dev/ttyUSB0\"\n"
+		s += `
+# Share all NVIDIA GPUs, without reservations or memory/compute quotas.
+# Changes require agentbox upgrade. Keep this key before every table.
+# gpu = true
+`
 	}
-	s += "\n# Network: omitted/default = Docker bridge; proxy = shared TUN sidecar.\n# network = \"proxy\"  # requires [proxy] in config.toml; apply with agentbox upgrade\n"
+	s += `
+# [[mount]]
+# path = "/absolute/shared/data"
+# mode = "ro"
+`
+	if goos == "linux" {
+		s += `
+# [[device]]
+# path = "/dev/ttyUSB0"
+# NVIDIA devices must use the top-level gpu key instead.
+`
+	}
 	return s
 }
 

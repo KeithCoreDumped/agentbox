@@ -18,3 +18,5 @@ func FileIdent(path string) (dev, inode uint64, err error) {
 func fileGID(fi os.FileInfo) (int, error) {
 	return 0, errNoIdent
 }
+
+func isNVIDIADevice(fi os.FileInfo) bool { return false }

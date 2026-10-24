@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // FileIdent returns the (dev, inode) pair of path for grants.json
@@ -32,4 +34,11 @@ func fileGID(fi os.FileInfo) (int, error) {
 		return 0, fmt.Errorf("unsupported stat type %T", fi.Sys())
 	}
 	return int(st.Gid), nil
+}
+
+// Major 195 is the fixed NVIDIA character-device major. UVM and caps
+// use dynamic majors and are rejected by their conventional paths.
+func isNVIDIADevice(fi os.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && fi.Mode()&os.ModeCharDevice != 0 && unix.Major(uint64(st.Rdev)) == 195
 }
