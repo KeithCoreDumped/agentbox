@@ -118,3 +118,14 @@ func TestRootlessProxyExpectedGrantDiagnostic(t *testing.T) {
 		t.Fatalf("proxy notes: %s", got)
 	}
 }
+
+func TestRootfulDaemonPreflightDoesNotValidateCurrentGrant(t *testing.T) {
+	root, _, _ := unifiedFixture(t)
+	path := grants.FilePath(root, "default")
+	os.MkdirAll(filepath.Dir(path), 0700)
+	os.WriteFile(path, []byte("invalid TOML ["), 0600)
+	stubContainerMode(t, false, nil)
+	if err := checkWorkspaceDaemon(root, "default"); err != nil {
+		t.Fatalf("rootful preflight changed behavior: %v", err)
+	}
+}

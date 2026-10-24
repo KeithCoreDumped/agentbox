@@ -1592,12 +1592,19 @@ func checkWorkspaceDaemon(root, profile string) error {
 	if _, err := containerUser(); err != nil {
 		return err
 	}
+	rootless, err := dockerRootless()
+	if err != nil {
+		return err
+	}
+	if !rootless {
+		return nil
+	}
 	if profile == "" {
 		profile = workspace.DefaultProfile
 	}
-	g, err := grants.Load(root, profile)
+	network, err := grants.LoadNetwork(root, profile)
 	if err != nil {
 		return fmt.Errorf("workspace grant: %w", err)
 	}
-	return checkRootlessNetwork(g.Network)
+	return checkRootlessNetwork(network)
 }
