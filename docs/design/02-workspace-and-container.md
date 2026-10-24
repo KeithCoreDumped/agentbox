@@ -571,6 +571,8 @@ GPU 为共享资源,不独占、不调度、不提供显存/算力配额。CUDA 
 
 GPU 开关变化须 upgrade 创建新代,stop/start 不能改变请求;不要求单独 rebuild 或拉取基础镜像。编辑 grant 或升级失败都不会撤销旧代 GPU;rollback 恢复目标代原请求,目标仍拥有全部 GPU 而当前 grant 关闭时单独警告,保留旧代也可被用户直接通过 Docker 启动。维护继续遵循忙碌拒绝、HOME/可写层保留与失败恢复规则。
 
+NVIDIA Toolkit 为 bind mount 在 rootfs 创建的空目标(`/usr/bin/nvidia-*`、驱动库、`/usr/lib/firmware/nvidia/<版本>/*.bin`)及指向它们的库软链会被 docker commit 带入快照。快照新代启动并完成 ensure-user 后,以容器 root 删除这些 0 字节文件、无非空目标的 `libcuda*` / `libnvidia-*` 软链及清空的固件目录,有删除时运行 `ldconfig`。真实或正在挂载的文件不为空,因此 GPU 开启的新代同样适用,也清掉驱动升级后遗留的旧版本空目标。规则只按名称与空文件判断,用户自建的同名空文件同样会被删除。清理失败只警告,不使维护失败:残留不授予 GPU 访问。全新创建与 reset 不经快照,不执行清理。
+
 实际状态从 inspect 的 `HostConfig.DeviceRequests` 核对:无请求为关闭;恰好一条、Count=-1、无 DeviceIDs/Options、Driver 为空或 nvidia、Capabilities 任一组包含 gpu 为全部;其余不匹配。缺少 HostConfig 或 inspect 失败为未知,不假定通过且不阻止维护自行检查。候选除 digest/bind mounts 外也须核对实际请求。候选启动失败即清理并恢复当前代;已有代不删除。保留 Docker 原因并提示配置 Toolkit 或关闭 GPU 后 upgrade,不回退无 GPU 容器。
 
 GPU 容器启动成功后将宿主 `/proc/driver/nvidia/version` 首行原子记录为 run 目录的 `gpu-driver`;读取失败移除旧记录。进入会话前,实际全部 GPU 且运行中的容器若驱动记录变化,在启动锁内检查会话,空闲则 stop/start 并更新记录,有会话则拒绝进入并提示结束会话后重试。不终止任务,不循环重试;无记录/无法读取不重启。手动 stop/start 同样更新记录。同版本驱动的挂载重新注入已有原型证据,真实驱动升级后的恢复仍待维护窗口验收。

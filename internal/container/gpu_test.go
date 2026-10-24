@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -85,6 +86,7 @@ func TestGPUGrantLifecycle(t *testing.T) {
 	if c.ID == old.ID || c.GPUState() != GPUOff || c.HomeID() != old.HomeID() {
 		t.Fatalf("new generation %+v", c)
 	}
+	disabled := c
 	st, _ := envstate.Load(id)
 	if st.ActiveGeneration != 3 || len(st.Generations) != 3 {
 		t.Fatalf("state %+v", st)
@@ -100,6 +102,9 @@ func TestGPUGrantLifecycle(t *testing.T) {
 	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
 	if !strings.Contains(string(calls), "commit ") {
 		t.Fatal("no writable-layer snapshot")
+	}
+	if !strings.Contains(string(calls), "exec -u 0 "+disabled.ID+" sh -c "+gpuPlaceholderScript[:8]) {
+		t.Fatal("snapshot generation kept GPU placeholders")
 	}
 	for _, line := range strings.Split(string(calls), "\n") {
 		if strings.HasPrefix(line, "run ") && strings.Contains(line, "--gpus") {
@@ -416,5 +421,103 @@ func TestGPUDisableBeforeRevisionMigration(t *testing.T) {
 	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
 	if strings.Contains(string(calls), "start "+old.ID) {
 		t.Fatal(string(calls))
+	}
+}
+
+func TestGPUPlaceholderScript(t *testing.T) {
+	r := t.TempDir()
+	lib := filepath.Join(r, "usr/lib/x86_64-linux-gnu")
+	fw := filepath.Join(r, "usr/lib/firmware/nvidia/595.71.05")
+	for _, d := range []string{filepath.Join(r, "usr/bin"), lib, fw} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path, data string) {
+		if err := os.WriteFile(filepath.Join(r, path), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(target, path string) {
+		if err := os.Symlink(target, filepath.Join(r, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := []string{"usr/bin/nvidia-smi", "usr/lib/x86_64-linux-gnu/libcuda.so.595.71.05",
+		"usr/lib/x86_64-linux-gnu/libnvidia-ml.so.595.71.05", "usr/lib/firmware/nvidia/595.71.05/gsp_ga10x.bin",
+		"usr/lib/x86_64-linux-gnu/libcuda.so.1", "usr/lib/x86_64-linux-gnu/libcuda.so",
+		"usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1"}
+	for _, p := range gone[:4] {
+		write(p, "")
+	}
+	link("libcuda.so.595.71.05", gone[4])
+	link("libcuda.so.1", gone[5])
+	link("libnvidia-ml.so.595.71.05", gone[6])
+	// Real files, unrelated empty files and valid links are user data.
+	kept := []string{"usr/bin/nvidia-real", "usr/lib/x86_64-linux-gnu/libcudart.so.12",
+		"usr/lib/x86_64-linux-gnu/libcudart.so", "usr/lib/x86_64-linux-gnu/libempty.so", "usr/bin/empty-tool"}
+	write(kept[0], "binary")
+	write(kept[1], "library")
+	link("libcudart.so.12", kept[2])
+	write(kept[3], "")
+	write(kept[4], "")
+	out, err := exec.Command("sh", "-c", gpuPlaceholderScript, "sh", r).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if n := len(strings.Fields(string(out))); n != len(gone) {
+		t.Fatalf("reported %d removals: %s", n, out)
+	}
+	for _, p := range gone {
+		if _, err := os.Lstat(filepath.Join(r, p)); !os.IsNotExist(err) {
+			t.Fatalf("%s not removed: %v", p, err)
+		}
+	}
+	for _, p := range kept {
+		if _, err := os.Lstat(filepath.Join(r, p)); err != nil {
+			t.Fatalf("%s removed: %v", p, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(r, "usr/lib/firmware/nvidia")); !os.IsNotExist(err) {
+		t.Fatalf("empty firmware directory kept: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(r, "usr/lib/firmware")); err != nil {
+		t.Fatalf("base firmware directory removed: %v", err)
+	}
+	out, err = exec.Command("sh", "-c", gpuPlaceholderScript, "sh", r).CombinedOutput()
+	if err != nil || len(out) != 0 {
+		t.Fatalf("second run %v: %s", err, out)
+	}
+}
+
+func TestGPUPlaceholderCleanupOnlyForSnapshots(t *testing.T) {
+	for _, tc := range []struct {
+		name, snapshot, script, want string
+		calls                        int
+	}{
+		{"fresh", "", "echo \"$@\" >> \"$(dirname \"$0\")/calls\"\n", "", 0},
+		{"removed", "sha256:snap", "echo \"$@\" >> \"$(dirname \"$0\")/calls\"\nprintf '/usr/bin/nvidia-smi\\n/usr/lib/libcuda.so.1\\n'\n", "removed 2 empty NVIDIA placeholder files", 1},
+		{"clean", "sha256:snap", "echo \"$@\" >> \"$(dirname \"$0\")/calls\"\n", "", 1},
+		{"failure", "sha256:snap", "echo \"$@\" >> \"$(dirname \"$0\")/calls\"\necho boom >&2\nexit 1\n", "warning: could not remove NVIDIA placeholder files", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			p := filepath.Join(dir, "docker")
+			if err := os.WriteFile(p, []byte("#!/bin/sh\n"+tc.script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			old := dockerBin
+			dockerBin = p
+			t.Cleanup(func() { dockerBin = old })
+			var out bytes.Buffer
+			cleanGPUPlaceholders(Info{ID: "cid"}, createOpts{SnapshotID: tc.snapshot}, &out)
+			calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+			if n := strings.Count(string(calls), "exec -u 0 cid sh -c "); n != tc.calls {
+				t.Fatalf("calls %d: %s", n, calls)
+			}
+			if tc.want == "" && out.Len() != 0 || !strings.Contains(out.String(), tc.want) {
+				t.Fatalf("output %q", out.String())
+			}
+		})
 	}
 }

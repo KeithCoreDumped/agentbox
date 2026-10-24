@@ -807,8 +807,10 @@ func TestRecreateRemovesThenCreates(t *testing.T) {
 	if !strings.Contains(string(calls), "commit") {
 		t.Fatalf("want commit:\n%s", calls)
 	}
-	if strings.Contains(string(calls), "rm -f") {
-		t.Fatalf("snapshot recreate must keep the old container:\n%s", calls)
+	for _, line := range strings.Split(string(calls), "\n") {
+		if strings.HasPrefix(line, "rm ") {
+			t.Fatalf("snapshot recreate must keep the old container:\n%s", calls)
+		}
 	}
 }
 

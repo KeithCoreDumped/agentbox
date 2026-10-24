@@ -807,6 +807,7 @@ func finishGeneration(o createOpts, progress io.Writer) (*Info, error) {
 		_ = Remove(c.ID)
 		return nil, err
 	}
+	cleanGPUPlaceholders(c, o, progress)
 	c.State = "running"
 	refreshProxyInfo(&c)
 	startReaper(c.Name, progress)

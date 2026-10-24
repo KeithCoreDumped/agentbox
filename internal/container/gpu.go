@@ -1,10 +1,12 @@
 package container
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -150,6 +152,45 @@ func recoverGPUDriver(c *Info, w io.Writer) error {
 	refreshProxyInfo(c)
 	startReaper(c.Name, w)
 	return nil
+}
+
+// gpuPlaceholderScript removes NVIDIA Container Toolkit leftovers that docker
+// commit copies from a GPU generation's writable layer: empty bind-mount
+// targets for tools, driver libraries and GSP firmware, symlinks left without
+// a non-empty target, and the emptied firmware directories. Real or currently
+// mounted files are never empty, so the rule holds with or without GPU access.
+// $1 is a root prefix for tests; ldconfig only refreshes the guest's own cache.
+const gpuPlaceholderScript = `r=${1:-}
+removed=$(
+  { find "$r/usr/bin" -maxdepth 1 -type f -name 'nvidia-*' -size 0
+    find "$r/usr/lib" "$r/usr/lib64" -maxdepth 2 -type f \( -name 'libcuda*.so*' -o -name 'libnvidia-*.so*' \) -size 0
+    find "$r/usr/lib/firmware/nvidia" -mindepth 2 -maxdepth 2 -type f -name '*.bin' -size 0
+  } 2>/dev/null | while IFS= read -r f; do rm -f -- "$f" && printf '%s\n' "$f"; done
+  find "$r/usr/lib" "$r/usr/lib64" -maxdepth 2 -type l \( -name 'libcuda*.so*' -o -name 'libnvidia-*.so*' \) 2>/dev/null |
+    while IFS= read -r l; do [ -s "$l" ] || { rm -f -- "$l" && printf '%s\n' "$l"; }; done
+)
+[ -d "$r/usr/lib/firmware/nvidia" ] && find "$r/usr/lib/firmware/nvidia" -depth -type d -empty -delete
+[ -n "$removed" ] && printf '%s\n' "$removed"
+if [ -n "$removed" ] && [ -z "$r" ]; then ldconfig; fi
+exit 0
+`
+
+// cleanGPUPlaceholders runs after a snapshot generation starts. Leftovers do
+// not grant GPU access, so a failure only warns instead of failing maintenance.
+func cleanGPUPlaceholders(c Info, o createOpts, w io.Writer) {
+	if o.SnapshotID == "" {
+		return
+	}
+	var stdout, stderr bytes.Buffer
+	cmd := exec.Command(dockerBin, "exec", "-u", "0", c.ID, "sh", "-c", gpuPlaceholderScript)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintf(w, "agentbox: warning: could not remove NVIDIA placeholder files carried by the snapshot: %v\n", dockerError(err, stderr.String()))
+		return
+	}
+	if n := len(strings.FieldsFunc(stdout.String(), func(r rune) bool { return r == '\n' })); n > 0 {
+		fmt.Fprintf(w, "agentbox: removed %d empty NVIDIA placeholder files carried by the snapshot\n", n)
+	}
 }
 
 func gpuStartError(err error) error {
