@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
+	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
@@ -119,6 +120,9 @@ func Rollback(root, profile string, generation int, progress io.Writer) (*Info, 
 		return nil, err
 	}
 	fmt.Fprintf(progress, "agentbox: rolled back to generation %d (%s)\n", generation, dest.Name)
+	if g, err := grants.Load(root, profile); err == nil && dest.GPUState() == GPUAll && !g.GPU {
+		fmt.Fprintln(progress, "agentbox: warning: this generation still has all GPUs, inconsistent with the current grant")
+	}
 	dest.State = "running"
 	startReaper(dest.Name, progress)
 	return &dest, nil

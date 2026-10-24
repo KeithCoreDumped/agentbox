@@ -232,7 +232,7 @@ func upgradeLocked(root, profile, id, imageTag string, opts UpgradeOptions, prog
 			return nil, err
 		}
 		fmt.Fprintf(progress, "agentbox: already at %s\n", current)
-		if !c.Running() {
+		if !c.Running() && !EvaluateExisting(root, profile, imageTag, c, st).Recreate {
 			if err := Start(c.ID); err != nil {
 				return nil, err
 			}

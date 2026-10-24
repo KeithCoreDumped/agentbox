@@ -226,7 +226,16 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	}
 
 	start := time.Now()
-	c, created, err := container.EnsureHeld(root, profile, cfg.Image.Ref(), os.Stderr)
+	execID := session.NewExecID()
+	var releaseExec func()
+	c, created, err := container.EnsureHeldRegister(root, profile, cfg.Image.Ref(), os.Stderr, func(c *container.Info) error {
+		var err error
+		releaseExec, err = session.LockExec(c.Name, execID)
+		return err
+	})
+	if releaseExec != nil {
+		defer releaseExec()
+	}
 	if err != nil {
 		var grantErr *grants.FileError
 		var proxyErr *container.ProxyConfigError
@@ -256,13 +265,6 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	if canonical, err := workspace.Canonicalize(cwd); err == nil {
 		execCwd = canonical
 	}
-	execID := session.NewExecID()
-	releaseExec, err := session.LockExec(c.Name, execID)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "Agentbox: cannot lock session")
-		return exitProvisioning
-	}
-	defer releaseExec()
 	var codexCred *session.CodexCredential
 	if name == "codex" {
 		for _, kv := range extraEnv {

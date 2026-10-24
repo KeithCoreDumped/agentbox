@@ -500,7 +500,12 @@ func readyProxy(c Info) (proxy.Snapshot, bool) {
 	return s, proxyKeeperReady(a.Digest)
 }
 
-func startContainer(c Info, w io.Writer) error {
+func startContainer(c Info, w io.Writer) (err error) {
+	defer func() {
+		if err == nil && !c.Running() {
+			recordGPUDriver(c)
+		}
+	}()
 	if c.Labels[LabelNetwork] != "proxy" {
 		if c.Running() {
 			return nil

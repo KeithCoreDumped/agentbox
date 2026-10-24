@@ -130,13 +130,10 @@ func resumeRecreate(root, profile, id, imageTag string, old Info, st *envstate.F
 		if err := setOpPhase(id, st, envstate.PhaseStopping); err != nil {
 			return nil, err
 		}
-		if !old.Running() {
-			if err := Start(old.ID); err != nil {
+		if old.Running() {
+			if err := Stop(old.ID); err != nil {
 				return nil, failMaintenance(id, st, &old, wasRunning, err)
 			}
-		}
-		if err := Stop(old.ID); err != nil {
-			return nil, failMaintenance(id, st, &old, wasRunning, err)
 		}
 		if err := setOpPhase(id, st, envstate.PhaseCommit); err != nil {
 			return nil, failMaintenance(id, st, &old, wasRunning, err)
@@ -201,6 +198,10 @@ func ensureCandidate(st *envstate.File, o createOpts, progress io.Writer) (*Info
 		}
 		if !c.Running() {
 			if err := Start(c.ID); err != nil {
+				if cleanup := Remove(c.ID); cleanup != nil {
+					return nil, fmt.Errorf("%w; removing failed candidate: %v", err, cleanup)
+				}
+				op.CandidateID = ""
 				return nil, err
 			}
 			c.State = "running"
@@ -234,6 +235,9 @@ func checkRecreateShadow(c Info, g grants.Grant, root string, allowShadow bool) 
 	_, home, err := createHostUser(root)
 	if err != nil {
 		return err
+	}
+	if !hasNewMounts(c.LiveMounts(), g, root, paths.RunDir(c.Name), home) {
+		return nil
 	}
 	wasRunning := c.Running()
 	started := false

@@ -69,22 +69,23 @@ var ErrDockerNotFound = errors.New("docker CLI not found in PATH")
 
 // Info is one agentbox container discovered via docker inspect.
 type Info struct {
-	StartedAt  string
-	Networks   map[string]string
-	ID         string
-	ImageID    string
-	Name       string
-	Image      string
-	State      string // created | running | exited | ...
-	Hostname   string
-	User       *string
-	Init       *bool
-	Env        []string
-	Devices    *[]inspectDevice
-	GroupAdd   []string
-	Labels     map[string]string
-	HostMounts []homes.Mount
-	live       []LiveMount
+	StartedAt      string
+	Networks       map[string]string
+	ID             string
+	ImageID        string
+	Name           string
+	Image          string
+	State          string // created | running | exited | ...
+	Hostname       string
+	User           *string
+	Init           *bool
+	Env            []string
+	DeviceRequests *[]DeviceRequest
+	Devices        *[]inspectDevice
+	GroupAdd       []string
+	Labels         map[string]string
+	HostMounts     []homes.Mount
+	live           []LiveMount
 }
 
 // WorkspaceID returns the container's discovery key ("" for foreign
@@ -289,17 +290,20 @@ type inspectContainer struct {
 		Env      []string          `json:"Env"`
 		User     *string           `json:"User"`
 	} `json:"Config"`
-	HostConfig struct {
-		Init     *bool            `json:"Init"`
-		Devices  *[]inspectDevice `json:"Devices"`
-		GroupAdd []string         `json:"GroupAdd"`
-		Mounts   []inspectMount   `json:"Mounts"`
-		Binds    []string         `json:"Binds"`
-	} `json:"HostConfig"`
+	HostConfig      *inspectHostConfig `json:"HostConfig"`
 	Mounts          []inspectLiveMount `json:"Mounts"`
 	NetworkSettings struct {
 		Networks map[string]struct{ NetworkID string }
 	}
+}
+
+type inspectHostConfig struct {
+	DeviceRequests []DeviceRequest  `json:"DeviceRequests"`
+	Init           *bool            `json:"Init"`
+	Devices        *[]inspectDevice `json:"Devices"`
+	GroupAdd       []string         `json:"GroupAdd"`
+	Mounts         []inspectMount   `json:"Mounts"`
+	Binds          []string         `json:"Binds"`
 }
 
 type inspectDevice struct {
@@ -346,12 +350,18 @@ func decodeContainerInspect(out []byte) ([]Info, error) {
 		if labels == nil {
 			labels = map[string]string{}
 		}
+		var requests *[]DeviceRequest
+		if c.HostConfig != nil {
+			requests = &c.HostConfig.DeviceRequests
+		} else {
+			c.HostConfig = &inspectHostConfig{}
+		}
 		networks := map[string]string{}
 		for name, n := range c.NetworkSettings.Networks {
 			networks[name] = n.NetworkID
 		}
 		infos = append(infos, Info{
-			StartedAt: c.State.StartedAt, Networks: networks,
+			DeviceRequests: requests, StartedAt: c.State.StartedAt, Networks: networks,
 			ID:       c.ID,
 			ImageID:  c.ImageID,
 			Name:     strings.TrimPrefix(c.Name, "/"),
@@ -504,6 +514,12 @@ func Ensure(root, profile, imageTag string, progress io.Writer) (*Info, bool, er
 // EnsureHeld is Ensure without taking the session lock. The caller must
 // already hold the shared maintain lock.
 func EnsureHeld(root, profile, imageTag string, progress io.Writer) (*Info, bool, error) {
+	return EnsureHeldRegister(root, profile, imageTag, progress, nil)
+}
+
+// EnsureHeldRegister registers a session while still holding the provisioning
+// lock. Driver recovery cannot stop a container between ensure and registration.
+func EnsureHeldRegister(root, profile, imageTag string, progress io.Writer, register func(*Info) error) (*Info, bool, error) {
 	if profile == "" {
 		profile = workspace.DefaultProfile
 	}
@@ -513,7 +529,11 @@ func EnsureHeld(root, profile, imageTag string, progress io.Writer) (*Info, bool
 		return nil, false, err
 	}
 	defer unlock()
-	return ensureLocked(root, profile, id, imageTag, progress)
+	c, created, err := ensureLocked(root, profile, id, imageTag, progress)
+	if err == nil && register != nil {
+		err = register(c)
+	}
+	return c, created, err
 }
 
 func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info, bool, error) {
@@ -545,6 +565,9 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 		}
 
 		if c.Running() {
+			if err := recoverGPUDriver(c, progress); err != nil {
+				return nil, false, err
+			}
 			if err := startContainer(*c, progress); err != nil {
 				return nil, false, err
 			}
@@ -764,6 +787,9 @@ func finishGeneration(o createOpts, progress io.Writer) (*Info, error) {
 		return nil, err
 	}
 	if err := startContainer(c, progress); err != nil {
+		if cleanup := Remove(c.ID); cleanup != nil {
+			return nil, fmt.Errorf("%w; removing failed candidate: %v", err, cleanup)
+		}
 		return nil, err
 	}
 	if err := ensureContainerUser(c.ID, progress); err != nil {
@@ -805,6 +831,9 @@ func validateCandidate(c Info, o createOpts) error {
 	if c.Image != createdFrom || c.Labels[LabelImage] != image || c.SnapshotImage() != o.SnapshotID || c.Labels[LabelImageDigest] != digest ||
 		c.Labels[LabelGrantsDigest] != grants.Digest(o.Grant) || c.Version() != o.Version {
 		return bad("image, snapshot, grant, or version labels")
+	}
+	if c.GPUState() != ExpectedGPU(o.Grant.GPU) {
+		return bad("GPU request is " + c.GPUState())
 	}
 	if err := homes.CheckWorkspaceMounts(c.HostMounts, o.Home, o.ID); err != nil {
 		return bad("HOME mount: " + err.Error())
@@ -964,6 +993,9 @@ func createArgs(o createOpts) []string {
 		digest = o.Digest
 	}
 	args := []string{"create", "--name", o.Name, "--init"}
+	if o.Grant.GPU {
+		args = append(args, "--gpus", "all")
+	}
 	if o.Grant.Network == "proxy" {
 		args = append(args, "--network", proxyName, "--label", LabelNetwork+"=proxy", "--label", LabelProxyTopology+"="+o.ProxyTopology, "-v", filepath.Join(o.RunDir, "resolv.conf")+":/etc/resolv.conf:ro")
 	}
@@ -1382,7 +1414,10 @@ func Start(nameOrID string) error {
 }
 func rawStart(nameOrID string) error {
 	_, err := runDocker("start", nameOrID)
-	return err
+	if err != nil {
+		return gpuStartError(err)
+	}
+	return nil
 }
 
 // Stop stops a running container by name or ID.

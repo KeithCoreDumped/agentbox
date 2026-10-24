@@ -240,7 +240,7 @@ case "$1" in
     n=$((n+1))
     echo "$n" > "$dir/seq"
     cid="cid$n"
-    sed -e "s|__CID__|$cid|g" -e "s|__NAME__|$name|g" -e "s|__GEN__|$gen|g" -e "s|__STATE__|running|g" \
+    sed -e "s|__CID__|$cid|g" -e "s|__NAME__|$name|g" -e "s|__GEN__|$gen|g" -e "s|__STATE__|created|g" \
       "$dir/template.json" > "$dir/json/$cid"
     shift
     python3 - "$dir/json/$cid" "$@" <<'PY'
@@ -250,8 +250,10 @@ with open(path) as f: doc = json.load(f)
 c = doc[0]
 labels = c['Config']['Labels']
 mounts = [m for m in c['HostConfig']['Mounts'] if m['Type'] == 'volume']
-devices, groups = [], []
+devices, groups, requests = [], [], []
 for i, arg in enumerate(args):
+    if arg == '--gpus':
+        requests.append({'Count':-1, 'Capabilities':[['gpu']]})
     if arg == '--device':
         devices.append({'PathOnHost':args[i+1], 'PathInContainer':args[i+1], 'CgroupPermissions':'rwm'})
     if arg == '--group-add':
@@ -264,6 +266,7 @@ for i, arg in enumerate(args):
         mounts.append({'Type':'bind', 'Source':parts[0], 'Target':parts[1], 'ReadOnly':len(parts)>2 and parts[2]=='ro'})
 c['HostConfig']['Mounts'] = mounts
 c['HostConfig']['Devices'] = devices
+c['HostConfig']['DeviceRequests'] = requests
 c['HostConfig']['GroupAdd'] = groups or None
 # Real Docker reports Mode "z" for volumes, "" for rw binds, "ro" for ro
 # binds, plus the RW flag.
@@ -284,6 +287,7 @@ PY
   stop|start)
     echo "$@" >> "$dir/calls"
     target="$2"
+    if [ "$1" = start ] && [ -f "$dir/fail-start-$target" ]; then echo "NVIDIA hook unavailable" >&2; exit 1; fi
     cid="$target"
     if [ ! -f "$dir/json/$target" ] && [ -f "$dir/names/$target" ]; then
       cid=$(cat "$dir/names/$target")

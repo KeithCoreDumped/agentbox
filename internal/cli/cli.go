@@ -213,7 +213,7 @@ func cmdManage(args []string, stdout, stderr io.Writer) int {
 		if summary.Err != nil {
 			fmt.Fprintf(stderr, "agentbox: grant error: %v\n", summary.Err)
 		} else {
-			fmt.Fprintf(stdout, "grant: %d mounts, %d devices, digest %s\n", len(summary.Grant.Mounts), len(summary.Grant.Devices), summary.Digest)
+			fmt.Fprintf(stdout, "grant: %d mounts, %d devices, GPU %s, digest %s\n", len(summary.Grant.Mounts), len(summary.Grant.Devices), container.ExpectedGPU(summary.Grant.GPU), summary.Digest)
 			if c, err := container.Find(workspace.ID(canonical, workspace.DefaultProfile)); err == nil && c != nil && c.GrantsDigest() != summary.Digest {
 				fmt.Fprintln(stdout, "stale-grant: run `agentbox upgrade` to apply the grant")
 			}
@@ -546,6 +546,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(tw, "current digest:\terror: %v\n", gerr)
 	} else {
 		fmt.Fprintf(tw, "current digest:\t%s\n", grants.Digest(g))
+		fmt.Fprintf(tw, "expected GPU:\t%s\n", container.ExpectedGPU(g.GPU))
 	}
 	if perm, src, err := grants.LoadPermission(root, entry.Profile); err != nil {
 		fmt.Fprintf(tw, "approval default:\terror: %v\n", err)
@@ -556,6 +557,12 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 	}
 
 	c, err := container.Find(id)
+	if c != nil && err == nil {
+		fmt.Fprintf(tw, "current GPU request:\t%s\n", c.GPUState())
+		fmt.Fprintf(tw, "GPU driver:\t%s\n", container.GPUDriverState(*c))
+	} else {
+		fmt.Fprintln(tw, "current GPU request:\tunknown")
+	}
 	switch {
 	case err != nil:
 		fmt.Fprintf(tw, "container:\tunknown (docker error: %v)\n", err)
@@ -757,7 +764,16 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return 92
 	}
 	defer unlock()
-	c, _, err := container.EnsureHeld(root, entry.Profile, cfg.Image.Ref(), stderr)
+	execID := session.NewExecID()
+	var release func()
+	c, _, err := container.EnsureHeldRegister(root, entry.Profile, cfg.Image.Ref(), stderr, func(c *container.Info) error {
+		var err error
+		release, err = session.LockExec(c.Name, execID)
+		return err
+	})
+	if release != nil {
+		defer release()
+	}
 	if err != nil {
 		var grantErr *grants.FileError
 		var proxyErr *container.ProxyConfigError
@@ -769,13 +785,6 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 			root, workspace.ContainerName(root, entry.Profile), err)
 		return 92
 	}
-	execID := session.NewExecID()
-	release, e := session.LockExec(c.Name, execID)
-	if e != nil {
-		fmt.Fprintln(stderr, e)
-		return 92
-	}
-	defer release()
 	gw, e := session.PrepareGateway(*c, execID, "exec", os.Environ(), cfg.Session.EnvPassthrough, nil)
 	if e != nil {
 		fmt.Fprintln(stderr, e)

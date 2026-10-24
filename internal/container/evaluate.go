@@ -230,6 +230,14 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 	if err != nil {
 		a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox status --details`", err))
 	} else {
+		if actual := c.GPUState(); actual == GPUUnknown {
+			a.add(false, "current GPU request: unknown (Docker inspect lacks HostConfig)")
+		} else if actual != ExpectedGPU(g.GPU) {
+			a.Recreate = true
+		}
+		if c.GPUState() == GPUAll {
+			a.add(false, "GPU driver: "+GPUDriverState(*c))
+		}
 		if grants.Digest(g) != c.GrantsDigest() || len(grants.ReplacedMounts(paths.RunDir(c.Name))) > 0 {
 			a.Recreate = true
 		}

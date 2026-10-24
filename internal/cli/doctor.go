@@ -238,6 +238,11 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 		d.auxProtocol(cfg)
 	}
 
+	d.begin("GPU")
+	for _, note := range container.GPUExposureWarnings(cfg.Image.Ref()) {
+		d.warn("%s", note)
+	}
+
 	d.begin("Environment")
 	d.environmentState(cfg)
 
@@ -526,6 +531,24 @@ func (d *doctor) environmentState(cfg config.Config) {
 	sort.Strings(roots)
 	for _, root := range roots {
 		a := container.Evaluate(root, entries[root].Profile, cfg.Image.Ref())
+		if g, err := grants.Load(root, entries[root].Profile); err == nil {
+			d.ok("%s: expected GPU: %s", root, container.ExpectedGPU(g.GPU))
+		}
+		if a.Container != nil {
+			if a.Container.GPUState() == container.GPUUnknown {
+				d.warn("%s: current GPU request: unknown", root)
+			} else {
+				d.ok("%s: current GPU request: %s", root, a.Container.GPUState())
+			}
+			for _, kv := range a.Container.Env {
+				if strings.HasPrefix(kv, "NVIDIA_VISIBLE_DEVICES=") {
+					d.warn("%s: container image sets NVIDIA_VISIBLE_DEVICES: even gpu = false may expose GPUs through the NVIDIA runtime", root)
+					break
+				}
+			}
+		} else {
+			d.warn("%s: current GPU request: unknown", root)
+		}
 		if !a.Blocked {
 			d.ok("%s: usable", root)
 		}
