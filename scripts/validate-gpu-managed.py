@@ -7,11 +7,14 @@ workspace generations and snapshots. CUDA workload acceptance remains separate.
 import fcntl
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
+if len(sys.argv) != 3:
+    sys.exit(__doc__)
 binary, image = str(Path(sys.argv[1]).resolve()), sys.argv[2]
 base = Path(tempfile.mkdtemp(prefix="agentbox-gpu-validation-"))
 root = base / "workspace"
@@ -71,11 +74,15 @@ def check_gpu(wanted):
     return c
 
 
+volume_existed = run("docker", "volume", "inspect", "agentbox-homes-v1", ok=False).returncode == 0
+home_id = None
+success = False
 try:
     ab("manage", str(root))
     gpu(True)
     ab("start", str(root))
     first = check_gpu(True)
+    home_id = first["Config"]["Labels"]["agentbox.home-id"]
     run("docker", "exec", first["Id"], "nvidia-smi", "-L")
     run("docker", "exec", first["Id"], "sh", "-c", "echo kept >/gpu-validation-layer")
     selected_gpu = os.environ.get("AGENTBOX_TEST_GPU_UUID")
@@ -96,6 +103,17 @@ try:
     ab("upgrade", str(root))
     second = check_gpu(False)
     assert first["Id"] != second["Id"]
+    disabled_probe = run("docker", "exec", second["Id"], "nvidia-smi", "-L", ok=False)
+    default_runtime = run("docker", "info", "--format", "{{.DefaultRuntime}}").stdout.strip()
+    alternate_exposure = default_runtime == "nvidia" or any(
+        item.startswith("NVIDIA_VISIBLE_DEVICES=") for item in second["Config"].get("Env", []))
+    if alternate_exposure:
+        print("WARNING: default NVIDIA runtime or image NVIDIA_VISIBLE_DEVICES can expose GPUs "
+              "even with gpu=false. DeviceRequests are off; access revocation requires separate "
+              "verification. nvidia-smi exit:", disabled_probe.returncode, flush=True)
+    else:
+        assert disabled_probe.returncode != 0, "GPU access remains after disabling the GPU grant"
+        print("PASS disabled generation cannot enumerate GPUs with nvidia-smi", flush=True)
     run("docker", "exec", second["Id"], "sh", "-c", "test $(cat /gpu-validation-layer) = kept")
     # Isolated HOME mount must be shared by both generations.
     home_mount = lambda c: [m for m in c["HostConfig"]["Mounts"]
@@ -129,19 +147,30 @@ try:
     ab("start", str(root))
     check_gpu(True)
     print("Managed GPU lifecycle, layer/HOME retention, rollback, busy and driver marker checks passed.")
+    success = True
 finally:
     # Targeted cleanup only; image snapshots and run dirs belong to this registry.
     ab("prune", "--keep", "0", str(root), ok=False)
     ab("rm", str(root), ok=False)
-    ab("home", "rm", str(root), "--yes", ok=False)
-    # If a failed operation blocks CLI cleanup, remove only IDs recorded by
-    # this isolated registry. Leave its metadata for manual diagnosis on failure.
-    try:
-        s = state()
-        for g in s.get("generations", {}).values():
-            cid = g.get("containerId")
-            if cid:
-                run("docker", "rm", "-f", cid, ok=False)
-    except (AssertionError, FileNotFoundError):
-        pass
-    print("Validation metadata:", base)
+    # A failed operation can block normal CLI cleanup. Locate remaining
+    # containers by this unique temporary workspace label, including candidates.
+    ids = run("docker", "ps", "-aq", "--filter",
+              "label=agentbox.workspace=" + str(root), ok=False).stdout.split()
+    cleanup_ok = True
+    for cid in ids:
+        inspected = run("docker", "inspect", cid, ok=False)
+        if inspected.returncode == 0 and home_id is None:
+            home_id = json.loads(inspected.stdout)[0]["Config"]["Labels"].get("agentbox.home-id")
+        cleanup_ok = run("docker", "rm", "-f", cid, ok=False).returncode == 0 and cleanup_ok
+    if home_id:
+        cleanup_ok = ab("home", "rm", "--id", home_id, "--yes", ok=False).returncode == 0 and cleanup_ok
+    if not volume_existed:
+        # Remove only the volume created during this isolated run. Docker
+        # refuses removal if another workspace has since attached a container.
+        volume_cleanup = run("docker", "volume", "rm", "agentbox-homes-v1", ok=False)
+        cleanup_ok = volume_cleanup.returncode == 0 and cleanup_ok
+    if success and cleanup_ok:
+        shutil.rmtree(base)
+        print("Removed this run's temporary workspace, HOME and metadata.", flush=True)
+    else:
+        print("Validation metadata retained for diagnosis:", base, flush=True)
