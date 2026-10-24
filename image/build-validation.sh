@@ -28,8 +28,15 @@ fi
 
 repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_dir"
-# Resolve a mutable tag once. FROM uses only this precise local image ID.
+# Resolve a mutable tag once; a private temporary tag will pin this exact ID.
 base_id=$(docker image inspect --format '{{.Id}}' "$base_ref")
+base_tags=$(docker image inspect --format '{{json .RepoTags}}' "$base_id")
+case "$base_tags" in
+  '[]'|'null'|'')
+    echo 'base must already have a repository tag, so temporary-tag cleanup cannot delete the original image' >&2
+    exit 2
+    ;;
+esac
 base_os=$(docker image inspect --format '{{.Os}}' "$base_id")
 base_arch=$(docker image inspect --format '{{.Architecture}}' "$base_id")
 base_epoch=$(docker image inspect --format '{{index .Config.Labels "io.agentbox.compat-epoch"}}' "$base_id")
@@ -47,7 +54,18 @@ fi
 source_commit=$(git rev-parse HEAD)
 source_state=$(git describe --always --dirty)
 staging_dir=$(mktemp -d "${TMPDIR:-/tmp}/agentbox-validation.XXXXXX")
-trap 'rm -rf "$staging_dir"' EXIT HUP INT TERM
+base_local_ref="agentbox-validation-base:$(basename "$staging_dir")"
+base_tag_created=false
+cleanup() {
+  if [ "$base_tag_created" = true ]; then
+    docker image rm --no-prune "$base_local_ref" >/dev/null ||
+      echo "could not remove temporary base tag $base_local_ref" >&2
+  fi
+  rm -rf "$staging_dir"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' HUP TERM
 CGO_ENABLED=0 GOOS=linux GOARCH="$base_arch" go build -o "$staging_dir/agentbox-exec" ./cmd/agentbox-exec
 cat > "$staging_dir/Dockerfile" <<'DOCKERFILE'
 ARG BASE_IMAGE
@@ -67,8 +85,21 @@ LABEL io.agentbox.helper-protocol=${HELPER_PROTOCOL} \
       io.agentbox.validation.source-state=${SOURCE_STATE}
 DOCKERFILE
 
+# BuildKit treats a bare sha256 image ID as a registry name. Give the exact
+# local image a fresh name that its Docker driver can resolve without pulling.
+if docker image inspect "$base_local_ref" >/dev/null 2>&1; then
+  echo "temporary base tag already exists: $base_local_ref" >&2
+  exit 2
+fi
+docker tag "$base_id" "$base_local_ref"
+base_tag_created=true
+if [ "$(docker image inspect --format '{{.Id}}' "$base_local_ref")" != "$base_id" ]; then
+  echo 'temporary base tag did not resolve to the pinned base ID' >&2
+  exit 2
+fi
+
 docker build --pull=false --network=none --platform "linux/$base_arch" \
-  --build-arg "BASE_IMAGE=$base_id" \
+  --build-arg "BASE_IMAGE=$base_local_ref" \
   --build-arg "HELPER_PROTOCOL=$helper_protocol" \
   --build-arg "COMPAT_EPOCH=$repo_epoch" \
   --build-arg "VALIDATION_REVISION=$validation_revision" \
