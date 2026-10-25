@@ -5,13 +5,13 @@
 #
 # Each arch builds natively on its own runner and pushes by digest; the
 # merge job assembles the multi-arch index and applies the tags
-# (plan 260927-image-build-and-pull).
+# (plan 260927-image-build-and-pull). Release tags only publish the CLI
+# (release.yml) and never build or retag images.
 name: image
 
 on:
   push:
     branches: [main]
-    tags: ['v*']
     paths:
       - image/**
       - environment/**
@@ -127,7 +127,6 @@ jobs:
           images: ${{ env.IMAGE }}
           tags: |
             type=raw,value=dev,enable=${{ github.ref == 'refs/heads/main' }}
-            type=semver,pattern={{version}}
 
       - uses: docker/build-push-action@v6
         id: build
@@ -224,7 +223,6 @@ jobs:
           tags: |
             type=raw,value=dev,enable=${{ github.ref == 'refs/heads/main' }}
             type=raw,value=e${{ needs.resolve.outputs.epoch }}-r${{ needs.resolve.outputs.revision }}
-            type=semver,pattern={{version}}
       - name: Publish environment manifest
         env:
           EPOCH: ${{ needs.resolve.outputs.epoch }}
