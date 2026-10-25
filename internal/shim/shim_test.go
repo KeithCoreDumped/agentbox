@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/KeithCoreDumped/agentbox/internal/config"
+	"github.com/KeithCoreDumped/agentbox/internal/container"
 )
 
 func TestSanitizePathDropsShimDir(t *testing.T) {
@@ -137,5 +140,27 @@ func TestCodexSubcommandConfigKeepsCredentialBoundary(t *testing.T) {
 	input := []string{"exec", "--", "-c"}
 	if got := codexConfigScopes(defaults, input); strings.Join(got, " ") != strings.Join(input, " ") {
 		t.Fatal("prompt altered")
+	}
+}
+
+func TestCollectNoticesKeepsFallbackWarnings(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+	warnings := []string{
+		"parse uv.toml: unsupported syntax; keeping the previously generated uv.toml",
+		"read pip.conf: denied; no previously generated pip.conf, host settings ignored",
+		"cannot prepare gh (version probe: unsupported); using currently published version /tools/gh/1",
+	}
+	want := []string{"package-config-fallback", "package-config-fallback", "tool-fallback"}
+	var got []string
+	for _, n := range collectNotices(container.Info{}, config.Config{}, nil, false, warnings) {
+		if n.Code != "upgrade" {
+			got = append(got, n.Code)
+		}
+	}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("notices = %v, want %v", got, want)
 	}
 }

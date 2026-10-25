@@ -522,8 +522,13 @@ func collectNotices(c container.Info, cfg config.Config, dropped []string, setti
 	for _, w := range warnings {
 		// Key-type warnings first: they may name a status line key
 		// (tui.status_line, ui.status_line) without being a dropped
-		// status line command.
+		// status line command. Fallback warnings come before all of
+		// them: they embed an arbitrary host error text.
 		switch {
+		case strings.Contains(w, "previously generated"):
+			add("package-config-fallback", w)
+		case strings.Contains(w, "using currently published version"):
+			add("tool-fallback", w)
 		case strings.Contains(w, "gateway bypassed"):
 			add("gateway-bypassed", w)
 		case strings.Contains(w, "session.grok_config") && strings.Contains(w, "unsupported value type"):

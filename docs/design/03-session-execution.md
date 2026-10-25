@@ -192,6 +192,8 @@ details: agentbox logs a1b2c3d4
 | `grok-key-unsupported` | 宿主 Grok 白名单键的值类型不受支持(`02` 第 8.5 节) |
 | `grok-arg-unsupported` | 调用者 argv 含 managed 会话不支持的 Grok 模式(`--leader` / `--leader-socket`、`agent serve` / `headless` / `leader`);只提示,不拦截(`02` 第 8.5 节) |
 | `grok-overlay-dropped` | 调用者设置了 `GROK_CONFIG` / `GROK_CONFIG_PATH`;managed 会话不支持 overlay,未转发,投影照常安装(`02` 第 8.5 节) |
+| `package-config-fallback` | 宿主 uv/pip/conda 配置源无法读取或解析,保留上一次生成的文件或忽略宿主设置;doctor 对该源报 error |
+| `tool-fallback` | 宿主工具准备失败,本次使用已发布的旧版本(工具层计划 4.5) |
 | `aux-protocol` | 容器 helper 协议不一致会拒绝会话，提示 upgrade 或安装较新 CLI(`02` 第 8.4 节) |
 | `stale-hostname` | 容器 hostname 与推导值不一致,随下一次必要的新代创建生效(`02` 第 3、6 节)。只是外观差异,只在 `list` / `status --details` / `doctor` 显示,不作为会话提示 |
 
