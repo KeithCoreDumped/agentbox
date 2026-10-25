@@ -35,7 +35,7 @@ curl -fsSL https://github.com/KeithCoreDumped/agentbox-releases/releases/latest/
 
 需要代理时设置 `https_proxy`，或 `curl -x URL ... | sh -s -- --proxy URL`；`--version vX.Y.Z` 安装指定版本，`--bin-dir` 改变安装目录（默认 `~/.local/bin`）。无法访问 GitHub 的主机先在别处下载 `agentbox_<os>_<arch>.tar.gz`、`SHA256SUMS` 和 `install.sh`，复制到同一目录后运行 `sh install.sh --archive agentbox_linux_amd64.tar.gz`。脚本校验 SHA-256 后运行 `agentbox setup`。
 
-版本号 `vE.R.P` 对应环境 `eE-rR`：主版本是 compat epoch（升级后已有 workspace 需 `agentbox upgrade --all --rebuild`），次版本是环境 revision（`agentbox upgrade`），修订号只更新 CLI。发布版 CLI 默认使用对应的 `agentbox-base:eE-rR`，源码构建默认 `:dev`。维护者在 main 的镜像发布完成后打 `vE.R.0` tag，`release` workflow 校验 epoch、镜像与 helper 协议后发布；发布仓库须至少有一个提交，私有仓库须配置 `RELEASES_TOKEN`。
+版本号 `vE.R.P` 对应环境 `eE-rR`：主版本是 compat epoch（升级后已有 workspace 需 `agentbox upgrade --all --rebuild`），次版本是环境 revision（`agentbox upgrade`），修订号只更新 CLI。发布版 CLI 默认使用对应的 `agentbox-base:eE-rR`，源码构建默认 `:dev`。维护者在 main 的镜像发布完成后打 `vE.R.0` tag（tag 不构建镜像）；`vE.R.P-alpha.N`、`-beta.N`、`-rc.N` 发布为预发布版本，默认安装不会取到，用 `--version` 指定后测试，通过后在同一提交打正式 tag。`release` workflow 校验 epoch、镜像与 helper 协议后发布；发布仓库须至少有一个提交，私有仓库须配置 `RELEASES_TOKEN`。
 
 从源码安装用 `make install`。
 

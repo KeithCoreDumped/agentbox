@@ -2,6 +2,8 @@
 # for scripts/install.sh. Tag vE.R.P binds the CLI to the already published
 # environment eE-rR (major = compat epoch, minor = environment revision,
 # patch = CLI-only release); this workflow never builds the image itself.
+# vE.R.P-alpha.N / -beta.N / -rc.N publish a prerelease bound to the same
+# environment; releases/latest (the default install) skips prereleases.
 # Needs secret RELEASES_TOKEN with contents:write on the releases repo.
 name: release
 
@@ -29,11 +31,13 @@ jobs:
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
-          if ! [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-            echo "tag $tag is not vEPOCH.REVISION.PATCH" >&2
+          if ! [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
+            echo "tag $tag is not vEPOCH.REVISION.PATCH[-alpha|beta|rc.N]" >&2
             exit 1
           fi
           epoch="${BASH_REMATCH[1]}" revision="${BASH_REMATCH[2]}"
+          prerelease=false
+          [ -z "${BASH_REMATCH[4]}" ] || prerelease=true
           if [ "$(tr -d '[:space:]' < environment/epoch)" != "$epoch" ]; then
             echo "environment/epoch is $(cat environment/epoch), tag wants $epoch" >&2
             exit 1
@@ -58,6 +62,7 @@ jobs:
               sys.exit(f"helper protocol mismatch: image {sorted(map(str, got))}, CLI {want}")
           PY
           echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
       - name: Build archives
         run: make dist VERSION="${GITHUB_REF_NAME}" DEFAULT_IMAGE="${{ steps.env.outputs.image }}"
@@ -66,6 +71,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           IMAGE: ${{ steps.env.outputs.image }}
+          PRERELEASE: ${{ steps.env.outputs.prerelease }}
         run: |
           set -euo pipefail
           cat > /tmp/notes.md <<EOF
@@ -80,7 +86,9 @@ jobs:
           Then run \`agentbox image pull\` and \`agentbox status\`. A new major version
           is a new compat epoch: existing workspaces need \`agentbox upgrade --all --rebuild\`.
           EOF
+          flags=()
+          [ "$PRERELEASE" != true ] || flags=(--prerelease)
           gh release create "${GITHUB_REF_NAME}" dist/* \
             --repo KeithCoreDumped/agentbox-releases \
             --title "${GITHUB_REF_NAME}" \
-            --notes-file /tmp/notes.md
+            --notes-file /tmp/notes.md "${flags[@]}"
