@@ -70,11 +70,14 @@ else
 		base="https://github.com/$REPO/releases/latest/download"
 	fi
 	fetch() {
-		if [ -n "$proxy" ]; then
-			curl -fsSL --connect-timeout 15 --retry 3 -x "$proxy" -o "$2" "$1"
-		else
-			curl -fsSL --connect-timeout 15 --retry 3 -o "$2" "$1"
+		url="$1" out="$2"
+		set -- -fsSL --connect-timeout 15 --retry 3
+		# Also retry dropped transfers (curl 56), which plain --retry skips.
+		if curl --retry-all-errors --version >/dev/null 2>&1; then
+			set -- "$@" --retry-all-errors
 		fi
+		[ -z "$proxy" ] || set -- "$@" -x "$proxy"
+		curl "$@" -o "$out" "$url"
 	}
 	echo "Downloading $asset from $base"
 	fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" || die "download SHA256SUMS failed (set --proxy or https_proxy?)"
