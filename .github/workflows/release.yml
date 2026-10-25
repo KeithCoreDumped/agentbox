@@ -1,0 +1,86 @@
+# Publishes the host CLI to the public KeithCoreDumped/agentbox-releases repo
+# for scripts/install.sh. Tag vE.R.P binds the CLI to the already published
+# environment eE-rR (major = compat epoch, minor = environment revision,
+# patch = CLI-only release); this workflow never builds the image itself.
+# Needs secret RELEASES_TOKEN with contents:write on the releases repo.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Resolve environment
+        id: env
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if ! [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "tag $tag is not vEPOCH.REVISION.PATCH" >&2
+            exit 1
+          fi
+          epoch="${BASH_REMATCH[1]}" revision="${BASH_REMATCH[2]}"
+          if [ "$(tr -d '[:space:]' < environment/epoch)" != "$epoch" ]; then
+            echo "environment/epoch is $(cat environment/epoch), tag wants $epoch" >&2
+            exit 1
+          fi
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          image="ghcr.io/$owner/agentbox-base:e${epoch}-r${revision}"
+          env_image="ghcr.io/$owner/agentbox-env:e${epoch}-r${revision}"
+          docker buildx imagetools inspect "$env_image" >/dev/null || {
+            echo "$env_image is not published; push main first" >&2
+            exit 1
+          }
+          # Every platform of the bound image must speak this CLI's helper protocol.
+          want=$(go run ./internal/auxfiles/protocol)
+          docker buildx imagetools inspect --format '{{json .Image}}' "$image" > /tmp/image.json
+          python3 - "$want" <<'PY'
+          import json, sys
+          want = sys.argv[1]
+          d = json.load(open("/tmp/image.json"))
+          images = [d] if "config" in d else list(d.values())
+          got = {img.get("config", {}).get("Labels", {}).get("io.agentbox.helper-protocol") for img in images}
+          if not images or got != {want}:
+              sys.exit(f"helper protocol mismatch: image {sorted(map(str, got))}, CLI {want}")
+          PY
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Build archives
+        run: make dist VERSION="${GITHUB_REF_NAME}" DEFAULT_IMAGE="${{ steps.env.outputs.image }}"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          IMAGE: ${{ steps.env.outputs.image }}
+        run: |
+          set -euo pipefail
+          cat > /tmp/notes.md <<EOF
+          Agentbox CLI ${GITHUB_REF_NAME} (source ${GITHUB_SHA::12}), default image \`${IMAGE}\`.
+
+          Install or update:
+
+          \`\`\`sh
+          curl -fsSL https://github.com/KeithCoreDumped/agentbox-releases/releases/download/${GITHUB_REF_NAME}/install.sh | sh -s -- --version ${GITHUB_REF_NAME}
+          \`\`\`
+
+          Then run \`agentbox image pull\` and \`agentbox status\`. A new major version
+          is a new compat epoch: existing workspaces need \`agentbox upgrade --all --rebuild\`.
+          EOF
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --repo KeithCoreDumped/agentbox-releases \
+            --title "${GITHUB_REF_NAME}" \
+            --notes-file /tmp/notes.md

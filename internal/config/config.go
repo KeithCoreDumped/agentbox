@@ -104,10 +104,14 @@ type Logging struct {
 	Sensitive bool `toml:"sensitive"`
 }
 
+// defaultImage is overridden via -ldflags "-X .../config.defaultImage=..."
+// so a released CLI pins the environment it was released against.
+var defaultImage = "ghcr.io/keithcoredumped/agentbox-base:dev"
+
 // Default returns the built-in defaults from the design docs.
 func Default() Config {
 	return Config{
-		Image: Image{Tag: "ghcr.io/keithcoredumped/agentbox-base:dev"},
+		Image: Image{Tag: defaultImage},
 		Routing: Routing{HostCommands: map[string][]string{
 			"claude": {"update", "doctor", "login", "logout", "auth", "mcp", "config", "setup-token", "--help", "-h"},
 			"codex":  {"login", "logout", "mcp", "completion", "completions", "update", "--help", "-h"},

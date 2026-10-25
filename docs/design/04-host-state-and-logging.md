@@ -113,7 +113,7 @@ agentbox home list|export|import|rm|backup|restore
 
 | 命令 | 作用 |
 |---|---|
-| `config init` | 生成带说明的模板;文件已存在时不覆盖,打印路径与修改时间,退出码 0(重装是正常操作)。`make install` 与其他安装方式在最后调用 |
+| `config init` | 生成带说明的模板;文件已存在时不覆盖,打印路径与修改时间,退出码 0(重装是正常操作)。`agentbox setup` 在最后调用,`make install` 与 `install.sh` 均经由 setup |
 | `config path` | 打印配置文件路径 |
 | `config show` | 打印合并默认值后的生效配置,每项标注来源 `default` 或 `file` |
 | `config check` | 静态校验,列出全部错误,有错误时退出码 95 |

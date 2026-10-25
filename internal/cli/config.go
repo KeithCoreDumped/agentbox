@@ -16,6 +16,31 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/proxy"
 )
 
+// initConfig writes the commented template once; an existing file is kept.
+func initConfig(path string, stdout, stderr io.Writer) int {
+	body, err := config.Template()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	err = atomicfile.Create(path, []byte(body), 0o600)
+	if os.IsExist(err) {
+		fi, e := os.Stat(path)
+		if e == nil {
+			fmt.Fprintf(stdout, "%s already exists (modified %s)\n", path, fi.ModTime().Format("2006-01-02 15:04:05"))
+			return 0
+		}
+		fmt.Fprintln(stderr, e)
+		return 1
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	fmt.Fprintln(stdout, path)
+	return 0
+}
+
 func cmdConfig(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 1 {
 		fmt.Fprintln(stderr, "usage: agentbox config init|path|show|check")
@@ -27,27 +52,7 @@ func cmdConfig(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, path)
 		return 0
 	case "init":
-		body, err := config.Template()
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		err = atomicfile.Create(path, []byte(body), 0o600)
-		if os.IsExist(err) {
-			fi, e := os.Stat(path)
-			if e == nil {
-				fmt.Fprintf(stdout, "%s already exists (modified %s)\n", path, fi.ModTime().Format("2006-01-02 15:04:05"))
-				return 0
-			}
-			fmt.Fprintln(stderr, e)
-			return 1
-		}
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		fmt.Fprintln(stdout, path)
-		return 0
+		return initConfig(path, stdout, stderr)
 	case "check":
 		cfg, err := config.Load()
 		if err != nil {

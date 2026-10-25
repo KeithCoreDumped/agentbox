@@ -1,7 +1,9 @@
 GO        ?= go
 MODULE    := github.com/KeithCoreDumped/agentbox
 VERSION   ?= $(shell git describe --always --dirty)
-LDFLAGS   := -X $(MODULE)/internal/cli.version=$(VERSION)
+# Release builds set DEFAULT_IMAGE to the published eE-rR tag; empty keeps :dev.
+DEFAULT_IMAGE ?=
+LDFLAGS   := -X $(MODULE)/internal/cli.version=$(VERSION)$(if $(DEFAULT_IMAGE), -X $(MODULE)/internal/config.defaultImage=$(DEFAULT_IMAGE))
 BIN       := bin
 IMAGE     ?= ghcr.io/keithcoredumped/agentbox-base:dev
 # Debian apt mirror host for `make image`, e.g. mirrors.ustc.edu.cn;
@@ -15,7 +17,7 @@ EXEC_GOARCH ?= arm64
 SHIM_DIR := $(HOME)/.local/lib/agentbox/bin
 BIN_DIR  := $(HOME)/.local/bin
 
-.PHONY: all build build-exec image install uninstall test vet clean tools-pin tools-verify
+.PHONY: all build build-exec image install uninstall dist test vet clean tools-pin tools-verify
 
 all: build build-exec
 
@@ -39,16 +41,28 @@ image: build-exec
 		--build-arg AGENTBOX_EPOCH=$(EPOCH) \
 		-t $(IMAGE) -f image/Dockerfile .
 
-# Install layout per design 01 §1: main binary in ~/.local/bin, claude/codex/grok
-# symlinks confined to the private shim dir (recursion-guard prerequisite).
+# Install layout per design 01 §1: main binary in ~/.local/bin; `agentbox setup`
+# confines the claude/codex/grok symlinks to the private shim dir
+# (recursion-guard prerequisite).
 install: build
-	install -d $(BIN_DIR) $(SHIM_DIR)
+	install -d $(BIN_DIR)
 	install -m 0755 $(BIN)/agentbox $(BIN_DIR)/agentbox
-	ln -sf $(BIN_DIR)/agentbox $(SHIM_DIR)/claude
-	ln -sf $(BIN_DIR)/agentbox $(SHIM_DIR)/codex
-	ln -sf $(BIN_DIR)/agentbox $(SHIM_DIR)/grok
-	$(BIN_DIR)/agentbox config init
-	@echo "Add $(SHIM_DIR) early in your login-shell PATH."
+	$(BIN_DIR)/agentbox setup
+
+# Release archives for scripts/install.sh: dist/agentbox_<os>_<arch>.tar.gz
+# plus SHA256SUMS, e.g. make dist VERSION=v2.1.0 DEFAULT_IMAGE=...:e2-r1.
+DIST_TARGETS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
+dist:
+	rm -rf dist && mkdir -p dist
+	set -e; for t in $(DIST_TARGETS); do \
+		os=$${t%/*}; arch=$${t#*/}; out=dist/agentbox_$${os}_$${arch}; \
+		mkdir -p $$out; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath \
+			-ldflags "-s -w $(LDFLAGS)" -o $$out/agentbox ./cmd/agentbox; \
+		tar -C $$out -czf $$out.tar.gz agentbox; rm -rf $$out; \
+	done
+	cp scripts/install.sh dist/install.sh
+	cd dist && sha256sum agentbox_*.tar.gz install.sh > SHA256SUMS
 
 uninstall:
 	rm -f $(SHIM_DIR)/claude $(SHIM_DIR)/codex $(SHIM_DIR)/grok $(BIN_DIR)/agentbox

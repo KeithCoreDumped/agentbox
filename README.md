@@ -25,9 +25,23 @@ rootless Docker 部署适配见 [261022-rootless-deployment.md](docs/plans/26102
 
 实现者应先读 `00`,再按 `00` 第 8 节的开发顺序逐个模块阅读对应文档。
 
+## 安装
+
+发布版 CLI 位于公开仓库 [agentbox-releases](https://github.com/KeithCoreDumped/agentbox-releases)，安装或更新：
+
+```bash
+curl -fsSL https://github.com/KeithCoreDumped/agentbox-releases/releases/latest/download/install.sh | sh
+```
+
+需要代理时设置 `https_proxy`，或 `curl -x URL ... | sh -s -- --proxy URL`；`--version vX.Y.Z` 安装指定版本，`--bin-dir` 改变安装目录（默认 `~/.local/bin`）。无法访问 GitHub 的主机先在别处下载 `agentbox_<os>_<arch>.tar.gz`、`SHA256SUMS` 和 `install.sh`，复制到同一目录后运行 `sh install.sh --archive agentbox_linux_amd64.tar.gz`。脚本校验 SHA-256 后运行 `agentbox setup`。
+
+版本号 `vE.R.P` 对应环境 `eE-rR`：主版本是 compat epoch（升级后已有 workspace 需 `agentbox upgrade --all --rebuild`），次版本是环境 revision（`agentbox upgrade`），修订号只更新 CLI。发布版 CLI 默认使用对应的 `agentbox-base:eE-rR`，源码构建默认 `:dev`。维护者在 main 的镜像发布完成后打 `vE.R.0` tag，`release` workflow 校验 epoch、镜像与 helper 协议后发布；发布仓库须至少有一个提交，私有仓库须配置 `RELEASES_TOKEN`。
+
+从源码安装用 `make install`。
+
 ## 使用
 
-`make install` 会安装 CLI 和 shim，并在首次安装时生成注释形式的全局配置模板；再次安装不会覆盖已编辑的配置。用 `agentbox config path` 查看路径，编辑后运行 `agentbox config check`。`agentbox config show` 会显示生效配置及默认值或文件来源。
+`agentbox setup`（安装脚本与 `make install` 最后调用）在 shim 目录建立链接，并在首次安装时生成注释形式的全局配置模板；再次安装不会覆盖已编辑的配置。用 `agentbox config path` 查看路径，编辑后运行 `agentbox config check`。`agentbox config show` 会显示生效配置及默认值或文件来源。
 
 在工作目录执行 `agentbox manage .` 会登记 workspace 并生成 grant 模板。需要额外挂载或设备时，在首次运行前编辑输出的 grant 文件。已有容器的 grant 或 create 参数变更需运行 `agentbox upgrade`(commit 当前可写层后再创建新代)。兼容的组件升级用 `agentbox upgrade`，跨基础环境用 `agentbox upgrade --rebuild`。`agentbox status` 显示可用性、待升级项和下一步命令，`--details` 展开版本、挂载、HOME 和 generation。`agentbox doctor` 只读检查全局环境和全部 managed workspace，诊断过程不启动容器。CLI 更新后手动运行 doctor，不自动迁移。
 

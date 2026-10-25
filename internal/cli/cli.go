@@ -46,6 +46,7 @@ Usage:
                               explicitly delete retained generations and snapshots
   agentbox exec [PATH] -- CMD run a command inside the workspace container
   agentbox image pull  pull the managed image and environment manifest
+  agentbox setup              link shims to this binary and write the config template
   agentbox config init|path|show|check  manage and validate configuration
   agentbox grant init [PATH]   create a workspace grant template
   agentbox logs               show execution logs
@@ -104,6 +105,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return container.RunProxyKeeper()
 	case "doctor":
 		return cmdDoctor(args[1:], stdout, stderr)
+	case "setup":
+		return cmdSetup(args[1:], stdout, stderr)
 	case "config":
 		return cmdConfig(args[1:], stdout, stderr)
 	case "grant":
