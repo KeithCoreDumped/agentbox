@@ -54,6 +54,17 @@ func (m LiveMount) key() string { return path.Clean(m.Destination) }
 // would apply. exists reports whether guestPath currently has content.
 func CheckShadow(old []LiveMount, g grants.Grant, workspace, runDir, home string, exists func(guestPath string) (bool, error)) ([]ShadowConflict, error) {
 	newMounts := plannedMounts(g, workspace, runDir, home)
+	packageMounts := map[string]bool{}
+	if g.Conda {
+		info, err := detectConda(g, workspace, runDir, home)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range info.Mounts {
+			newMounts = append(newMounts, LiveMount{Type: "bind", Source: m.Path, Destination: m.Path, Mode: "ro"})
+			packageMounts[m.Path] = true
+		}
+	}
 	oldByDest := map[string]LiveMount{}
 	newByDest := map[string]LiveMount{}
 	for _, m := range newMounts {
@@ -75,7 +86,7 @@ func CheckShadow(old []LiveMount, g grants.Grant, workspace, runDir, home string
 		if !changed {
 			continue
 		}
-		if safety := mountSafety(dest, n, home); safety != "" {
+		if safety := mountSafety(dest, n, home); safety != "" && !internalToolMount(n, home) && !packageMounts[dest] {
 			add(ShadowConflict{Path: dest, OldSource: o.Source, NewSource: n.Source, Reason: safety})
 			continue
 		}
@@ -127,6 +138,7 @@ func plannedMounts(g grants.Grant, workspace, runDir, home string) []LiveMount {
 		{Type: "bind", Source: runDir, Destination: paths.GuestRunDir},
 		{Type: "volume", Source: homes.VolumeName, Destination: home},
 	}
+	out = append(out, toolMounts(home)...)
 	if g.Network == "proxy" {
 		out = append(out, LiveMount{Type: "bind", Source: filepath.Join(runDir, "resolv.conf"), Destination: "/etc/resolv.conf", Mode: "ro"})
 	}
@@ -178,4 +190,13 @@ func pathExistsIn(nameOrID, guestPath string) (bool, error) {
 		return false, nil
 	}
 	return false, err
+}
+
+func internalToolMount(n LiveMount, home string) bool {
+	for _, m := range toolMounts(home) {
+		if n == m {
+			return true
+		}
+	}
+	return false
 }

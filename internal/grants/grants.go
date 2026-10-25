@@ -20,6 +20,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
@@ -89,11 +90,16 @@ type Device struct {
 // Permission is read on every exec and never part of the digest.
 type Grant struct {
 	GPU        bool
+	Conda      bool
 	Network    string
 	Workspace  string
 	Permission string
 	Mounts     []Mount
 	Devices    []Device
+	// CondaPrefix is the resolved host prefix when Conda is set: the prefix
+	// recorded by the existing container, otherwise the discovered one. It is
+	// host state, not part of the digest.
+	CondaPrefix string
 }
 
 // EffectivePermission returns the approval default and its source.
@@ -106,7 +112,7 @@ func (g Grant) EffectivePermission() (permission, source string) {
 
 // Empty reports whether g requests no extra resources.
 func (g Grant) Empty() bool {
-	return len(g.Mounts) == 0 && len(g.Devices) == 0 && g.Network != "proxy" && !g.GPU
+	return len(g.Mounts) == 0 && len(g.Devices) == 0 && g.Network != "proxy" && !g.GPU && !g.Conda
 }
 
 // FilePath is ~/.config/agentbox/workspaces/<project>-<short-hash>.toml
@@ -121,7 +127,10 @@ func FilePath(canonical, profile string) string {
 
 // Load reads and validates the grant file for (canonical, profile).
 // A missing file is an empty grant, not an error.
-func Load(canonical, profile string) (Grant, error) {
+func Load(canonical, profile string) (Grant, error) { return LoadWithConda(canonical, profile, "") }
+
+// LoadWithConda validates against the existing container prefix when available.
+func LoadWithConda(canonical, profile, recordedPrefix string) (Grant, error) {
 	path := FilePath(canonical, profile)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -130,7 +139,7 @@ func Load(canonical, profile string) (Grant, error) {
 	if err != nil {
 		return Grant{}, &FileError{Path: path, Err: err}
 	}
-	g, err := Parse(data, canonical)
+	g, err := parseWithConda(data, canonical, recordedPrefix)
 	if err != nil {
 		return Grant{}, &FileError{Path: path, Err: err}
 	}
@@ -179,6 +188,7 @@ func LoadNetwork(canonical, profile string) (string, error) {
 
 type fileTOML struct {
 	GPU        bool         `toml:"gpu"`
+	Conda      bool         `toml:"conda"`
 	Network    string       `toml:"network"`
 	Workspace  string       `toml:"workspace"`
 	Permission string       `toml:"permission"`
@@ -203,9 +213,11 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 	// key without echoing potentially sensitive TOML source text.
 	var raw map[string]any
 	if _, err := toml.Decode(string(data), &raw); err == nil {
-		if value, exists := raw["gpu"]; exists {
-			if _, ok := value.(bool); !ok {
-				return fileTOML{}, errors.New("gpu must be a boolean")
+		for _, resource := range []string{"gpu", "conda"} {
+			if value, exists := raw[resource]; exists {
+				if _, ok := value.(bool); !ok {
+					return fileTOML{}, fmt.Errorf("%s must be a boolean", resource)
+				}
 			}
 		}
 	}
@@ -222,8 +234,8 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 		var problems []string
 		for _, key := range keys {
 			problem := "unknown grant key " + key.String()
-			if len(key) > 1 && key[len(key)-1] == "gpu" {
-				problem += "; gpu 须移到所有表之前 (move gpu before all tables)"
+			if len(key) > 1 && (key[len(key)-1] == "gpu" || key[len(key)-1] == "conda") {
+				problem += "; " + key[len(key)-1] + " 须移到所有表之前 (move " + key[len(key)-1] + " before all tables)"
 			}
 			problems = append(problems, problem)
 		}
@@ -243,7 +255,9 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 
 // Parse decodes a grant TOML document and applies §15.2/§15.3 rules.
 // canonical is the workspace path the file must name.
-func Parse(data []byte, canonical string) (Grant, error) {
+func Parse(data []byte, canonical string) (Grant, error) { return parseWithConda(data, canonical, "") }
+
+func parseWithConda(data []byte, canonical, recordedPrefix string) (Grant, error) {
 	f, err := decode(data, canonical)
 	if err != nil {
 		return Grant{}, err
@@ -251,7 +265,17 @@ func Parse(data []byte, canonical string) (Grant, error) {
 	if f.GPU && hostOS != "linux" {
 		return Grant{}, errors.New("gpu = true is only supported on Linux hosts")
 	}
-	g := Grant{GPU: f.GPU, Workspace: canonical, Permission: f.Permission, Network: f.Network}
+	g := Grant{Conda: f.Conda, GPU: f.GPU, Workspace: canonical, Permission: f.Permission, Network: f.Network}
+	if f.Conda {
+		if hostOS != "linux" {
+			return Grant{}, errors.New("conda = true is only supported on Linux hosts")
+		}
+		prefix, err := pkgcfg.FindCondaPrefix(recordedPrefix)
+		if err != nil {
+			return Grant{}, err
+		}
+		g.CondaPrefix = prefix
+	}
 	seen := make([]string, 0, len(f.Mounts))
 	for _, m := range f.Mounts {
 		norm, err := validateMount(m, canonical, seen)
@@ -404,6 +428,9 @@ func Digest(g Grant) string {
 	}
 	if g.GPU {
 		b.WriteString("gpu all\n")
+	}
+	if g.Conda {
+		b.WriteString("conda host\n")
 	}
 	mounts := append([]Mount(nil), g.Mounts...)
 	sort.Slice(mounts, func(i, j int) bool { return mounts[i].Path < mounts[j].Path })

@@ -1,0 +1,28 @@
+{
+  "uv": {
+    "version": "0.9.7",
+    "artifacts": {
+      "linux/amd64": {
+        "url": "https://github.com/astral-sh/uv/releases/download/0.9.7/uv-x86_64-unknown-linux-gnu.tar.gz",
+        "sha256": "b26fcc8dfa1c39b5a5613445af3be3eefda45d9a39359bee271eafe34913583e"
+      },
+      "linux/arm64": {
+        "url": "https://github.com/astral-sh/uv/releases/download/0.9.7/uv-aarch64-unknown-linux-gnu.tar.gz",
+        "sha256": "8b3d31a154673c6d357727d2083a33525b515589d153fa5b5455e1db9e9e6363"
+      }
+    }
+  },
+  "gh": {
+    "version": "2.83.0",
+    "artifacts": {
+      "linux/amd64": {
+        "url": "https://github.com/cli/cli/releases/download/v2.83.0/gh_2.83.0_linux_amd64.tar.gz",
+        "sha256": "a5cf6cdb40fc67751adf561126b3314044779cea81ba4f254fbe8e9a69f1676f"
+      },
+      "linux/arm64": {
+        "url": "https://github.com/cli/cli/releases/download/v2.83.0/gh_2.83.0_linux_arm64.tar.gz",
+        "sha256": "12311e320d4cfdb54d7fa2d58cd1e3a2ccb4c12e1c3abb32b0a2e48bd0f991bf"
+      }
+    }
+  }
+}

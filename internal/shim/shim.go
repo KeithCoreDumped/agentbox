@@ -20,10 +20,12 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/grokbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/logging"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
+
 	"github.com/KeithCoreDumped/agentbox/internal/routing"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
-	"github.com/KeithCoreDumped/agentbox/internal/version"
+
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 	"golang.org/x/term"
 )
@@ -42,12 +44,9 @@ const (
 
 	// maxShimDepth bounds nested shim invocations (design 01 §4).
 	maxShimDepth = 3
-
-	// GuestCLIDir is where the managed image's CLIs live. docker exec
-	// invokes the real CLI by absolute path so a shim can never be hit
-	// in-container (design 01 §4, 03 §1).
-	GuestCLIDir = "/usr/local/bin"
 )
+
+var refreshManagedRuntime = container.RefreshRuntime
 
 // Run executes a shim invocation: argv[0] is the managed CLI's name and
 // args is the full original argv. It returns the process exit code.
@@ -102,14 +101,7 @@ func Run(role Role, argv []string) int {
 	if decision.Mode == routing.ModeManaged {
 		return managed(name, argv, decision, cwd, roots, cfg)
 	}
-	if decision.Reason == routing.ReasonVersionProbe {
-		// Version probes are answered by the managed image when it is
-		// present locally; only an absent image falls back to the host
-		// (design 01 §8).
-		if code, handled := probeImageVersion(name, argv, cwd, cfg); handled {
-			return code
-		}
-	}
+
 	return passthrough(name, argv, decision, cwd, "")
 }
 
@@ -255,7 +247,21 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			root, workspace.ContainerName(root, profile), err)
 		return exitProvisioning
 	}
-	warnIfImageCLIOutdatesHost(name, cfg.Image.Ref())
+
+	toolTable, report, err := refreshManagedRuntime(*c)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Agentbox: cannot refresh host tools and package configuration: %v\n", err)
+		return exitProvisioning
+	}
+	configWarnings = append(configWarnings, report.Warnings...)
+	tool, ok := toolTable[name]
+	if !ok || tool.Reason != "" || tool.Directory == "" {
+		fmt.Fprintf(os.Stderr, "Agentbox: host %s is unavailable: %s\n", name, tool.Reason)
+		return exitNotFound
+	}
+	if tool.Warning != "" {
+		configWarnings = append(configWarnings, tool.Warning)
+	}
 
 	// -w must use the canonical cwd: only canonical paths exist inside
 	// the container (the workspace is mounted at its canonical path), so
@@ -445,7 +451,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 
 	// Bridge overrides precede the caller's args so an explicit -c or
 	// --model from the caller still wins (design 02 §8.1).
-	cliArgv := append([]string{GuestCLIDir + "/" + name}, bridgeArgs...)
+	cliArgv := append([]string{tool.Guest(name)}, bridgeArgs...)
 	cliArgv = append(cliArgv, injectArgs...)
 	userArgs := argv[1:]
 	if name == "codex" {
@@ -657,119 +663,6 @@ func shimDepth() int {
 	return n
 }
 
-// probeImageVersion implements design 01 §8: a bare `--version`/`-v`
-// probe is answered by `docker run --rm <image> <cli> --version` when the
-// managed image exists locally, so AionCore's detection reports the
-// version a managed session would actually run. stdout and the exit code
-// pass through untouched; the one-line explanation goes to stderr only
-// (AionCore parses stdout's first token).
-//
-// handled=false means the image is verified absent and the caller falls
-// back to host passthrough (rule 3). Docker being unreachable is NOT
-// "absent": silently answering with the host version would let AionCore
-// attach flags the managed CLI does not support, so a check failure is
-// an agentbox error instead. The one exception is a missing docker CLI —
-// without docker agentbox is inert and every call resolves to the host
-// anyway, so the host answer is honest.
-func probeImageVersion(name string, argv []string, cwd string, cfg config.Config) (code int, handled bool) {
-	present, err := container.ImagePresent(cfg.Image.Ref())
-	switch {
-	case errors.Is(err, container.ErrDockerNotFound):
-		return 0, false
-	case err != nil:
-		probeLog(name, argv, cwd, 0, time.Now(), "docker")
-		fmt.Fprintf(os.Stderr, "Agentbox: cannot check managed image %s: %v\n", cfg.Image.Ref(), err)
-		return exitProvisioning, true
-	case !present:
-		return 0, false
-	}
-
-	start := time.Now()
-	runArgv := append([]string{GuestCLIDir + "/" + name}, argv[1:]...)
-	code, runErr := container.RunImage(cfg.Image.Ref(), runArgv, os.Stdout, os.Stderr)
-	if runErr != nil {
-		probeLog(name, argv, cwd, 0, start, "docker")
-		fmt.Fprintf(os.Stderr, "Agentbox: version probe failed: %v\n", runErr)
-		return exitProvisioning, true
-	}
-	fmt.Fprintf(os.Stderr, "agentbox: version reported from managed image %s\n", cfg.Image.Ref())
-	errCat := ""
-	if code != 0 {
-		errCat = "cli"
-	}
-	probeLog(name, argv, cwd, code, start, errCat)
-	return code, true
-}
-
-// probeLog writes the version-probe record (design 04 §4): mode is
-// "managed" because the answer came from the managed image; exitCode is
-// set only when the probe actually ran; errCat is "" or an
-// errorCategory ("docker" for a check/run failure, "cli" for a non-zero
-// in-image exit).
-func probeLog(name string, argv []string, cwd string, code int, start time.Time, errCat string) {
-	e := logging.Event{
-		Event:      "probe",
-		ExecID:     session.NewExecID(),
-		CLI:        name,
-		Mode:       routing.ModeManaged.String(),
-		Reason:     string(routing.ReasonVersionProbe),
-		Cwd:        cwd,
-		ArgShape:   logging.ArgShape(argv[1:]),
-		Argc:       len(argv) - 1,
-		DurationMs: time.Since(start).Milliseconds(),
-	}
-	if errCat != "" {
-		e.ErrorCategory = &errCat
-	} else {
-		e.ExitCode = &code
-	}
-	_ = logging.Append(e)
-}
-
-// markUpdateCheck records that a host-side `<cli> update` just passed
-// through the shim; the next managed invocation re-checks the
-// image-vs-host version constraint (design 01 §§5,8). Best-effort — the
-// marker only gates a warning.
-func markUpdateCheck(name string) {
-	p := paths.UpdateCheckFile(name)
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return
-	}
-	_ = os.WriteFile(p, []byte(time.Now().Format(time.RFC3339)), 0o600)
-}
-
-// warnIfImageCLIOutdatesHost enforces design 01 §8's constraint after a
-// host `update` event: if the managed image's CLI is newer than the host
-// CLI, AionCore's probe would report a version the host cannot serve, so
-// the next managed call warns on stderr. The marker is consumed whether
-// or not the check completes — a skipped check must not re-warn forever.
-func warnIfImageCLIOutdatesHost(name, imageTag string) {
-	marker := paths.UpdateCheckFile(name)
-	if _, err := os.Stat(marker); err != nil {
-		return
-	}
-	defer os.Remove(marker)
-
-	hostBin := ResolveHostCLI(name, os.Getenv("PATH"))
-	if hostBin == "" {
-		return
-	}
-	hostV, err := version.Read(hostBin)
-	if err != nil {
-		return
-	}
-	out, err := container.ImageCLIVersion(imageTag, GuestCLIDir+"/"+name)
-	if err != nil {
-		return
-	}
-	imgV := version.Extract(out)
-	if imgV != "" && version.Compare(imgV, hostV) > 0 {
-		fmt.Fprintf(os.Stderr,
-			"agentbox: managed image %s ships %s %s, newer than host %s %s; update the host CLI or rebuild the image\n",
-			imageTag, name, imgV, name, hostV)
-	}
-}
-
 // passthrough resolves the real host CLI and execs it, per design 01 §3.
 func passthrough(name string, argv []string, d routing.Decision, cwd, configError string) int {
 	self, _ := os.Executable()
@@ -781,14 +674,6 @@ func passthrough(name string, argv []string, d routing.Decision, cwd, configErro
 		// Agentbox prefix, exit 127 (design 01 §3).
 		fmt.Fprintf(os.Stderr, "%s: command not found\n", name)
 		return exitNotFound
-	}
-
-	// A host-side `<cli> update` changes the host version; flag it so the
-	// next managed call re-checks the image-vs-host constraint
-	// (design 01 §§5,8). Marked before exec — the process is replaced and
-	// cannot record anything afterwards.
-	if d.Reason == routing.ReasonHostCommand && firstNonFlagArg(argv[1:]) == "update" {
-		markUpdateCheck(name)
 	}
 
 	cat := ""

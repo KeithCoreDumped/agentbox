@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"golang.org/x/term"
 
@@ -24,11 +25,12 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/grokbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/proxy"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
 	"github.com/KeithCoreDumped/agentbox/internal/shim"
-	versionpkg "github.com/KeithCoreDumped/agentbox/internal/version"
+	"github.com/KeithCoreDumped/agentbox/internal/tools"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -146,14 +148,14 @@ func statusTag(color bool, kind string) string {
 
 // cmdDoctor implements `agentbox doctor` (design 04 §3): docker and the
 // managed image are reachable, the shim dir sits early on PATH, host CLIs
-// resolve to real binaries, image CLIs are not newer than the host's
-// (design 01 §8; reported under Claude/Codex/Grok), Claude and Grok
+// resolve to usable host binaries, Claude and Grok
 // credential env vars are present, the Codex and Grok config bridge inputs
 // are usable, and loopback proxy vars (withheld from sessions) are
 // flagged. Warnings do not fail the check; failures exit 1.
 func cmdDoctor(args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 {
-		fmt.Fprintf(stderr, "Agentbox: doctor takes no arguments\n")
+	fix := len(args) == 1 && args[0] == "--fix"
+	if len(args) > 0 && !fix {
+		fmt.Fprintf(stderr, "Agentbox: doctor accepts only --fix\n")
 		return 2
 	}
 	cfg, cfgErr := config.Load()
@@ -229,6 +231,8 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	d.hostCLI("grok", hostPath["grok"], imagePresent, cfg.Image.Ref())
 	d.grokBridge(cfg)
 
+	d.toolLayer(cfg)
+
 	// 9. Auxiliary config files (design 02 §8.4): configured host files
 	// must be usable; absent ones only warn, like the Codex inputs. The
 	// image wrapper must speak the same protocol or files stay uninstalled.
@@ -288,42 +292,27 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// hostCLI reports the host binary for a managed CLI and whether the
-// image CLI is newer than the host (design 01 §8). Missing host CLIs
-// only warn: managed sessions still run from the image.
-func (d *doctor) hostCLI(name, hostPath string, imagePresent bool, imageTag string) {
+// hostCLI reports the native source used by the tool layer. Image versions
+// no longer constrain host updates.
+func (d *doctor) hostCLI(name, hostPath string, _ bool, _ string) {
 	if hostPath == "" {
-		d.warn("host %s not found on PATH; managed sessions still work, host calls fail", name)
+		d.warn("host %s not found; it is unavailable in managed sessions", name)
 		return
 	}
-	d.ok("host %s resolves to %s", name, hostPath)
-	if !imagePresent {
+	if runtime.GOOS != "linux" {
+		d.ok("host %s resolves to %s; matching Linux artifact is downloaded", name, hostPath)
 		return
 	}
-	hostV, err := versionpkg.Read(hostPath)
+	s, err := tools.Resolve(name, hostPath, runtime.GOARCH)
 	if err != nil {
-		d.warn("cannot read host %s version: %v", name, err)
+		d.warn("host %s cannot be inspected: %v", name, err)
 		return
 	}
-	labels, err := container.ImageLabels(imageTag)
-	out := labels["io.agentbox."+name+".version"]
-	if name == "claude" {
-		out = labels["io.agentbox.claude-code.version"]
-	}
-	if err != nil {
-		d.warn("cannot read image %s version: %v", name, err)
+	if s.Reason != "" {
+		d.warn("host %s unavailable: %s", name, s.Reason)
 		return
 	}
-	imgV := versionpkg.Extract(out)
-	if imgV == "" {
-		d.warn("cannot parse image %s version from %q", name, out)
-		return
-	}
-	if versionpkg.Compare(imgV, hostV) > 0 {
-		d.fail("image %s %s is newer than host %s; update the host CLI (design: image must not lead)", name, imgV, hostV)
-	} else {
-		d.ok("image %s %s <= host %s", name, imgV, hostV)
-	}
+	d.ok("host %s %s from %s", name, s.Version, s.Root)
 }
 
 // claudeCredentials reports whether a Claude credential env var is set
@@ -534,7 +523,7 @@ func (d *doctor) environmentState(cfg config.Config) {
 	sort.Strings(roots)
 	for _, root := range roots {
 		a := container.Evaluate(root, entries[root].Profile, cfg.Image.Ref())
-		if g, err := grants.Load(root, entries[root].Profile); err == nil {
+		if g, err := grants.LoadWithConda(root, entries[root].Profile, container.RecordedCondaPrefix(a.Container)); err == nil {
 			d.ok("%s: expected GPU: %s", root, container.ExpectedGPU(g.GPU))
 		}
 		if a.Container != nil {
@@ -589,7 +578,13 @@ func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool, hostHome 
 		path := grants.FilePath(root, e.Profile)
 		_, statErr := os.Stat(path)
 		fileExists := statErr == nil
-		g, gerr := grants.Load(root, e.Profile)
+		recordedPrefix := ""
+		if c, ok := byID[workspace.ID(root, e.Profile)]; ok {
+			if info, err := pkgcfg.ParseCondaLabel(c.Labels[pkgcfg.CondaLabel]); err == nil && info != nil {
+				recordedPrefix = info.Prefix
+			}
+		}
+		g, gerr := grants.LoadWithConda(root, e.Profile, recordedPrefix)
 		// A Decode failure is reported as a grant failure below.
 		if perm, src, perr := grants.LoadPermission(root, e.Profile); perr == nil {
 			d.ok("workspace %s approval default %s (%s); a starting default that --permission-mode and similar CLI flags override", root, perm, src)
@@ -800,4 +795,101 @@ func hasDefaultWorkspace() bool {
 		}
 	}
 	return false
+}
+
+func (d *doctor) toolLayer(cfg config.Config) {
+	d.begin("Tools and package configuration")
+	d.ok("tool layer %s; XDG paths must be stable across launch methods", paths.ToolsDir())
+	infos, err := container.List()
+	if err != nil {
+		d.warn("cannot inspect managed tool mounts: %v", err)
+	}
+	var conda *pkgcfg.CondaInfo
+	for _, c := range infos {
+		for _, warning := range container.ToolMountWarnings(c) {
+			d.warn("%s: %s", c.Name, warning)
+		}
+		// RunDir tools.json is container-writable: every printed field is sanitized.
+		for name, e := range container.ToolRecords(c) {
+			shown := printable(name)
+			if e.Reason != "" {
+				d.warn("%s %s: %s", c.Name, shown, printable(e.Reason))
+			} else {
+				d.ok("%s %s %s (%s)", c.Name, shown, printable(e.Version), printable(e.Method))
+				if e.Warning != "" {
+					d.warn("%s %s: %s", c.Name, shown, printable(e.Warning))
+				}
+				if e.Method == "copy" {
+					d.warn("%s %s copied locally because hardlinking was unavailable (filesystem or ownership)", c.Name, shown)
+				}
+				if name != "ccstatusline" {
+					for _, rel := range e.Executables {
+						if !strings.Contains(rel, "..") && !filepath.IsAbs(rel) && !strings.Contains(e.Name, "/") && !strings.Contains(e.Directory, "/") && e.Name != ".." && e.Directory != ".." {
+							p := filepath.Join(paths.ToolsDir(), e.Name, e.Directory, rel)
+							if err := tools.CheckGLIBC(p, tools.ImageGLIBC); err != nil {
+								d.fail("%s %s: %s", c.Name, shown, printable(err.Error()))
+							}
+						}
+					}
+				}
+			}
+		}
+		if raw := c.Labels[pkgcfg.CondaLabel]; raw != "" {
+			recorded, e := pkgcfg.ParseCondaLabel(raw)
+			if e != nil {
+				d.fail("%s conda metadata invalid", c.Name)
+			} else {
+				if conda == nil {
+					conda = recorded
+				}
+				if notes, e := pkgcfg.CompareConda(recorded); e != nil {
+					d.fail("%s: %v", c.Name, e)
+				} else {
+					for _, n := range notes {
+						d.warn("%s: %s", c.Name, n)
+					}
+					d.ok("%s conda prefix %s, %d package caches", c.Name, recorded.Prefix, len(recorded.PkgsDirs))
+				}
+			}
+		}
+		if c.Running() {
+			warnings, e := container.ToolShadowWarnings(c)
+			if e != nil {
+				d.warn("%s shadow check: %v", c.Name, e)
+			}
+			for _, w := range warnings {
+				d.fail("%s: %s", c.Name, w)
+			}
+		}
+	}
+	// Source diagnostics are read-only; never regenerate container files from doctor.
+	// Sessions keep the previously generated file for a source listed in Errors.
+	report := pkgcfg.Inspect(pkgcfg.Options{Conda: conda})
+	for _, e := range report.Errors {
+		d.fail("package configuration: %s; sessions keep the previously generated file until it is fixed", e)
+	}
+	for _, p := range report.UVSources {
+		d.ok("uv configuration source %s", p)
+	}
+	for _, p := range report.PipSources {
+		d.ok("pip configuration source %s", p)
+	}
+	for _, w := range report.Warnings {
+		d.warn("%s", w)
+	}
+	for _, k := range report.Omitted {
+		d.ok("package configuration omitted %s", k)
+	}
+	d.ok("uv: private per-workspace cache")
+}
+
+// printable replaces control characters (C0 including ESC, DEL, C1) so
+// container-written text cannot emit terminal escape sequences on the host.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, s)
 }

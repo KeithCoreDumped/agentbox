@@ -1,7 +1,4 @@
-// Package version extracts and compares CLI version strings for the
-// image-vs-host version constraint of design 01 §8: the managed image's
-// CLI must never be newer than the host CLI, or AionCore's probe would
-// make it pass flags the host CLI does not support.
+// Package version extracts and compares host CLI and cached release versions.
 package version
 
 import (

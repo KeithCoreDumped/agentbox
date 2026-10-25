@@ -115,14 +115,6 @@ func LogFile() string {
 	return filepath.Join(StateDir(), "logs", "agentbox.jsonl")
 }
 
-// UpdateCheckFile is StateDir()/update-check-<cli>: a marker the shim
-// writes when a host-side `cli update` passes through it, so the next
-// managed invocation re-verifies the image-vs-host version constraint
-// (design 01 §§5,8).
-func UpdateCheckFile(cli string) string {
-	return filepath.Join(StateDir(), "update-check-"+cli)
-}
-
 // CanonicalDir resolves a directory path to its canonical spelling —
 // symlinks evaluated via the filesystem, then made absolute and clean —
 // so PATH entries can be compared without symlinked aliases slipping
@@ -139,3 +131,11 @@ func CanonicalDir(dir string) string {
 
 func ProxyDir() string  { return filepath.Join(StateDir(), "proxy") }
 func ProxyLock() string { return filepath.Join(LocksDir(), "proxy.lock") }
+
+// ToolsDir is the persistent data root shared read-only with containers.
+func ToolsDir() string {
+	return filepath.Join(xdg("XDG_DATA_HOME", ".local/share"), "agentbox", "tools")
+}
+
+// EmptyDir supplies read-only empty mounts over CLI updater destinations.
+func EmptyDir() string { return filepath.Join(StateDir(), "empty") }

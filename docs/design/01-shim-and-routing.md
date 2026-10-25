@@ -53,15 +53,15 @@ shim 用 symlink 或 hardlink 指向 Agentbox binary(Windows 用 `.exe` 副本)�
 | `AGENTBOX_SHIM_DEPTH` | 每经过一次 shim 加一,超过 3 直接报错退出,防止死循环 |
 | `AGENTBOX_MANAGED=1` | 容器内环境变量;shim 检测到它时无条件 host passthrough |
 
-镜像内的 `claude`、`codex`、`grok` 必须是真实 CLI,不得安装 shim。`docker exec` 使用容器内真实 CLI 的绝对路径。Grok 必须是 native ELF,不得把 `/usr/local/bin/grok` 做成 Node 包装。
+镜像不得安装 `claude`、`codex`、`grok` 或其 shim；它们由只读统一工具层提供。`docker exec` 使用具体版本的绝对路径 `/opt/agentbox/tools/<tool>/<version>-<identity>/bin/<cmd>`（不经 `current`，避免刷新与启动之间被并发发布切换），Grok 为 native ELF。容器终端 PATH 中的 `/run/agentbox/tools/bin/<cmd>` 指向 `/opt/agentbox/tools/<tool>/current/bin/<cmd>`。
 
 `AGENTBOX_MODE` 在 exec 真实 CLI 前从环境中删除,不向下传递;`AGENTBOX_SHIM_DEPTH` 相反——每次经过 shim 时加一并**替换写入**子进程环境(不产生重复变量)。若在进入真实 CLI 前删除该计数,每层 shim 看到的都是 0,递归护栏永远无法触发;传播后,一旦 shim 意外再次命中自身(如布局被破坏、存在 agentbox 副本),嵌套调用在超过 3 层时报错退出。
 
 ## 5. Host CLI 更新
 
-`claude update`、`brew upgrade`、`npm update` 必须正常工作。Agentbox 不实现任何 host-side updater。经过 shim 的 `claude update` 走 host passthrough,可记录一条更新事件。
+`claude update`、`brew upgrade`、`npm update` 必须正常工作。Agentbox 不实现任何 host-side updater。经过 shim 的 `claude update` 走 host passthrough。
 
-Host CLI 与镜像内 CLI 是两个独立生命周期,版本约束见第 8 节。
+每次 managed 调用前将宿主当前 CLI 刷新到工具层；宿主升级不触发容器重建。容器内安装目标被只读空挂载覆盖，更新应在宿主完成。
 
 ## 6. Routing 判定
 
@@ -83,7 +83,7 @@ shim 收到调用后按以下顺序决定,命中即停止:
 | 调用 | 行为 |
 |---|---|
 | canonical cwd 不命中 managed root,且不是版本探测 | host passthrough,不读取配置。Agentbox 配置错误不应波及未 manage 的目录 |
-| 版本探测(第 8 节) | 无法确定镜像,按"镜像不存在"处理:host passthrough,日志记录配置错误。探测失败会让 AionUI 把 CLI 判为不可用,而此时 managed 会话本来就会失败并给出原因 |
+| 版本探测(第 8 节) | 始终 host passthrough；配置错误只记日志，不阻断宿主版本探测 |
 | cwd 命中 managed root,或 `AGENTBOX_MODE=managed` | 以退出码 95 失败,stderr 输出配置错误与 `agentbox logs` 提示(`03` 第 5 节),包括本应命中 host-management 白名单的调用——白名单本身来自无效配置 |
 
 因此 routing 先做不依赖配置的判定(第 1、2 步与 managed root 匹配),只有结果可能是 managed 或版本探测时才加载配置。
@@ -126,24 +126,6 @@ Agentbox 不伪造任何 capability 输出。
 
 ## 8. 版本探测规则
 
-所有 workspace 共用一个镜像,镜像内 CLI 版本由 digest 冻结(见 `02`)。AionCore 用探测到的版本决定向会话追加哪些 flag,因此探测结果必须与真实执行环境一致。
+`--version` / `-v` 始终 host passthrough，不查询 Docker 或创建容器。managed 会话使用宿主当前版本的 CLI：Linux 硬链接宿主安装，macOS 下载同版本 Linux 产物（ccstatusline 在两种宿主上都复用宿主安装）。宿主不存在或安装布局不受支持的 CLI 在容器内也不可用，由 doctor 报告。
 
-规则:
-
-1. 收到版本探测且镜像已在本地存在时,执行
-   ```text
-   docker run --rm <image> <real cli> --version
-   ```
-   stdout 与 exit code 原样透传;
-2. 同时向 **stderr** 输出一行说明:
-   ```text
-   agentbox: version reported from managed image <tag>
-   ```
-   AionCore 成功路径不读 stderr,但会把 stdout 第一行原样显示在 UI 上并解析第一个 token,因此说明行绝不能进 stdout;
-3. 镜像不存在时退回 host passthrough,并写日志;`agentbox doctor` 提示先 `agentbox image pull`。
-
-安全性依据:探测答镜像版本时,managed 会话的上报版本等于实际版本;宿主会话只会比冻结的镜像新,AionCore 最多省略新 flag,不会传入不支持的 flag。
-
-约束:**镜像内 CLI 不得比宿主 CLI 新**。`doctor` 检查该约束,`claude update` 事件后的下一次 managed 调用可在 stderr 提示。
-
-终端用户若要看宿主版本,使用 `agentbox doctor` 或 `AGENTBOX_MODE=host claude --version`。
+因此不再比较镜像 CLI 与宿主版本，也不保留“镜像内 CLI 不得比宿主新”的约束。工具层刷新、PATH 链接和发布时替换（只保留当前与上一个版本）见 [统一工具层计划](../plans/261025-unified-tool-layer.md)。

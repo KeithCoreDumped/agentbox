@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
@@ -73,12 +76,18 @@ exit 0
 	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(docker), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	fixture := filepath.Join(t.TempDir(), "fixture")
+	cmd := exec.Command("cc", "-x", "c", "-", "-o", fixture)
+	cmd.Stdin = strings.NewReader(fmt.Sprintf("#include <stdio.h>\nint main(void){puts(%q);return 0;}\n", cliVersion))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("compile native CLI fixture: %v: %s", err, out)
+	}
 	for _, name := range []string{"claude", "codex", "grok"} {
-		cli := fmt.Sprintf("#!/bin/sh\necho '%s'\n", cliVersion)
-		if err := os.WriteFile(filepath.Join(binDir, name), []byte(cli), 0o755); err != nil {
+		if err := os.Link(fixture, filepath.Join(binDir, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
+
 	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+binDir)
 }
 
@@ -105,14 +114,14 @@ func TestDoctorHealthy(t *testing.T) {
 		"Docker\n  [ok]   server version",
 		"Image\n  [ok]   ghcr.io/keithcoredumped/agentbox-base:dev present",
 		"PATH\n  [ok]   shim dir",
-		"Claude\n  [ok]   host claude resolves",
-		"[ok]   image claude 2.0.5 <= host 2.0.5",
+		"Claude\n  [ok]   host claude 2.0.5 from",
+
 		"[ok]   ANTHROPIC_AUTH_TOKEN set",
-		"Codex\n  [ok]   host codex resolves",
-		"[ok]   image codex 2.0.5 <= host 2.0.5",
+		"Codex\n  [ok]   host codex 2.0.5 from",
+
 		"[ok]   credential source: env",
-		"Grok\n  [ok]   host grok resolves",
-		"[ok]   image grok 2.0.5 <= host 2.0.5",
+		"Grok\n  [ok]   host grok 2.0.5 from",
+
 		"Files\n",
 		"[ok]   image helper compatible",
 	} {
@@ -318,24 +327,14 @@ func TestDoctorShimDirMissing(t *testing.T) {
 	}
 }
 
-func TestDoctorImageNewerThanHostFails(t *testing.T) {
+func TestDoctorImageVersionsDoNotConstrainHost(t *testing.T) {
 	setupDoctor(t, "2.0.5 (Claude Code)", "9.9.9 (Claude Code)", false)
-
 	var out bytes.Buffer
-	code := Run([]string{"doctor"}, &out, &out)
-	if code != 1 {
-		t.Fatalf("doctor exit = %d, want 1:\n%s", code, out.String())
+	if code := Run([]string{"doctor"}, &out, &out); code != 0 {
+		t.Fatalf("doctor code=%d: %s", code, out.String())
 	}
-	got := out.String()
-	if !strings.Contains(got, "newer than host") {
-		t.Fatalf("want version-constraint failure:\n%s", got)
-	}
-	claude := got[strings.Index(got, "Claude\n"):]
-	if i := strings.Index(claude, "\n\n"); i >= 0 {
-		claude = claude[:i]
-	}
-	if !strings.Contains(claude, "[fail] image claude") {
-		t.Fatalf("image-vs-host version belongs under Claude:\n%s", got)
+	if strings.Contains(out.String(), "newer than host") {
+		t.Fatalf("obsolete image version constraint: %s", out.String())
 	}
 }
 
@@ -859,5 +858,50 @@ func TestGlibcNewer(t *testing.T) {
 		if got := glibcNewer(tc.host, tc.image); got != tc.want {
 			t.Errorf("glibcNewer(%q, %q) = %v, want %v", tc.host, tc.image, got, tc.want)
 		}
+	}
+}
+
+func TestDoctorSanitizesContainerToolRecords(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	dockerDir := t.TempDir()
+	stub := `#!/bin/sh
+case "$1" in
+  ps) printf 'cid123\n' ;;
+  inspect) printf '%s\n' '[{"Id":"cid123","Name":"/agentbox-x","State":{"Status":"exited"},"Config":{"Labels":{"agentbox.managed":"true"}}}]' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dockerDir)
+	run := paths.RunDir("agentbox-x")
+	if err := os.MkdirAll(run, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The container controls tools.json in its RunDir.
+	records := `{"gh":{"name":"gh","reason":"bad\u001b]52;c;Zm9v\u0007\u009b31m"},"x\u001b[2Jy":{"name":"x","version":"1\u007f","method":"copy","warning":"w\r\n\u001b[1Afake [ok]"}}`
+	if err := os.WriteFile(filepath.Join(run, "tools.json"), []byte(records), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	d := &doctor{out: &out}
+	d.toolLayer(config.Config{})
+	got := out.String()
+	if strings.ContainsAny(got, "\x1b\x07\x7f\r\u009b") {
+		t.Fatalf("control characters reached the terminal: %q", got)
+	}
+	for _, want := range []string{"gh: bad?]52;c;Zm9v??31m", "x?[2Jy 1? (copy)", "w???[1Afake [ok]"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+}
+
+func TestPrintable(t *testing.T) {
+	if got := printable("a\x00\tb\x1b[31mc\x7f\u0085dé"); got != "a??b?[31mc??dé" {
+		t.Fatalf("%q", got)
 	}
 }

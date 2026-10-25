@@ -31,6 +31,10 @@ workspace = %q
 # Share all NVIDIA GPUs, without reservations or memory/compute quotas.
 # Changes require agentbox upgrade. Keep this key before every table.
 # gpu = true
+
+# Read-only host conda and package caches (Linux only). Base and prefix env
+# files are visible; host .condarc credentials are included. Keep before tables.
+# conda = true
 `
 	}
 	s += `

@@ -17,8 +17,13 @@
     locks/<workspace-id>.maintain.lock   会话共享 / 维护独占
     environments/<workspace-id>.json     active generation、已应用 revision 与 helper 协议，schema 2
     release/manifest.json                缓存的 GHCR 环境 manifest
+    empty/                               CLI 更新器目标上只读空挂载的源
+    tools/versions/                      宿主工具 --version 结果,按源身份缓存
     run/<container>/            bind mount 到容器 /run/agentbox
         container.json
+        tools.json                            本次刷新选中的工具版本与来源,供 doctor 读取
+        tools/bin/<cmd>                       容器 PATH 软链接 -> /opt/agentbox/tools/<tool>/current/bin/<cmd>
+        config/{uv.toml,pip.conf,condarc}     宿主生成的包管理器配置(Linux)
         gpu-driver                            GPU 容器最近一次启动的宿主驱动版本首行;读取失败删除
         grants.json                           create 时的 grant(含 GPU 开关)与挂载源 (dev, inode),供 doctor 比对(02 §15.4)
         reaper.lock
@@ -40,6 +45,10 @@
         keeper.log[.1]         4 MiB 轮转
     logs/
         agentbox.jsonl
+
+~/.local/share/agentbox/tools/   统一工具层,只读挂载到容器 /opt/agentbox/tools
+    <tool>/<version>-<identity>/  版本目录,入口为 bin/<cmd>
+    <tool>/current                -> 当前版本;只保留当前与上一个版本
 
 ~/.local/lib/agentbox/bin/      私有 shim 目录
 ~/.local/bin/agentbox           主 executable
@@ -92,7 +101,7 @@ agentbox home list|export|import|rm|backup|restore
 
 配置无效时(第 3.2 节),`start`、`exec`、`upgrade`、`upgrade`、`image`、`home export|import|backup|restore` 以退出码 95 失败;`list`、`status`、`status --details`、`doctor`、`config`、`logs`、`stop`、`rm`、`manage`、`unmanage`、`home list` 报告错误但照常运行,保证用户能在配置损坏时排查与修复。
 
-`doctor` 至少检查:`config check` 的全部项目、docker 可用、镜像存在、镜像 CLI 版本不比宿主新、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需凭据环境变量是否存在(`ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`)、当前环境下的 Codex 凭据来源(`02` 第 8.1 节:报告 `env` 或 `host`;`host` 为 warning,因为 managed 会话会共用宿主 Codex 登录;只设置 `AGENTBOX_CODEX_BASE_URL` / `AGENTBOX_CODEX_API_KEY` 其中之一时 fail 并指出缺失的变量名;`host` 来源下检查所选 provider 可解析出合法 endpoint、`auth.json` 为可安全读取且受支持的 API-key schema;`env` 来源下不因 `auth.json` 缺失或不受支持而 fail)、Grok 所需凭据环境变量是否存在(`02` 第 8.5 节:当前 shell 无 `XAI_API_KEY` 时 warning,Claude-only 机器不因此 fail;设置了 `GROK_CONFIG` / `GROK_CONFIG_PATH` 时 warning,只列变量名;宿主 `~/.grok/config.toml` 可解析并列出投影键名,不含值;宿主 status line 配置可解析)、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被丢弃的键(只列键名)、宿主 `statusLine` 配置可解析、`[[session.files]]` 的必需宿主文件存在且可读、镜像 label 中 helper 协议与 CLI 要求一致（不启动容器探测）、workspace grant 各项(`02` 第 15.6 节,含生效审批默认 `full` / `ask`)、HOME 卷标签与 layout、旧容器 `legacy-shared-home`、active 容器 hostname 与推导值不一致(`stale-hostname`,warning,随下一次必要的新代创建应用)、HOME 孤立目录由 `home list` 检查，以及 `docker volume prune --all` 风险。输出按节分组,节内为 `[ok]` / `[warn]` / `[fail]` 行,末尾给出计数摘要。检查不得输出 key、`auth.json` 原文、endpoint、对话内容或任何环境变量值。
+`doctor` 至少检查:`config check` 的全部项目、docker 可用、镜像存在、各容器工具层来源/退回警告/glibc 要求/影子安装(影子安装为 fail,不阻止会话)与包管理器配置来源、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需凭据环境变量是否存在(`ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`)、当前环境下的 Codex 凭据来源(`02` 第 8.1 节:报告 `env` 或 `host`;`host` 为 warning,因为 managed 会话会共用宿主 Codex 登录;只设置 `AGENTBOX_CODEX_BASE_URL` / `AGENTBOX_CODEX_API_KEY` 其中之一时 fail 并指出缺失的变量名;`host` 来源下检查所选 provider 可解析出合法 endpoint、`auth.json` 为可安全读取且受支持的 API-key schema;`env` 来源下不因 `auth.json` 缺失或不受支持而 fail)、Grok 所需凭据环境变量是否存在(`02` 第 8.5 节:当前 shell 无 `XAI_API_KEY` 时 warning,Claude-only 机器不因此 fail;设置了 `GROK_CONFIG` / `GROK_CONFIG_PATH` 时 warning,只列变量名;宿主 `~/.grok/config.toml` 可解析并列出投影键名,不含值;宿主 status line 配置可解析)、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被丢弃的键(只列键名)、宿主 `statusLine` 配置可解析、`[[session.files]]` 的必需宿主文件存在且可读、镜像 label 中 helper 协议与 CLI 要求一致（不启动容器探测）、workspace grant 各项(`02` 第 15.6 节,含生效审批默认 `full` / `ask`)、HOME 卷标签与 layout、旧容器 `legacy-shared-home`、active 容器 hostname 与推导值不一致(`stale-hostname`,warning,随下一次必要的新代创建应用)、HOME 孤立目录由 `home list` 检查，以及 `docker volume prune --all` 风险。输出按节分组,节内为 `[ok]` / `[warn]` / `[fail]` 行,末尾给出计数摘要。检查不得输出 key、`auth.json` 原文、endpoint、对话内容或任何环境变量值。
 
 第一阶段只实现实际需要的子集。未来可增加 `profile`。grant 以手写文件维护(`02` 第 15 节),不提供编辑子命令;`status --details` 显示 grant 文件路径与生效摘要、文件中的 `permission` 与生效审批默认(`02` 第 8.6 节),以及 HOME 卷名、子路径、布局与 prune 风险;`list` 的 stale 原因包含 image、profile、grant 与 HOME(`stale-grant` / `grant-error` / `legacy-shared-home` / `home-error` / `home-orphan`)。改 `permission` 不会变成 `stale-grant`。旧的 `agentbox-home-<profile>` 数据不迁移;旧容器重建后旧历史不会出现在新容器,旧卷按计划文档第 5 节显式清理。`home export` / `rm` 支持 `--id ID` 处理孤立目录,`home import` 针对单个 workspace ID,冲突时可显式 `--replace --id ID` 整目录替换,不合并;`home backup` / `restore` 针对整卷,整卷恢复遇到已有 `homes/<id>` 仍拒绝覆盖。
 

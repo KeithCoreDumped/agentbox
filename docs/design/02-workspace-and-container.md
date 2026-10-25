@@ -73,17 +73,17 @@ docker ps -a --filter label=agentbox.workspace-id=<id> --format '{{json .}}'
 ## 5. Managed image
 
 * **所有 workspace 共用一个镜像**;
-* 镜像基于 Debian trixie 的 `node:22-trixie-slim`,由仓库内 `image/Dockerfile` 定义,包含 Claude Code、Codex CLI、Grok native CLI(安装为 `/usr/local/bin/grok` ELF,不用 npm 包装)、statusLine 工具 `ccstatusline`、`agentbox-exec` wrapper、`tini`(经 `--init` 使用)、`sudo`,以及网络(curl/wget/jq)、搜索(ripgrep/fd)、压缩、Python + uv、构建(build-essential)与 GitHub CLI(`gh`)等基础开发工具。不含 bubblewrap / socat,不支持容器内嵌套沙箱;
+* 镜像基于 Debian trixie 的 `node:22-trixie-slim`，保留 Node、Python、系统开发工具、`agentbox-exec`、tini 与 sudo；CLI、ccstatusline、uv/uvx 和 gh 由宿主统一工具层提供，不再安装进镜像。
 * 镜像与宿主 CPU 架构一致:多架构 manifest 按宿主平台自动选取 amd64 或 arm64,不支持跨架构模拟运行;
 * 镜像由 CI 构建并发布到 GHCR 公开包 `ghcr.io/<owner>/agentbox-base`:linux/amd64 与 linux/arm64 各在原生 runner 上构建,再合并为多架构 index;`make image` 可本地构建同 tag 产物,`DEBIAN_MIRROR=<host>` 可指定 Debian 镜像源(写入镜像 apt 源,CI 产物保持官方源);
-* 组件版本统一不钉:Claude Code、Codex CLI、Grok、ccstatusline、gh、uv 均由 `image/resolve-versions.sh` 在构建时解析上游最新版(CI 与 `make image` 共用),作为 build-arg 显式传入,两架构使用同一版本,并写入镜像 label `io.agentbox.<组件>.version`。Grok 以主包 `@xai-official/grok` 的版本为准(平台包的 `latest` tag 滞后);gh 取官方 apt 源当前提供的版本(该源只保留最新版)。本地 `make image` 可用 `CLAUDE_CODE_VERSION` / `CODEX_VERSION` / `GROK_VERSION` / `CCSTATUSLINE_VERSION` / `GH_VERSION` / `UV_VERSION` 覆盖单个组件;
-* 每个 CLI、uv 与 `agentbox-exec` 各占独立镜像层(`COPY --link`),单个组件更新只产生一个新层,`image update` 只需拉取该层;
+* CLI 版本跟随宿主，日常工具缺失时使用 release manifest `tools` 中固定的版本、GitHub release 平台产物及 SHA256；表来源为 `environment/tools.json`，由 `make tools-pin` 生成、CI 下载校验。macOS 下载 Linux 产物，Linux 优先硬链接宿主安装；ccstatusline 是与平台无关的单文件 JS，两种宿主都复用宿主安装，不下载；Linux 宿主与镜像架构不一致时创建容器报错。下载只用显式 `tools.mirrors` 与代理环境变量。
+* 工具层根目录按一次性创建参数只读挂载到 `/opt/agentbox/tools`；工具升级只发布新的版本子目录并原子切换 `<tool>/current`，每个工具保留当前与上一个版本，RunDir 软链接经 `current` 指向工具，不要求重建。单个工具准备失败时退回已发布版本并警告，不阻止容器启动。镜像更新只更新运行环境与 helper。
 * 镜像层使用 zstd 压缩,拉取要求 Docker ≥ 23 或 containerd ≥ 1.5;
 * 当前镜像 tag 与 digest 记录在 `config.toml`,创建容器时写入 label;
 * 发布镜像带 `compat_epoch` 与 `revision`(GHCR 环境 manifest 绑定 digest、组件版本与 migration 链)。同一 epoch 内用 `agentbox upgrade` 在现有容器中跑 migration,不重建;epoch 变化需 `agentbox upgrade --rebuild`,旧代保留供 rollback。本地构建没有 revision,显示 `unversioned`;
 * `agentbox image pull` 只拉取发布镜像和 manifest,不改变现有容器;`agentbox list` / `status` 用已应用 epoch/revision 判断升级类型,不以旧 base digest 单独要求重建;
 * `agentbox image pull` 预热镜像;首个会话若需拉取镜像,向 stderr 输出进度;
-* 约束:镜像内 CLI 不得比宿主 CLI 新(见 `01` 第 8 节)。
+* `--version` 探测始终走宿主；版本一致性由统一工具层保证，见 `01` 第 8 节。
 
 ## 6. 容器创建参数
 
@@ -337,7 +337,7 @@ permission_mode = "always-approve"
 
 #### argv
 
-managed 的 `cliArgv` 是 `/usr/local/bin/grok` + 调用者 argv,原样透传。Agentbox 不解析 Grok 的选项、不定位子命令、不插入 `--always-approve` / `--permission-mode` / `--sandbox` 等 flag;用户 `--model` 与 `--permission-mode` 按 CLI 优先于 config.toml 的规则覆盖投影与生成块。
+managed 的 `cliArgv` 是工具层内 Grok ELF 的绝对路径 + 调用者 argv,原样透传。Agentbox 不解析 Grok 的选项、不定位子命令、不插入 `--always-approve` / `--permission-mode` / `--sandbox` 等 flag;用户 `--model` 与 `--permission-mode` 按 CLI 优先于 config.toml 的规则覆盖投影与生成块。
 
 以下调用在 managed 会话中不受支持,不拦截,由 grok 在容器内自然失败:
 

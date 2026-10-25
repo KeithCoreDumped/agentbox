@@ -39,7 +39,7 @@ AionCore 通过 `Command::current_dir` 把 session workspace 设为 CLI 的 cwd,
 * 三者成功路径都不读 stderr,非空 stderr 不判失败;
 * 探测失败或解析不出时,门控回退为保守(省略新 flag),会话照常启动。
 
-由此得出 `01` 第 8 节的规则:stdout 原样透传镜像 CLI 的版本输出,说明行只放 stderr。
+由此得出 `01` 第 8 节的规则:stdout 原样透传 CLI 的版本输出(现为宿主 CLI,host passthrough),说明行只放 stderr。
 
 ## 5. 取消与进程清理
 

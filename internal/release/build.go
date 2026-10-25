@@ -15,6 +15,7 @@ type BuildInput struct {
 	Revision     int
 	FromRevision int // last published revision; 0 for the first of an epoch
 	Images       map[string]ImageArch
+	Tools        map[string]Tool
 	Components   map[string]Component
 	Prev         *Manifest
 	// DefinitionsDir is environment/migrations: default.json plus e<epoch>/*.json.
@@ -47,6 +48,13 @@ func Build(in BuildInput) (*Manifest, error) {
 		components = map[string]Component{}
 	}
 
+	tools := in.Tools
+	if tools == nil {
+		tools = DefaultTools()
+	}
+	if err := ValidateTools(tools); err != nil {
+		return nil, err
+	}
 	defs, err := loadDefinitions(in.DefinitionsDir, in.Epoch)
 	if err != nil {
 		return nil, err
@@ -102,6 +110,13 @@ func Build(in BuildInput) (*Manifest, error) {
 	for plat, img := range images {
 		checksums["images/"+plat] = img.Digest
 	}
+	for name, t := range tools {
+		raw, err := json.Marshal(t)
+		if err != nil {
+			return nil, err
+		}
+		checksums["tool:"+name] = ChecksumBytes(raw)
+	}
 	for _, m := range chain {
 		raw, err := json.Marshal(m)
 		if err != nil {
@@ -116,6 +131,7 @@ func Build(in BuildInput) (*Manifest, error) {
 		Revision:      in.Revision,
 		Images:        images,
 		Components:    components,
+		Tools:         tools,
 		Migrations:    chain,
 		Checksums:     checksums,
 	}, nil

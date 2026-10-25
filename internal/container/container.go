@@ -29,8 +29,10 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/metadata"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/release"
+	"github.com/KeithCoreDumped/agentbox/internal/tools"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -473,6 +475,9 @@ func liveMounts(live []inspectLiveMount, host []inspectMount) []LiveMount {
 func runDocker(args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd := exec.Command(dockerBin, args...)
+	if len(args) > 0 && args[0] == "create" {
+		cmd.Env = withoutCondaRC(os.Environ())
+	}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -616,7 +621,8 @@ func prepareCreate(root, profile, imageTag string, progress io.Writer) (grants.G
 	if err := checkWorkspaceDaemon(root, profile); err != nil {
 		return grants.Grant{}, err
 	}
-	g, err := grants.Load(root, profile)
+	current, _ := Find(workspace.ID(root, profile))
+	g, err := grants.LoadWithConda(root, profile, recordedCondaPrefix(current))
 	if err != nil {
 		return grants.Grant{}, fmt.Errorf("workspace grant: %w", err)
 	}
@@ -646,6 +652,8 @@ type createOpts struct {
 	BaseImage      string
 	BaseDigest     string
 	HelperProtocol int
+	Conda          *pkgcfg.CondaInfo
+	ToolArch       string
 }
 
 func createFirst(root, profile, id, imageTag string, g grants.Grant, st *envstate.File, progress io.Writer) (*Info, bool, error) {
@@ -767,6 +775,28 @@ func createGeneration(o createOpts, progress io.Writer) (*Info, error) {
 // Network topology and container attachment are one transaction with respect
 // to proxy maintenance. Release before finishGeneration takes the start lock.
 func createWorkspaceContainer(o *createOpts) error {
+	// Tools are selected for the image architecture: downloaded on macOS,
+	// hardlinked from the host on Linux, where both must therefore match.
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		arch, err := imageArchitecture(o.ImageTag)
+		if err != nil {
+			return err
+		}
+		if runtime.GOOS == "linux" && arch != runtime.GOARCH {
+			return fmt.Errorf("heterogeneous image arch unsupported: image is linux/%s but the host is linux/%s", arch, runtime.GOARCH)
+		}
+		o.ToolArch = arch
+	}
+	if err := tools.EnsureRoots(); err != nil {
+		return err
+	}
+	if o.Grant.Conda {
+		info, err := detectConda(o.Grant, o.Root, o.RunDir, o.Home)
+		if err != nil {
+			return err
+		}
+		o.Conda = info
+	}
 	if o.Grant.Network == "proxy" {
 		unlock, err := fslock.Lock(paths.ProxyLock())
 		if err != nil {
@@ -818,6 +848,13 @@ func finishGeneration(o createOpts, progress io.Writer) (*Info, error) {
 // make it active. Never remove a mismatched container by name: it may
 // belong to another workspace or to a user.
 func validateCandidate(c Info, o createOpts) error {
+	if o.Grant.Conda && o.Conda == nil {
+		info, err := pkgcfg.ParseCondaLabel(c.Labels[pkgcfg.CondaLabel])
+		if err != nil {
+			return err
+		}
+		o.Conda = info
+	}
 	bad := func(why string) error {
 		return fmt.Errorf("candidate container %s does not match requested generation: %s", c.Name, why)
 	}
@@ -862,6 +899,18 @@ func validateCandidate(c Info, o createOpts) error {
 			return bad("missing bind mount " + want.Source + " -> " + want.Target)
 		}
 	}
+	for _, want := range toolMounts(o.Home) {
+		found := false
+		for _, got := range c.HostMounts {
+			if got.Type == want.Type && got.Source == want.Source && got.Target == want.Destination && got.ReadOnly {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return bad("missing readonly tool/update mount " + want.Destination)
+		}
+	}
 	for _, grant := range o.Grant.Mounts {
 		found := false
 		for _, got := range c.HostMounts {
@@ -873,6 +922,25 @@ func validateCandidate(c Info, o createOpts) error {
 		if !found {
 			return bad("missing grant mount " + grant.Path)
 		}
+	}
+	if o.Grant.Conda {
+		if o.Conda == nil {
+			return bad("missing conda metadata")
+		}
+		for _, want := range o.Conda.Mounts {
+			found := false
+			for _, got := range c.HostMounts {
+				if got.Type == "bind" && got.Source == want.Path && got.Target == want.Path && got.ReadOnly {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return bad("missing readonly conda mount " + want.Path)
+			}
+		}
+	} else if c.Labels[pkgcfg.CondaLabel] != "" {
+		return bad("unexpected conda metadata")
 	}
 	for _, got := range c.HostMounts {
 		if got.Type == "volume" && got.Source == homes.VolumeName && got.Target == o.Home {
@@ -890,7 +958,14 @@ func validateCandidate(c Info, o createOpts) error {
 		if o.Grant.Network == "proxy" && got.Source == filepath.Join(o.RunDir, "resolv.conf") && got.Target == "/etc/resolv.conf" && got.ReadOnly {
 			continue
 		}
-		allowed := false
+		allowed := internalToolMount(LiveMount{Type: got.Type, Source: got.Source, Destination: got.Target, Mode: map[bool]string{true: "ro", false: ""}[got.ReadOnly]}, o.Home)
+		if o.Conda != nil {
+			for _, m := range o.Conda.Mounts {
+				if got.Source == m.Path && got.Target == m.Path && got.ReadOnly {
+					allowed = true
+				}
+			}
+		}
 		for _, grant := range o.Grant.Mounts {
 			if got.Source == grant.Path && got.Target == grant.Path && got.ReadOnly == (grant.Mode == grants.MountModeRO) {
 				allowed = true
@@ -1023,6 +1098,8 @@ func createArgs(o createOpts) ([]string, error) {
 	}
 	labels := [][2]string{
 		{LabelManaged, "true"},
+		{pkgcfg.CondaLabel, ""},
+		{"agentbox.tool-arch", toolArch(o.ToolArch)},
 		{LabelHelperProtocol, strconv.Itoa(o.HelperProtocol)},
 		{LabelSchema, SchemaV2},
 		{LabelWorkspace, o.Root},
@@ -1072,6 +1149,16 @@ func createArgs(o createOpts) ([]string, error) {
 			spec += ":ro"
 		}
 		args = append(args, "-v", spec)
+	}
+	args = append(args, "--mount", "type=bind,src="+paths.ToolsDir()+",dst="+tools.GuestRoot+",readonly")
+	for _, sub := range []string{".local/share/claude", ".codex/packages", ".grok/downloads"} {
+		args = append(args, "--mount", "type=bind,src="+paths.EmptyDir()+",dst="+filepath.Join(o.Home, sub)+",readonly")
+	}
+	args = append(args, "-e", "PATH="+tools.GuestBin+":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	if o.Conda != nil {
+		args = append(args, o.Conda.DockerArgs()...)
+	} else {
+		args = append(args, "--env", "CONDARC")
 	}
 	for _, d := range o.Grant.Devices {
 		args = append(args, "--device", d.Path)
@@ -1193,46 +1280,6 @@ func pullImage(w io.Writer, args ...string) error {
 		return dockerError(err, stderr.String())
 	}
 	return nil
-}
-
-// RunImage executes `docker run --rm <image> <argv...>` with stdout and
-// stderr passed straight through, and returns the in-container command's
-// exit code. Used by the version probe (design 01 §8): the run is
-// ephemeral and must never leave a container behind — hence --rm.
-// A non-nil error means docker itself failed — the client could not
-// start, or it exited 125/126/127 with docker-flavored stderr — so the
-// in-container command never ran (design 03 §3).
-func RunImage(image string, argv []string, stdout, stderr io.Writer) (int, error) {
-	args := append([]string{"run", "--rm", image}, argv...)
-	var errHead SampleWriter
-	cmd := exec.Command(dockerBin, args...)
-	cmd.Stdout = stdout
-	cmd.Stderr = io.MultiWriter(stderr, &errHead)
-	if err := cmd.Run(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			if cause := DockerExitCause(exitErr.ExitCode(), errHead.String(), ""); cause != "" {
-				return 0, errors.New("docker: " + cause)
-			}
-			return exitErr.ExitCode(), nil
-		}
-		return 0, dockerError(err, "")
-	}
-	return 0, nil
-}
-
-// ImageCLIVersion returns the stdout of `<cliPath> --version` run in a
-// throwaway container. Used by `agentbox doctor` and the post-update
-// version check (design 01 §8).
-func ImageCLIVersion(image, cliPath string) (string, error) {
-	var stdout, stderr bytes.Buffer
-	cmd := exec.Command(dockerBin, "run", "--rm", image, cliPath, "--version")
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", dockerError(err, stderr.String())
-	}
-	return strings.TrimSpace(stdout.String()), nil
 }
 
 // wrapperUsageExit is agentbox-exec's exit code for an unrecognised
@@ -1608,4 +1655,17 @@ func checkWorkspaceDaemon(root, profile string) error {
 		return fmt.Errorf("workspace grant: %w", err)
 	}
 	return checkRootlessNetwork(network)
+}
+
+// A bare Docker --env CONDARC unsets image-inherited state only when the
+// variable is absent in the Docker client. Conda is an explicit grant, so host
+// CONDARC must never override either that unset or the generated grant config.
+func withoutCondaRC(environ []string) []string {
+	out := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		if kv != "CONDARC" && !strings.HasPrefix(kv, "CONDARC=") {
+			out = append(out, kv)
+		}
+	}
+	return out
 }

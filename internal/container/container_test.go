@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -20,7 +21,9 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/tools"
 
 	"github.com/KeithCoreDumped/agentbox/internal/release"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
@@ -28,9 +31,13 @@ import (
 
 // fakeDocker installs a stub `docker` script for the duration of the test.
 func fakeDocker(t *testing.T, script string) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	oldRefresh := refreshRunTools
+	refreshRunTools = func(Info) (map[string]tools.Entry, pkgcfg.Report, error) { return nil, pkgcfg.Report{}, nil }
+	t.Cleanup(func() { refreshRunTools = oldRefresh })
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "docker")
-	script = strings.Replace(script, "#!/bin/sh", "#!/bin/sh\nif [ \"$1\" = info ] && [ \"$3\" = '{{json .SecurityOptions}}' ]; then printf '[]\\n'; exit 0; fi", 1)
+	script = strings.Replace(script, "#!/bin/sh", "#!/bin/sh\nif [ \"$1\" = info ] && [ \"$3\" = '{{json .SecurityOptions}}' ]; then printf '[]\\n'; exit 0; fi\nif [ \"$1\" = image ] && [ \"$4\" = '{{.Architecture}}' ]; then echo "+runtime.GOARCH+"; exit 0; fi", 1)
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -266,6 +273,10 @@ for i, arg in enumerate(args):
     if arg == '--label':
         key, value = args[i+1].split('=', 1)
         labels[key] = value
+    if arg == '--mount':
+        opts=dict(x.split('=',1) if '=' in x else (x,'true') for x in args[i+1].split(','))
+        if opts.get('type') == 'bind':
+            mounts.append({'Type':'bind','Source':opts.get('src',opts.get('source')),'Target':opts.get('dst',opts.get('target')),'ReadOnly':'readonly' in opts})
     if arg == '-v':
         parts = args[i+1].split(':')
         mounts.append({'Type':'bind', 'Source':parts[0], 'Target':parts[1], 'ReadOnly':len(parts)>2 and parts[2]=='ro'})
@@ -440,77 +451,6 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 	calls, _ = os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
 	if n := strings.Count(string(calls), "create "); n != 1 {
 		t.Fatalf("create invoked %d times, want 1", n)
-	}
-}
-
-// TestRunImagePassthrough covers the version-probe run (design 01 §8):
-// `docker run --rm` forwards the in-container command's stdout and exit
-// code untouched.
-func TestRunImagePassthrough(t *testing.T) {
-	dir := t.TempDir()
-	stub := `#!/bin/sh
-if [ "$1" = "run" ]; then
-  echo "$@" > "` + dir + `/runargs"
-  echo "2.0.5 (Claude Code)"
-  exit 7
-fi
-exit 0
-`
-	fakeDocker(t, stub)
-
-	var stdout bytes.Buffer
-	code, err := RunImage("img:tag", []string{"/usr/local/bin/claude", "--version"}, &stdout, io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if code != 7 {
-		t.Fatalf("exit code = %d, want 7", code)
-	}
-	if !strings.Contains(stdout.String(), "2.0.5") {
-		t.Fatalf("stdout = %q", stdout.String())
-	}
-	runArgs, err := os.ReadFile(filepath.Join(dir, "runargs"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "run --rm img:tag /usr/local/bin/claude --version"; strings.TrimSpace(string(runArgs)) != want {
-		t.Fatalf("docker args = %q, want %q", runArgs, want)
-	}
-}
-
-// TestRunImageDockerFailureIsError: docker run's own 125/126/127 exit
-// with docker-flavored stderr must surface as an error — the in-image
-// command never ran (design 03 §3) — not as the CLI's exit code.
-func TestRunImageDockerFailureIsError(t *testing.T) {
-	fakeDocker(t, `#!/bin/sh
-if [ "$1" = "run" ]; then
-  echo "docker: Error response from daemon: daemon is gone" >&2
-  exit 125
-fi
-exit 0
-`)
-	code, err := RunImage("img:tag", []string{"claude", "--version"}, io.Discard, io.Discard)
-	if err == nil {
-		t.Fatalf("RunImage = %d, nil; want docker error", code)
-	}
-	if !strings.Contains(err.Error(), "Error response from daemon") {
-		t.Fatalf("err = %v", err)
-	}
-}
-
-// TestRunImageCLIExitForwarded: a non-docker-flavored 125 belongs to the
-// in-image command and forwards as its exit code.
-func TestRunImageCLIExitForwarded(t *testing.T) {
-	fakeDocker(t, `#!/bin/sh
-if [ "$1" = "run" ]; then
-  echo "claude: something failed" >&2
-  exit 125
-fi
-exit 0
-`)
-	code, err := RunImage("img:tag", []string{"claude", "--version"}, io.Discard, io.Discard)
-	if err != nil || code != 125 {
-		t.Fatalf("RunImage = %d, %v; want 125, nil", code, err)
 	}
 }
 

@@ -147,7 +147,7 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 	if cuErr != nil {
 		a.add(false, fmt.Sprintf("container user: unknown: %v", cuErr))
 	}
-	g, grantErr := grants.Load(root, profile)
+	g, grantErr := grants.LoadWithConda(root, profile, recordedCondaPrefix(c))
 	if grantErr != nil {
 		a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox status --details`", grantErr))
 	}
@@ -255,6 +255,9 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 		}
 		if _, home, err := platform.HostUser(); err == nil {
 			wanted := plannedMounts(g, root, paths.RunDir(c.Name), home)
+			if g.Conda {
+				wanted = append(wanted, recordedCondaMounts(c)...)
+			}
 			if cuErr == nil && c.User != nil && *c.User != cu {
 				a.Recreate = true
 			}

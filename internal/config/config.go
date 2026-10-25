@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,11 +24,16 @@ import (
 
 // Config mirrors config.toml. Missing file or keys fall back to Default.
 type Config struct {
+	Tools   Tools         `toml:"tools"`
 	Proxy   *proxy.Config `toml:"proxy,omitempty"`
 	Image   Image         `toml:"image"`
 	Routing Routing       `toml:"routing"`
 	Session Session       `toml:"session"`
 	Logging Logging       `toml:"logging"`
+}
+
+type Tools struct {
+	Mirrors map[string]string `toml:"mirrors"`
 }
 
 // Image pins the managed image shared by all workspaces (design 02 §5).
@@ -104,7 +110,7 @@ func Default() Config {
 		Image: Image{Tag: "ghcr.io/keithcoredumped/agentbox-base:dev"},
 		Routing: Routing{HostCommands: map[string][]string{
 			"claude": {"update", "doctor", "login", "logout", "auth", "mcp", "config", "setup-token", "--help", "-h"},
-			"codex":  {"login", "logout", "mcp", "--help", "-h"},
+			"codex":  {"login", "logout", "mcp", "completion", "completions", "update", "--help", "-h"},
 			"grok":   {"update", "login", "logout", "mcp", "plugin", "setup", "completions", "doctor", "leader", "clone", "cursor-worker", "--help", "-h"},
 		}},
 		Session: Session{
@@ -260,6 +266,16 @@ func Validate(c Config) []error {
 	for _, p := range c.Session.EnvPassthrough.Prefixes {
 		if p == "" {
 			add("session.env_passthrough.prefixes contains an empty prefix")
+		}
+	}
+	for key, value := range c.Tools.Mirrors {
+		if key != "github" && key != "claude" && key != "npm" {
+			add("tools.mirrors contains unsupported key %s", key)
+			continue
+		}
+		u, e := url.Parse(value)
+		if e != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			add("tools.mirrors.%s must be an HTTP(S) base URL without credentials, query or fragment", key)
 		}
 	}
 	seen := map[string]bool{}

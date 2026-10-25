@@ -47,7 +47,7 @@ func AppliedVersion(workspaceID string, c Info) envver.Version {
 
 // GrantNotes is shared by session notices and management diagnostics.
 func GrantNotes(c Info) []string {
-	g, err := grants.Load(c.Workspace(), c.Profile())
+	g, err := grants.LoadWithConda(c.Workspace(), c.Profile(), recordedCondaPrefix(&c))
 	if err != nil {
 		return []string{"grant-error"}
 	}

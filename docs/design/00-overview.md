@@ -198,7 +198,7 @@ agentbox image pull          # 预热镜像,避免首个会话超时
 * 终端中在 managed workspace 内直接运行 `claude` / `codex` / `grok`,容器内 CLI 以正常交互界面运行(`03` 第 1.1 节)。
 
 ### Version probe
-* `claude --version` / `codex --version` / `grok --version` 在镜像就绪时返回镜像内 CLI 版本,stdout 与真实 CLI 完全一致,说明行只出现在 stderr。
+* `claude --version` / `codex --version` / `grok --version` 始终 host passthrough,返回宿主 CLI 版本,不查询 Docker;managed 会话使用同一宿主版本(统一工具层,`01` 第 8 节)。
 
 ### Concurrency
 * 同一 workspace 同时启动两个 session 不会创建两个容器;两个 `docker exec` 可同时存在。
@@ -244,7 +244,7 @@ Network proxy 和网关式 API key 代理见 [06-network-proxy.md](06-network-pr
 * **Claude 订阅额度**:容器内 Claude 只能通过 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY` 走 API 计费,Pro/Max 订阅额度不可用。这同样适用于终端交互会话;`claude login` 命中 host 白名单,登录的是宿主而非容器。
 * **会话 resume**:宿主与容器的 `$HOME` 路径相同、内容不同(容器使用 `agentbox-homes-v1` 中该 workspace 的子目录),同一 workspace 在 managed/unmanaged 之间切换后,`--resume` 找不到另一侧的会话。不同 managed workspace 也不再共享容器内会话。
 * **HOME 卷 prune**:`agentbox rm` / `unmanage` 不删除对话历史,但最后一个引用 `agentbox-homes-v1` 的容器消失后,`docker volume prune --all` 会删掉整卷。备份用 `agentbox home export` / `agentbox home backup`。
-* **host 降级**:若用户手动把宿主 CLI 降到比镜像更旧的版本,AionUI 可能向宿主会话传入其不支持的 flag。
+* **CLI 版本不做兼容保证**:容器内 CLI 与宿主同版本(统一工具层),宿主 CLI 过旧时容器内同样过旧;宿主没有或布局不受支持的 CLI 在容器内也不可用,由 doctor 报告。容器内更新被只读空挂载阻止,需在宿主更新。
 * **首次 pull**:镜像未预热时首个会话可能超过 AionUI 的启动超时,需先 `agentbox image pull`。
 * **挂载宿主二进制**:镜像 glibc(trixie 2.41)低于宿主时,grant 挂载的宿主二进制可能无法运行;macOS 宿主的原生二进制无法在容器内运行(`02` 第 15.5 节)。
 * **容器内安装随兼容升级保留**:经 `sudo` 安装的依赖在 `upgrade` 与 snapshot `upgrade` 后仍在;跨 epoch 需显式 `--rebuild`。修改 grant 挂载列表必须 recreate(`02` 第 15.4 节)。

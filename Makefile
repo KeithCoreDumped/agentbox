@@ -7,16 +7,6 @@ IMAGE     ?= ghcr.io/keithcoredumped/agentbox-base:dev
 # Debian apt mirror host for `make image`, e.g. mirrors.ustc.edu.cn;
 # empty keeps deb.debian.org. Baked into the image's apt sources.
 DEBIAN_MIRROR ?=
-# Component versions for `make image`; empty resolves the latest
-# upstream release via image/resolve-versions.sh, same as CI.
-CLAUDE_CODE_VERSION  ?=
-CODEX_VERSION        ?=
-GROK_VERSION         ?=
-CCSTATUSLINE_VERSION ?=
-GH_VERSION           ?=
-UV_VERSION           ?=
-export CLAUDE_CODE_VERSION CODEX_VERSION GROK_VERSION CCSTATUSLINE_VERSION GH_VERSION UV_VERSION
-
 # agentbox-exec runs inside the Linux image; build it static for the
 # container arch (OrbStack on Apple Silicon -> arm64).
 EXEC_GOOS   := linux
@@ -25,7 +15,7 @@ EXEC_GOARCH ?= arm64
 SHIM_DIR := $(HOME)/.local/lib/agentbox/bin
 BIN_DIR  := $(HOME)/.local/bin
 
-.PHONY: all build build-exec image install uninstall test vet clean
+.PHONY: all build build-exec image install uninstall test vet clean tools-pin tools-verify
 
 all: build build-exec
 
@@ -42,13 +32,11 @@ SOURCE_COMMIT = $(shell git rev-parse HEAD)
 EPOCH ?= $(shell cat environment/epoch 2>/dev/null)
 
 image: build-exec
-	versions=$$(image/resolve-versions.sh) && \
 	docker build --platform linux/$(EXEC_GOARCH) \
 		--build-arg DEBIAN_MIRROR=$(DEBIAN_MIRROR) \
 		--build-arg AGENTBOX_HELPER_PROTOCOL=$(HELPER_PROTOCOL) \
 		--build-arg AGENTBOX_COMMIT=$(SOURCE_COMMIT) \
 		--build-arg AGENTBOX_EPOCH=$(EPOCH) \
-		$$(printf -- '--build-arg %s ' $$versions) \
 		-t $(IMAGE) -f image/Dockerfile .
 
 # Install layout per design 01 §1: main binary in ~/.local/bin, claude/codex/grok
@@ -64,6 +52,16 @@ install: build
 
 uninstall:
 	rm -f $(SHIM_DIR)/claude $(SHIM_DIR)/codex $(SHIM_DIR)/grok $(BIN_DIR)/agentbox
+
+# Pin daily tools: make tools-pin UV=0.9.7 GH=2.83.0 (empty keeps the current pin).
+# Downloads each linux/amd64 and linux/arm64 artifact and records url+sha256.
+UV ?=
+GH ?=
+tools-pin:
+	$(GO) run ./internal/release/gentools -uv "$(UV)" -gh "$(GH)"
+
+tools-verify:
+	$(GO) run ./internal/release/gentools -verify
 
 test:
 	$(GO) test ./...

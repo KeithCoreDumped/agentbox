@@ -541,7 +541,8 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 	} else {
 		fmt.Fprintf(tw, "grant present:\tno\n")
 	}
-	g, gerr := grants.Load(root, entry.Profile)
+	current, _ := container.Find(id)
+	g, gerr := grants.LoadWithConda(root, entry.Profile, container.RecordedCondaPrefix(current))
 	if gerr != nil {
 		fmt.Fprintf(tw, "current digest:\terror: %v\n", gerr)
 	} else {

@@ -87,6 +87,7 @@ func runWrapped(argv []string) int {
 		fmt.Fprintln(os.Stderr, "agentbox-exec: empty command")
 		return 90
 	}
+	updateHint(argv)
 	execID := os.Getenv("AGENTBOX_EXEC_ID")
 	tracked := validExecID(execID)
 

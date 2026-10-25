@@ -151,19 +151,13 @@ func TestBuildRepoDefaultJSON(t *testing.T) {
 		t.Skip(err)
 	}
 	m, err := Build(BuildInput{
-		Epoch:          1,
+		Epoch:          2,
 		Revision:       2,
 		FromRevision:   1,
 		DefinitionsDir: dir,
 		Images: map[string]ImageArch{
 			"linux/amd64": {Digest: "sha256:amd"},
 			"linux/arm64": {Digest: "sha256:arm"},
-		},
-		Components: map[string]Component{
-			"claude":       {Version: "1.2.3", Path: "/usr/local/bin/claude"},
-			"codex":        {Version: "0.1.0", Path: "/usr/local/bin/codex"},
-			"grok":         {Version: "1.0.0", Path: "/usr/local/bin/grok"},
-			"ccstatusline": {Version: "2.2.30", Path: "/usr/local/bin/ccstatusline"},
 		},
 	})
 	if err != nil {
@@ -173,8 +167,11 @@ func TestBuildRepoDefaultJSON(t *testing.T) {
 		t.Fatalf("migrations = %+v", m.Migrations)
 	}
 	joined, _ := json.Marshal(m.Migrations[0])
-	if !strings.Contains(string(joined), "claude-code@1.2.3") {
-		t.Fatalf("expected filled claude version: %s", joined)
+	if len(m.Migrations[0].Steps) != 1 || m.Migrations[0].Steps[0].ID != "helper" || strings.Contains(string(joined), "npm") {
+		t.Fatalf("runtime migrations must only replace helper: %s", joined)
+	}
+	if len(m.Components) != 0 || m.Tools["uv"].Version == "" || m.Tools["gh"].Version == "" {
+		t.Fatalf("runtime tool metadata: %+v", m)
 	}
 	if m.Checksums["migration:"+m.Migrations[0].ID] == "" {
 		t.Fatalf("checksums = %+v", m.Checksums)

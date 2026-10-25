@@ -20,6 +20,7 @@ on:
       - internal/paths/**
       - internal/platform/**
       - internal/auxfiles/**
+      - internal/release/**
       - go.mod
       - go.sum
       - .github/workflows/image.yml
@@ -35,21 +36,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Resolve the component versions once so both arches install the same
-  # ones (image/resolve-versions.sh: latest upstream for every component).
+  # Allocate the immutable environment revision; tools are pinned in the repo
+  # (environment/tools.json, written by `make tools-pin`).
   resolve:
     runs-on: ubuntu-latest
     outputs:
-      claude_code_version: ${{ steps.versions.outputs.claude_code_version }}
-      codex_version: ${{ steps.versions.outputs.codex_version }}
-      grok_version: ${{ steps.versions.outputs.grok_version }}
-      ccstatusline_version: ${{ steps.versions.outputs.ccstatusline_version }}
-      gh_version: ${{ steps.versions.outputs.gh_version }}
-      uv_version: ${{ steps.versions.outputs.uv_version }}
       epoch: ${{ steps.versions.outputs.epoch }}
       revision: ${{ steps.versions.outputs.revision }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # Download every pinned daily tool artifact and check its SHA256.
+      - name: Verify pinned tools
+        run: go run ./internal/release/gentools -verify
       - uses: docker/setup-buildx-action@v3
       - id: versions
         run: |
@@ -61,9 +62,6 @@ jobs:
             docker cp "$cid:/manifest.json" - | tar -xO
             docker rm -f "$cid" >/dev/null
           }
-          versions=$(image/resolve-versions.sh)
-          # CLAUDE_CODE_VERSION=x -> claude_code_version=x
-          awk -F= '{ print tolower($1) "=" $2 }' <<<"$versions" >> "$GITHUB_OUTPUT"
           epoch=$(tr -d '[:space:]' < environment/epoch)
           echo "epoch=$epoch" >> "$GITHUB_OUTPUT"
           env_image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/agentbox-env"
@@ -138,24 +136,12 @@ jobs:
           file: image/Dockerfile
           platforms: linux/${{ matrix.arch }}
           build-args: |
-            CLAUDE_CODE_VERSION=${{ needs.resolve.outputs.claude_code_version }}
-            CODEX_VERSION=${{ needs.resolve.outputs.codex_version }}
-            GROK_VERSION=${{ needs.resolve.outputs.grok_version }}
-            CCSTATUSLINE_VERSION=${{ needs.resolve.outputs.ccstatusline_version }}
-            GH_VERSION=${{ needs.resolve.outputs.gh_version }}
-            UV_VERSION=${{ needs.resolve.outputs.uv_version }}
             AGENTBOX_HELPER_PROTOCOL=${{ steps.helper.outputs.protocol }}
             AGENTBOX_COMMIT=${{ github.sha }}
             AGENTBOX_EPOCH=${{ needs.resolve.outputs.epoch }}
             AGENTBOX_REVISION=${{ needs.resolve.outputs.revision }}
           labels: |
             ${{ steps.meta.outputs.labels }}
-            io.agentbox.claude-code.version=${{ needs.resolve.outputs.claude_code_version }}
-            io.agentbox.codex.version=${{ needs.resolve.outputs.codex_version }}
-            io.agentbox.grok.version=${{ needs.resolve.outputs.grok_version }}
-            io.agentbox.ccstatusline.version=${{ needs.resolve.outputs.ccstatusline_version }}
-            io.agentbox.gh.version=${{ needs.resolve.outputs.gh_version }}
-            io.agentbox.uv.version=${{ needs.resolve.outputs.uv_version }}
             io.agentbox.compat-epoch=${{ needs.resolve.outputs.epoch }}
             io.agentbox.revision=${{ needs.resolve.outputs.revision }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true,compression=zstd,force-compression=true,oci-mediatypes=true
@@ -243,10 +229,6 @@ jobs:
         env:
           EPOCH: ${{ needs.resolve.outputs.epoch }}
           REVISION: ${{ needs.resolve.outputs.revision }}
-          CLAUDE: ${{ needs.resolve.outputs.claude_code_version }}
-          CODEX: ${{ needs.resolve.outputs.codex_version }}
-          GROK: ${{ needs.resolve.outputs.grok_version }}
-          CCSTATUS: ${{ needs.resolve.outputs.ccstatusline_version }}
         run: |
           set -euo pipefail
           # The env image is FROM scratch (no cat): copy the file out of a
@@ -281,7 +263,6 @@ jobs:
           go run ./internal/release/genmanifest \
             --epoch "$EPOCH" --revision "$REVISION" \
             --amd64 "$amd64" --arm64 "$arm64" \
-            --claude "$CLAUDE" --codex "$CODEX" --grok "$GROK" --ccstatusline "$CCSTATUS" \
             --migrations environment/migrations \
             "${prev_args[@]}" \
             --out /tmp/env-manifest/manifest.json
@@ -290,6 +271,10 @@ jobs:
           man = json.load(open("/tmp/env-manifest/manifest.json"))
           if man.get("compatEpoch") != int("$EPOCH") or man.get("revision") != int("$REVISION"):
               sys.exit("manifest epoch/revision mismatch")
+          if not man.get("tools", {}).get("uv") or not man.get("tools", {}).get("gh"):
+              sys.exit("manifest is missing pinned fallback tools")
+          if man.get("components"):
+              sys.exit("runtime manifest must not pin host CLIs as image components")
           if not man.get("checksums"):
               sys.exit("manifest checksums are empty")
           if int("$REVISION") > 1 and not man.get("migrations"):

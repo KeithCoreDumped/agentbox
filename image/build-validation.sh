@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build an isolated acceptance image from a locally available managed base.
-# Existing CLI/tool layers and their component labels are inherited unchanged.
+# Removes legacy CLI/tool payloads, adds generated-config links and the new helper.
+# Old layer bytes remain in the image history; use only for isolated acceptance.
 # Usage: image/build-validation.sh BASE_IMAGE NEW_TAG [unversioned|REVISION]
 # This is not the published environment/manifest release workflow.
 set -eu
@@ -41,8 +42,8 @@ base_os=$(docker image inspect --format '{{.Os}}' "$base_id")
 base_arch=$(docker image inspect --format '{{.Architecture}}' "$base_id")
 base_epoch=$(docker image inspect --format '{{index .Config.Labels "io.agentbox.compat-epoch"}}' "$base_id")
 repo_epoch=$(cat environment/epoch)
-if [ "$base_os" != linux ] || [ "$base_epoch" != "$repo_epoch" ]; then
-  echo 'base must be a Linux managed image in the current compatibility epoch' >&2
+if [ "$base_os" != linux ] || { [ "$base_epoch" != "$repo_epoch" ] && [ "$base_epoch" != 1 ]; }; then
+  echo 'base must be a Linux managed image in epoch 1 or the current epoch' >&2
   exit 2
 fi
 case "$base_arch" in amd64|arm64) ;; *) echo "unsupported base architecture: $base_arch" >&2; exit 2 ;; esac
@@ -67,10 +68,26 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' HUP TERM
 CGO_ENABLED=0 GOOS=linux GOARCH="$base_arch" go build -o "$staging_dir/agentbox-exec" ./cmd/agentbox-exec
+cp environment/epoch "$staging_dir/epoch"
+cp -R environment/migrations "$staging_dir/migrations"
 cat > "$staging_dir/Dockerfile" <<'DOCKERFILE'
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
+# No network: remove every known legacy image installation, preserving runtime.
+RUN rm -f /usr/local/bin/claude /usr/local/bin/codex /usr/local/bin/grok \
+          /usr/local/bin/ccstatusline /usr/local/bin/uv /usr/local/bin/uvx \
+          /usr/bin/gh /usr/local/bin/gh \
+    && rm -rf /usr/local/lib/node_modules/@anthropic-ai/claude-code \
+              /usr/local/lib/node_modules/@openai/codex \
+              /usr/local/lib/node_modules/@openai/codex-linux-* \
+              /usr/local/lib/node_modules/ccstatusline \
+    && mkdir -p /etc/uv \
+    && ln -sfn /run/agentbox/config/uv.toml /etc/uv/uv.toml \
+    && ln -sfn /run/agentbox/config/pip.conf /etc/pip.conf
+ENV PATH="/run/agentbox/tools/bin:${PATH}"
 COPY agentbox-exec /usr/local/bin/agentbox-exec
+COPY epoch /usr/share/agentbox/epoch
+COPY migrations /usr/share/agentbox/migrations
 ARG HELPER_PROTOCOL
 ARG COMPAT_EPOCH
 # Empty explicitly clears the base image's inherited published revision.
@@ -81,6 +98,12 @@ LABEL io.agentbox.helper-protocol=${HELPER_PROTOCOL} \
       io.agentbox.compat-epoch=${COMPAT_EPOCH} \
       io.agentbox.revision=${VALIDATION_REVISION} \
       org.opencontainers.image.revision=${SOURCE_COMMIT} \
+      io.agentbox.claude-code.version="" \
+      io.agentbox.codex.version="" \
+      io.agentbox.grok.version="" \
+      io.agentbox.ccstatusline.version="" \
+      io.agentbox.gh.version="" \
+      io.agentbox.uv.version="" \
       io.agentbox.validation-only=true \
       io.agentbox.validation.source-state=${SOURCE_STATE}
 DOCKERFILE

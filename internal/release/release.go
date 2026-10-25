@@ -25,15 +25,12 @@ const SchemaVersion = 1
 const (
 	LabelEpoch    = "io.agentbox.compat-epoch"
 	LabelRevision = "io.agentbox.revision"
-	LabelClaude   = "io.agentbox.claude-code.version"
-	LabelCodex    = "io.agentbox.codex.version"
-	LabelGrok     = "io.agentbox.grok.version"
-	LabelStatus   = "io.agentbox.ccstatusline.version"
 )
 
 // Manifest is the immutable GHCR environment document.
 type Manifest struct {
 	SchemaVersion int                  `json:"schemaVersion"`
+	Tools         map[string]Tool      `json:"tools,omitempty"`
 	CompatEpoch   int                  `json:"compatEpoch"`
 	Revision      int                  `json:"revision"`
 	Images        map[string]ImageArch `json:"images"`
@@ -157,27 +154,6 @@ func VersionFromLabels(labels map[string]string) envver.Version {
 	return v
 }
 
-// ComponentsFromLabels reconstructs component versions from image labels.
-func ComponentsFromLabels(labels map[string]string) map[string]Component {
-	out := map[string]Component{}
-	if labels == nil {
-		return out
-	}
-	if v := labels[LabelClaude]; v != "" {
-		out["claude"] = Component{Version: v, Path: "/usr/local/bin/claude"}
-	}
-	if v := labels[LabelCodex]; v != "" {
-		out["codex"] = Component{Version: v, Path: "/usr/local/bin/codex"}
-	}
-	if v := labels[LabelGrok]; v != "" {
-		out["grok"] = Component{Version: v, Path: "/usr/local/bin/grok"}
-	}
-	if v := labels[LabelStatus]; v != "" {
-		out["ccstatusline"] = Component{Version: v, Path: "/usr/local/bin/ccstatusline"}
-	}
-	return out
-}
-
 // WriteJSON writes m to w. Used by tests and the env-image build.
 func WriteJSON(w io.Writer, m *Manifest) error {
 	enc := json.NewEncoder(w)
@@ -217,4 +193,15 @@ func Digest(m *Manifest) (string, error) {
 func ChecksumBytes(data []byte) string {
 	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// Tool is a daily tool pinned by a release rather than baked into the image.
+type Tool struct {
+	Version   string                  `json:"version"`
+	Artifacts map[string]ToolArtifact `json:"artifacts"`
+}
+
+type ToolArtifact struct {
+	URL    string `json:"url"`
+	SHA256 string `json:"sha256"`
 }

@@ -504,6 +504,15 @@ func readyProxy(c Info) (proxy.Snapshot, bool) {
 }
 
 func startContainer(c Info, w io.Writer) (err error) {
+	if !c.Running() {
+		if err = ensureToolMountSources(); err != nil {
+			return err
+		}
+		if _, _, err = refreshRunTools(c); err != nil {
+			return err
+		}
+	}
+
 	defer func() {
 		if err == nil && !c.Running() {
 			recordGPUDriver(c)

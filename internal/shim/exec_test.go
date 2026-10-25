@@ -9,13 +9,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
+	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/testutil"
+	"github.com/KeithCoreDumped/agentbox/internal/tools"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -33,6 +37,13 @@ func TestHelperProcess(t *testing.T) {
 	var argv []string
 	if err := json.Unmarshal([]byte(os.Getenv("AGENTBOX_TEST_ARGV")), &argv); err != nil {
 		os.Exit(99)
+	}
+	refreshManagedRuntime = func(_ container.Info) (map[string]tools.Entry, pkgcfg.Report, error) {
+		out := map[string]tools.Entry{}
+		for _, name := range tools.Names {
+			out[name] = tools.Entry{Source: tools.Source{Name: name, Version: "1.0.0", Executables: map[string]string{name: name}}, Directory: "fixture"}
+		}
+		return out, pkgcfg.Report{}, nil
 	}
 	os.Exit(Run(Role(os.Getenv("AGENTBOX_TEST_ROLE")), argv))
 }
@@ -189,41 +200,13 @@ func (h *helperEnv) installDockerStub(t *testing.T, script string) {
 	h.path = dir + string(os.PathListSeparator) + h.path
 }
 
-// TestVersionProbeAnswersFromImage is dev-order 4 (design 01 §8): with
-// the managed image present, `claude --version` is answered by
-// `docker run --rm`, stdout and exit code pass through, and the note
-// goes to stderr only.
-func TestVersionProbeAnswersFromImage(t *testing.T) {
+// Version discovery always reports the host tool, independently of Docker.
+func TestVersionProbeIgnoresPresentImage(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
-	h.installDockerStub(t, `#!/bin/sh
-if [ "$1" = info ] && [ "$3" = '{{json .SecurityOptions}}' ]; then echo '[]'; exit 0; fi
-case "$1" in
-  image) exit 0 ;;                          # image inspect: present
-  run) echo "9.9.9 (Claude Code)"; exit 0 ;;
-esac
-exit 0
-`)
+	h.installDockerStub(t, "#!/bin/sh\necho docker-must-not-run >&2; exit 99\n")
 	stdout, stderr, code := h.run(t, []string{"claude", "--version"})
-	if code != 0 {
-		t.Fatalf("exit code = %d (stderr: %s)", code, stderr)
-	}
-	if !strings.Contains(stdout, "9.9.9 (Claude Code)") {
-		t.Fatalf("image version must reach stdout: %q", stdout)
-	}
-	if strings.Contains(stdout, "agentbox:") {
-		t.Fatalf("explanation line must never touch stdout: %q", stdout)
-	}
-	if !strings.Contains(stderr, "agentbox: version reported from managed image") {
-		t.Fatalf("missing stderr note: %q", stderr)
-	}
-	data, err := os.ReadFile(h.logFile())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{`"event":"probe"`, `"reason":"version-probe"`, `"exitCode":0`} {
-		if !strings.Contains(string(data), want) {
-			t.Errorf("log missing %s:\n%s", want, data)
-		}
+	if code != 42 || !strings.Contains(stdout, "argv:--version") || strings.Contains(stderr, "docker-must-not-run") {
+		t.Fatalf("host probe code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
 
@@ -250,34 +233,12 @@ exit 0
 	}
 }
 
-// TestVersionProbeDaemonErrorFails: a docker/daemon failure is not
-// "image absent" — the probe must fail (exit 92) rather than silently
-// downgrade to the host version, which could differ from the managed
-// environment AionCore would actually get (design 01 §8).
-func TestVersionProbeDaemonErrorFails(t *testing.T) {
+func TestVersionProbeIgnoresDaemonError(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
-	h.installDockerStub(t, `#!/bin/sh
-if [ "$1" = "image" ]; then
-  echo "Cannot connect to the Docker daemon" >&2; exit 1
-fi
-exit 0
-`)
+	h.installDockerStub(t, "#!/bin/sh\necho cannot-connect >&2; exit 1\n")
 	stdout, stderr, code := h.run(t, []string{"claude", "--version"})
-	if code != 92 {
-		t.Fatalf("daemon error should fail the probe: code=%d stdout=%q", code, stdout)
-	}
-	if strings.Contains(stdout, "argv:--version") {
-		t.Fatalf("must not fall back to host CLI: %q", stdout)
-	}
-	if !strings.Contains(stderr, "cannot check managed image") {
-		t.Fatalf("stderr = %q", stderr)
-	}
-	data, err := os.ReadFile(h.logFile())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), `"errorCategory":"docker"`) {
-		t.Errorf("want docker errorCategory in log: %s", data)
+	if code != 42 || !strings.Contains(stdout, "argv:--version") || stderr != "" {
+		t.Fatalf("host probe code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
 
@@ -375,6 +336,7 @@ func setupManaged(t *testing.T, h *helperEnv) (ws, canonical, id, name, stubDir 
 	stub := `#!/bin/sh
 ` + testutil.ShellTools(t, "cat", "python3") + `dir="` + stubDir + `"
 if [ "$1" = info ] && [ "$3" = '{{json .SecurityOptions}}' ]; then echo '[]'; exit 0; fi
+if [ "$1" = image ] && [ "$4" = '{{.Architecture}}' ]; then echo ` + runtime.GOARCH + `; exit 0; fi
 case "$1" in
   ps) [ -f "$dir/created" ] && echo "cid123" ;;
   image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; else echo '{"io.agentbox.helper-protocol":"3"}'; fi ;;
@@ -395,6 +357,9 @@ for i,arg in enumerate(args):
     if arg=='--name': c['Name']='/'+args[i+1]
     if arg=='--label':
         k,v=args[i+1].split('=',1); labels[k]=v
+    if arg=='--mount':
+        opts=dict(x.split('=',1) if '=' in x else (x,'true') for x in args[i+1].split(','))
+        if opts.get('type')=='bind': mounts.append({'Type':'bind','Source':opts.get('src',opts.get('source')),'Target':opts.get('dst',opts.get('target')),'ReadOnly':'readonly' in opts})
     if arg=='-v':
         p=args[i+1].split(':'); mounts.append({'Type':'bind','Source':p[0],'Target':p[1]})
 c['Config']['Image']=args[-3]
@@ -443,7 +408,7 @@ func TestManagedRunsInContainer(t *testing.T) {
 		"-e AGENTBOX_EXEC_ID=",
 		// The default full-access approval rides an injected --settings
 		// even with no host settings file (design 02 §8.6).
-		"cid123 /usr/local/bin/agentbox-exec -- /usr/local/bin/claude --settings /run/agentbox/exec/",
+		"cid123 /usr/local/bin/agentbox-exec -- /opt/agentbox/tools/claude/fixture/bin/claude --settings /run/agentbox/exec/",
 		".claude-settings.json --print hi",
 	} {
 		if !strings.Contains(string(execArgs), want) {
@@ -548,7 +513,7 @@ func TestManagedCodexBridge(t *testing.T) {
 			}
 			for _, want := range []string{
 				"-e AGENTBOX_CODEX_API_KEY ",
-				`-- /usr/local/bin/codex -c model="gpt-5" -c model_provider="gw"`,
+				`-- /opt/agentbox/tools/codex/fixture/bin/codex -c model="gpt-5" -c model_provider="gw"`,
 				`-c model_providers.gw.base_url="https://gw.example/v1"`,
 				`-c shell_environment_policy.exclude=["AGENTBOX_CODEX_API_KEY"] -c sandbox_mode="danger-full-access" -c approval_policy="never" -c model="o3" app-server`,
 			} {
@@ -658,7 +623,7 @@ func TestManagedGrokSession(t *testing.T) {
 	for _, want := range []string{
 		"-e XAI_API_KEY ",
 		"-e GROK_XAI_API_BASE_URL ",
-		"-- /usr/local/bin/grok agent --always-approve stdio",
+		"-- /opt/agentbox/tools/grok/fixture/bin/grok agent --always-approve stdio",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("docker exec args missing %q:\n%s", want, got)
@@ -705,7 +670,7 @@ func TestManagedGrokArgWarnings(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := "-- /usr/local/bin/" + strings.Join(tc.argv, " "); !strings.Contains(string(execArgs), want) {
+			if want := "-- /opt/agentbox/tools/grok/fixture/bin/" + strings.Join(tc.argv, " "); !strings.Contains(string(execArgs), want) {
 				t.Errorf("argv not passed through unchanged, want %q:\n%s", want, execArgs)
 			}
 			data, err := os.ReadFile(h.logFile())
@@ -745,7 +710,7 @@ func TestManagedGrokDropsCallerOverlay(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := string(execArgs)
-	if !strings.Contains(got, "-- /usr/local/bin/grok -p agent") {
+	if !strings.Contains(got, "-- /opt/agentbox/tools/grok/fixture/bin/grok -p agent") {
 		t.Errorf("argv not passed through unchanged:\n%s", got)
 	}
 	if strings.Contains(got, "-e GROK_CONFIG") {
@@ -788,7 +753,7 @@ func TestManagedClaudeSettingsProjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "-- /usr/local/bin/claude --settings /run/agentbox/exec/"
+	want := "-- /opt/agentbox/tools/claude/fixture/bin/claude --settings /run/agentbox/exec/"
 	if !strings.Contains(string(execArgs), want) {
 		t.Fatalf("docker exec args missing injected --settings:\n%s", execArgs)
 	}
@@ -1113,7 +1078,7 @@ func TestManagedPermissionAsk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(execArgs), "-- /usr/local/bin/claude --print hi") {
+	if !strings.Contains(string(execArgs), "-- /opt/agentbox/tools/claude/fixture/bin/claude --print hi") {
 		t.Fatalf("ask must not inject --settings:\n%s", execArgs)
 	}
 	data, err := os.ReadFile(h.logFile())

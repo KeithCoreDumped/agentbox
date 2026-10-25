@@ -25,10 +25,6 @@ func run(args []string) error {
 	fromRev := fs.Int("from-revision", 0, "last published revision (0 for the first of an epoch)")
 	amd64 := fs.String("amd64", "", "linux/amd64 image digest")
 	arm64 := fs.String("arm64", "", "linux/arm64 image digest")
-	claude := fs.String("claude", "", "claude-code version")
-	codex := fs.String("codex", "", "codex version")
-	grok := fs.String("grok", "", "grok version")
-	ccstatus := fs.String("ccstatusline", "", "ccstatusline version")
 	defs := fs.String("migrations", "environment/migrations", "migration definitions directory")
 	prevPath := fs.String("prev", "", "previous published manifest JSON")
 	outPath := fs.String("out", "", "output path (stdout if empty)")
@@ -44,12 +40,6 @@ func run(args []string) error {
 		Images: map[string]release.ImageArch{
 			"linux/amd64": {Digest: *amd64},
 			"linux/arm64": {Digest: *arm64},
-		},
-		Components: map[string]release.Component{
-			"claude":       {Version: *claude, Path: "/usr/local/bin/claude"},
-			"codex":        {Version: *codex, Path: "/usr/local/bin/codex"},
-			"grok":         {Version: *grok, Path: "/usr/local/bin/grok"},
-			"ccstatusline": {Version: *ccstatus, Path: "/usr/local/bin/ccstatusline"},
 		},
 	}
 	if *prevPath != "" {

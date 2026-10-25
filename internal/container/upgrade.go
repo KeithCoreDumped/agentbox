@@ -101,7 +101,7 @@ func Upgrade(root, profile, imageTag string, opts UpgradeOptions, progress io.Wr
 			return nil, findErr
 		}
 		if current != nil && !current.Running() && current.GPUState() == GPUAll {
-			g, grantErr := grants.Load(root, profile)
+			g, grantErr := grants.LoadWithConda(root, profile, recordedCondaPrefix(current))
 			if grantErr != nil {
 				return nil, grantErr
 			}

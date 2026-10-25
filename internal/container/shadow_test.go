@@ -17,6 +17,7 @@ func TestCheckShadowNewMountHidesFiles(t *testing.T) {
 	}
 	g := grants.Grant{Mounts: []grants.Mount{{Path: "/opt/tools", Mode: grants.MountModeRO}}}
 	exists := func(p string) (bool, error) { return p == "/opt/tools", nil }
+	old = append(old, toolMounts("/home/a")...)
 	cs, err := CheckShadow(old, g, "/ws", "/run", "/home/a", exists)
 	if err != nil {
 		t.Fatal(err)
@@ -35,6 +36,7 @@ func TestCheckShadowUnchangedMountOK(t *testing.T) {
 	}
 	g := grants.Grant{Mounts: []grants.Mount{{Path: "/opt/tools", Mode: grants.MountModeRO}}}
 	exists := func(p string) (bool, error) { return true, nil }
+	old = append(old, toolMounts("/home/a")...)
 	cs, err := CheckShadow(old, g, "/ws", "/run", "/home/a", exists)
 	if err != nil || len(cs) != 0 {
 		t.Fatalf("conflicts = %+v, %v", cs, err)
@@ -45,6 +47,7 @@ func TestCheckShadowCoversHomeIsUnsafe(t *testing.T) {
 	old := []LiveMount{{Type: "volume", Source: homes.VolumeName, Destination: "/home/a"}}
 	g := grants.Grant{Mounts: []grants.Mount{{Path: "/home/a/secret", Mode: grants.MountModeRW}}}
 	exists := func(string) (bool, error) { return false, nil }
+	old = append(old, toolMounts("/home/a")...)
 	cs, err := CheckShadow(old, g, "/ws", "/run", "/home/a", exists)
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +66,7 @@ func TestCheckShadowParentHidesChild(t *testing.T) {
 	}
 	g := grants.Grant{Mounts: []grants.Mount{{Path: "/opt/tools", Mode: grants.MountModeRO}}}
 	exists := func(string) (bool, error) { return false, nil }
+	old = append(old, toolMounts("/home/a")...)
 	cs, err := CheckShadow(old, g, "/ws", "/run", "/home/a", exists)
 	if err != nil {
 		t.Fatal(err)
@@ -88,6 +92,8 @@ func TestCheckShadowInspectedWorkspaceHome(t *testing.T) {
 				{Type: "bind", Source: "/run/old", Destination: paths.GuestRunDir},
 			}, []inspectMount{{Type: "volume", Source: homes.VolumeName, Target: "/home/user"}})
 			g := grants.Grant{Mounts: []grants.Mount{{Path: "/home/user/tools", Mode: grants.MountModeRO}}}
+			old = append(old, toolMounts("/home/a")...)
+			old = append(old, toolMounts("/home/user")...)
 			cs, err := CheckShadow(old, g, "/home/user/src/demo-app", "/run/old", "/home/user", func(string) (bool, error) { return true, nil })
 			if err != nil || len(cs) != 0 {
 				t.Fatalf("unchanged HOME and nested binds: conflicts = %+v, %v", cs, err)
@@ -100,6 +106,7 @@ func TestCheckShadowChangedVolumeStillConflicts(t *testing.T) {
 	old := liveMounts([]inspectLiveMount{
 		{Type: "volume", Name: "other-home", Source: "/var/lib/docker/volumes/other-home/_data", Destination: "/home/a"},
 	}, nil)
+	old = append(old, toolMounts("/home/a")...)
 	cs, err := CheckShadow(old, grants.Grant{}, "/ws", "/run", "/home/a", func(p string) (bool, error) { return p == "/home/a", nil })
 	if err != nil || len(cs) != 1 || cs[0].OldSource != "other-home" {
 		t.Fatalf("changed HOME: conflicts = %+v, %v", cs, err)
@@ -115,6 +122,7 @@ func TestCheckShadowChangedParentPreservesRemountedChild(t *testing.T) {
 		{Path: "/opt/tools", Mode: grants.MountModeRO},
 		{Path: "/opt/tools/bin", Mode: grants.MountModeRO},
 	}}
+	old = append(old, toolMounts("/home/a")...)
 	cs, err := CheckShadow(old, g, "/ws", "/run", "/home/a", func(p string) (bool, error) { return p == "/opt/tools", nil })
 	if err != nil || len(cs) != 1 || cs[0].Path != "/opt/tools" {
 		t.Fatalf("only changed parent should conflict: %+v, %v", cs, err)

@@ -5,39 +5,11 @@
       "kind": "helper",
       "helperSrc": "/usr/local/bin/agentbox-exec",
       "helperDst": "/usr/local/bin/agentbox-exec",
-      "verify": ["test", "-x", "/usr/local/bin/agentbox-exec"]
-    },
-    {
-      "id": "grok",
-      "kind": "helper",
-      "component": "grok",
-      "helperSrc": "/usr/local/bin/grok",
-      "helperDst": "/usr/local/bin/grok",
-      "verify": ["grok", "--version"]
-    },
-    {
-      "id": "claude",
-      "kind": "component",
-      "component": "claude",
-      "check": ["claude", "--version"],
-      "apply": ["npm", "install", "-g", "@anthropic-ai/claude-code@{{claude}}"],
-      "verify": ["claude", "--version"]
-    },
-    {
-      "id": "codex",
-      "kind": "component",
-      "component": "codex",
-      "check": ["codex", "--version"],
-      "apply": ["npm", "install", "-g", "@openai/codex@{{codex}}"],
-      "verify": ["codex", "--version"]
-    },
-    {
-      "id": "ccstatusline",
-      "kind": "component",
-      "component": "ccstatusline",
-      "check": ["ccstatusline", "--version"],
-      "apply": ["npm", "install", "-g", "ccstatusline@{{ccstatusline}}"],
-      "verify": ["ccstatusline", "--version"]
+      "verify": [
+        "test",
+        "-x",
+        "/usr/local/bin/agentbox-exec"
+      ]
     }
   ]
 }

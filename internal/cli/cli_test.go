@@ -4,16 +4,20 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/testutil"
+	"github.com/KeithCoreDumped/agentbox/internal/tools"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -369,6 +373,7 @@ func TestInspectShowsGrant(t *testing.T) {
 }
 
 func TestUpgradeCurrentDoesNotSnapshot(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
@@ -390,6 +395,7 @@ func TestUpgradeCurrentDoesNotSnapshot(t *testing.T) {
 	}
 	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"3","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
 		name, id, id, canonical, id, home, "homes/"+id+"/home")
+	inspect = addToolMountFixtures(t, inspect, home)
 	stub := fmt.Sprintf(`#!/bin/sh
 %s
 dir=%q
@@ -410,7 +416,7 @@ case "$1" in
       "$sed" 's/^\[//;s/\]$//' "$file"
     done
     printf ']\n' ;;
-  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; else echo '{"io.agentbox.helper-protocol":"3"}'; fi ;;
+  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; elif [ "$4" = "{{.Architecture}}" ]; then echo `+runtime.GOARCH+`; else echo '{"io.agentbox.helper-protocol":"3"}'; fi ;;
   version) echo 27.1.0 ;;
   volume) printf '[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]\n' ;;
   run) : ;;
@@ -429,6 +435,9 @@ for i,arg in enumerate(args):
     if arg == '--name': c['Name'] = '/' + args[i+1]
     if arg == '--label':
         k,v = args[i+1].split('=',1); labels[k] = v
+    if arg == '--mount':
+        opts=dict(x.split('=',1) if '=' in x else (x,'true') for x in args[i+1].split(','))
+        if opts.get('type') == 'bind': mounts.append({'Type':'bind','Source':opts.get('src',opts.get('source')),'Target':opts.get('dst',opts.get('target')),'ReadOnly':'readonly' in opts})
     if arg == '-v':
         p = args[i+1].split(':'); mounts.append({'Type':'bind','Source':p[0],'Target':p[1]})
 c['Config']['Image'] = args[-3]
@@ -540,4 +549,23 @@ func cliHostHome(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return home
+}
+
+func addToolMountFixtures(t *testing.T, inspect, home string) string {
+	t.Helper()
+	var docs []map[string]any
+	if err := json.Unmarshal([]byte(inspect), &docs); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range docs {
+		host := d["HostConfig"].(map[string]any)
+		mounts, _ := host["Mounts"].([]any)
+		mounts = append(mounts, map[string]any{"Type": "bind", "Source": paths.ToolsDir(), "Target": tools.GuestRoot, "ReadOnly": true})
+		for _, sub := range []string{".local/share/claude", ".codex/packages", ".grok/downloads"} {
+			mounts = append(mounts, map[string]any{"Type": "bind", "Source": paths.EmptyDir(), "Target": filepath.Join(home, sub), "ReadOnly": true})
+		}
+		host["Mounts"] = mounts
+	}
+	b, _ := json.Marshal(docs)
+	return string(b)
 }
