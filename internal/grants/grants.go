@@ -90,6 +90,7 @@ type Device struct {
 // Permission is read on every exec and never part of the digest.
 type Grant struct {
 	GPU        bool
+	UV         bool
 	Conda      bool
 	Network    string
 	Workspace  string
@@ -112,7 +113,7 @@ func (g Grant) EffectivePermission() (permission, source string) {
 
 // Empty reports whether g requests no extra resources.
 func (g Grant) Empty() bool {
-	return len(g.Mounts) == 0 && len(g.Devices) == 0 && g.Network != "proxy" && !g.GPU && !g.Conda
+	return len(g.Mounts) == 0 && len(g.Devices) == 0 && g.Network != "proxy" && !g.GPU && !g.Conda && !g.UV
 }
 
 // FilePath is ~/.config/agentbox/workspaces/<project>-<short-hash>.toml
@@ -188,6 +189,7 @@ func LoadNetwork(canonical, profile string) (string, error) {
 
 type fileTOML struct {
 	GPU        bool         `toml:"gpu"`
+	UV         bool         `toml:"uv"`
 	Conda      bool         `toml:"conda"`
 	Network    string       `toml:"network"`
 	Workspace  string       `toml:"workspace"`
@@ -213,7 +215,7 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 	// key without echoing potentially sensitive TOML source text.
 	var raw map[string]any
 	if _, err := toml.Decode(string(data), &raw); err == nil {
-		for _, resource := range []string{"gpu", "conda"} {
+		for _, resource := range []string{"gpu", "conda", "uv"} {
 			if value, exists := raw[resource]; exists {
 				if _, ok := value.(bool); !ok {
 					return fileTOML{}, fmt.Errorf("%s must be a boolean", resource)
@@ -234,7 +236,7 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 		var problems []string
 		for _, key := range keys {
 			problem := "unknown grant key " + key.String()
-			if len(key) > 1 && (key[len(key)-1] == "gpu" || key[len(key)-1] == "conda") {
+			if len(key) > 1 && (key[len(key)-1] == "gpu" || key[len(key)-1] == "conda" || key[len(key)-1] == "uv") {
 				problem += "; " + key[len(key)-1] + " 须移到所有表之前 (move " + key[len(key)-1] + " before all tables)"
 			}
 			problems = append(problems, problem)
@@ -265,7 +267,10 @@ func parseWithConda(data []byte, canonical, recordedPrefix string) (Grant, error
 	if f.GPU && hostOS != "linux" {
 		return Grant{}, errors.New("gpu = true is only supported on Linux hosts")
 	}
-	g := Grant{Conda: f.Conda, GPU: f.GPU, Workspace: canonical, Permission: f.Permission, Network: f.Network}
+	g := Grant{UV: f.UV, Conda: f.Conda, GPU: f.GPU, Workspace: canonical, Permission: f.Permission, Network: f.Network}
+	if f.UV && hostOS != "linux" {
+		return Grant{}, errors.New("uv = true is only supported on Linux hosts")
+	}
 	if f.Conda {
 		if hostOS != "linux" {
 			return Grant{}, errors.New("conda = true is only supported on Linux hosts")
@@ -428,6 +433,9 @@ func Digest(g Grant) string {
 	}
 	if g.GPU {
 		b.WriteString("gpu all\n")
+	}
+	if g.UV {
+		b.WriteString("uv host\n")
 	}
 	if g.Conda {
 		b.WriteString("conda host\n")

@@ -11,6 +11,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/uvcache"
 )
 
 // ShadowConflict is a new or changed mount that would hide files the
@@ -139,6 +140,9 @@ func plannedMounts(g grants.Grant, workspace, runDir, home string) []LiveMount {
 		{Type: "volume", Source: homes.VolumeName, Destination: home},
 	}
 	out = append(out, toolMounts(home)...)
+	if g.UV {
+		out = append(out, uvCacheMount())
+	}
 	if g.Network == "proxy" {
 		out = append(out, LiveMount{Type: "bind", Source: filepath.Join(runDir, "resolv.conf"), Destination: "/etc/resolv.conf", Mode: "ro"})
 	}
@@ -198,8 +202,23 @@ func pathHasContentIn(nameOrID, guestPath string) (bool, error) {
 }
 
 func internalToolMount(n LiveMount, home string) bool {
+	if n == uvCacheMount() {
+		return true
+	}
 	for _, m := range toolMounts(home) {
 		if n == m {
+			return true
+		}
+	}
+	return false
+}
+
+func uvCacheMount() LiveMount {
+	return LiveMount{Type: "bind", Source: paths.UVCacheMountDir(), Destination: uvcache.GuestRoot, Mode: "ro"}
+}
+func validUVBind(mounts []inspectMount) bool {
+	for _, m := range mounts {
+		if m.Target == uvcache.GuestRoot && m.Source == paths.UVCacheMountDir() && m.Type == "bind" && m.ReadOnly && m.BindOptions != nil && m.BindOptions.Propagation == "rslave" && m.BindOptions.ReadOnlyNonRecursive {
 			return true
 		}
 	}

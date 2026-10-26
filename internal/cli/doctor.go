@@ -31,6 +31,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/session"
 	"github.com/KeithCoreDumped/agentbox/internal/shim"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
+	"github.com/KeithCoreDumped/agentbox/internal/uvcache"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -805,7 +806,29 @@ func (d *doctor) toolLayer(cfg config.Config) {
 		d.warn("cannot inspect managed tool mounts: %v", err)
 	}
 	var conda *pkgcfg.CondaInfo
+	// Status walks the shared upper; containers share one view, so inspect it once.
+	var uvState *uvcache.State
 	for _, c := range infos {
+		if c.Labels[uvcache.Label] == "true" {
+			if uvState == nil {
+				s := uvcache.Status()
+				uvState = &s
+			}
+			s := *uvState
+			if !c.UVCacheMountValid {
+				d.fail("%s uv: invalid cache mount; run agentbox upgrade --rebuild", c.Name)
+			}
+			if s.Active {
+				d.ok("%s uv: lower %s, upper %d bytes", c.Name, s.Lower, s.UpperBytes)
+				if s.Reason != "" {
+					d.warn("%s uv: %s", c.Name, s.Reason)
+				}
+			} else {
+				d.fail("%s uv: %s; restore FUSE dependencies and host cache, then run a managed session", c.Name, s.Reason)
+			}
+		} else {
+			d.ok("%s uv: shared cache not enabled (grant uv = true)", c.Name)
+		}
 		for _, warning := range container.ToolMountWarnings(c) {
 			d.warn("%s: %s", c.Name, warning)
 		}
@@ -880,7 +903,6 @@ func (d *doctor) toolLayer(cfg config.Config) {
 	for _, k := range report.Omitted {
 		d.ok("package configuration omitted %s", k)
 	}
-	d.ok("uv: private per-workspace cache")
 }
 
 // printable replaces control characters (C0 including ESC, DEL, C1) so

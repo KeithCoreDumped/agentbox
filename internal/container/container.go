@@ -33,6 +33,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/release"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
+	"github.com/KeithCoreDumped/agentbox/internal/uvcache"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -75,23 +76,25 @@ var ErrDockerNotFound = errors.New("docker CLI not found in PATH")
 
 // Info is one agentbox container discovered via docker inspect.
 type Info struct {
-	StartedAt      string
-	Networks       map[string]string
-	ID             string
-	ImageID        string
-	Name           string
-	Image          string
-	State          string // created | running | exited | ...
-	Hostname       string
-	User           *string
-	Init           *bool
-	Env            []string
-	DeviceRequests *[]DeviceRequest
-	Devices        *[]inspectDevice
-	GroupAdd       []string
-	Labels         map[string]string
-	HostMounts     []homes.Mount
-	live           []LiveMount
+	// UVCacheMountValid records Docker's readonly parent/rslave/writable-child contract.
+	UVCacheMountValid bool
+	StartedAt         string
+	Networks          map[string]string
+	ID                string
+	ImageID           string
+	Name              string
+	Image             string
+	State             string // created | running | exited | ...
+	Hostname          string
+	User              *string
+	Init              *bool
+	Env               []string
+	DeviceRequests    *[]DeviceRequest
+	Devices           *[]inspectDevice
+	GroupAdd          []string
+	Labels            map[string]string
+	HostMounts        []homes.Mount
+	live              []LiveMount
 }
 
 // WorkspaceID returns the container's discovery key ("" for foreign
@@ -328,6 +331,10 @@ type inspectLiveMount struct {
 }
 
 type inspectMount struct {
+	BindOptions *struct {
+		Propagation          string
+		ReadOnlyNonRecursive bool
+	} `json:"BindOptions"`
 	Type          string `json:"Type"`
 	Source        string `json:"Source"`
 	Target        string `json:"Target"`
@@ -375,9 +382,10 @@ func decodeContainerInspect(out []byte) ([]Info, error) {
 			State:    c.State.Status,
 			Hostname: c.Config.Hostname,
 			User:     c.Config.User, Init: c.HostConfig.Init, Env: c.Config.Env, Devices: c.HostConfig.Devices, GroupAdd: c.HostConfig.GroupAdd,
-			Labels:     labels,
-			HostMounts: hostMounts(c.HostConfig.Mounts, c.HostConfig.Binds),
-			live:       liveMounts(c.Mounts, c.HostConfig.Mounts),
+			Labels:            labels,
+			UVCacheMountValid: validUVBind(c.HostConfig.Mounts),
+			HostMounts:        hostMounts(c.HostConfig.Mounts, c.HostConfig.Binds),
+			live:              liveMounts(c.Mounts, c.HostConfig.Mounts),
 		})
 	}
 	return infos, nil
@@ -790,6 +798,11 @@ func createWorkspaceContainer(o *createOpts) error {
 	if err := tools.EnsureRoots(); err != nil {
 		return err
 	}
+	if o.Grant.UV {
+		if err := uvcache.EnsureRoot(); err != nil {
+			return err
+		}
+	}
 	if o.Grant.Conda {
 		info, err := detectConda(o.Grant, o.Root, o.RunDir, o.Home)
 		if err != nil {
@@ -848,6 +861,21 @@ func finishGeneration(o createOpts, progress io.Writer) (*Info, error) {
 // make it active. Never remove a mismatched container by name: it may
 // belong to another workspace or to a user.
 func validateCandidate(c Info, o createOpts) error {
+	if o.Grant.UV {
+		if c.Labels[uvcache.Label] != "true" || !c.UVCacheMountValid {
+			return fmt.Errorf("candidate container %s missing readonly rslave uv cache mount", c.Name)
+		}
+	} else {
+		if c.Labels[uvcache.Label] != "" {
+			return fmt.Errorf("candidate has unexpected uv cache label")
+		}
+		for _, m := range c.HostMounts {
+			if m.Target == uvcache.GuestRoot {
+				return fmt.Errorf("candidate has ungranted uv cache mount")
+			}
+		}
+	}
+
 	if o.Grant.Conda && o.Conda == nil {
 		info, err := pkgcfg.ParseCondaLabel(c.Labels[pkgcfg.CondaLabel])
 		if err != nil {
@@ -1073,6 +1101,15 @@ func createArgs(o createOpts) ([]string, error) {
 	if err := checkRootlessNetwork(o.Grant.Network); err != nil {
 		return nil, err
 	}
+	if o.Grant.UV {
+		rootless, err := dockerRootless()
+		if err != nil {
+			return nil, err
+		}
+		if runtime.GOOS != "linux" || !rootless {
+			return nil, &ProxyConfigError{fmt.Errorf("uv = true requires Linux rootless Docker")}
+		}
+	}
 	project := workspace.Project(o.Root)
 	rev := ""
 	if o.Version.Revision > 0 {
@@ -1099,6 +1136,7 @@ func createArgs(o createOpts) ([]string, error) {
 	labels := [][2]string{
 		{LabelManaged, "true"},
 		{pkgcfg.CondaLabel, ""},
+		{uvcache.Label, ""},
 		{"agentbox.tool-arch", toolArch(o.ToolArch)},
 		{LabelHelperProtocol, strconv.Itoa(o.HelperProtocol)},
 		{LabelSchema, SchemaV2},
@@ -1153,6 +1191,9 @@ func createArgs(o createOpts) ([]string, error) {
 	args = append(args, "--mount", "type=bind,src="+paths.ToolsDir()+",dst="+tools.GuestRoot+",readonly")
 	for _, sub := range toolUpdateDirs {
 		args = append(args, "--mount", "type=bind,src="+paths.EmptyDir()+",dst="+filepath.Join(o.Home, sub)+",readonly")
+	}
+	if o.Grant.UV {
+		args = append(args, "--mount", uvcache.MountSpec(), "--label", uvcache.Label+"=true")
 	}
 	args = append(args, "-e", "PATH="+tools.GuestBin+":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
 	if o.Conda != nil {

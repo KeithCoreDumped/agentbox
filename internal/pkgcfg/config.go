@@ -20,6 +20,7 @@ import (
 
 type Options struct {
 	Home, GOOS string
+	UVCacheDir string
 	Conda      *CondaInfo
 }
 
@@ -96,6 +97,15 @@ func MergeUV(low, high map[string]any) map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+// HostUV reads the merged host settings before host-only keys are filtered.
+func HostUV(home string) (map[string]any, error) {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	m, _, err := loadUV(UVSources(home))
+	return m, err
 }
 
 func loadUV(paths []string) (map[string]any, []string, error) {
@@ -452,11 +462,22 @@ func Refresh(runDir string, opts Options) (Report, error) {
 	uv, used, e := loadUV(UVSources(opts.Home))
 	r.UVSources = used
 	if e != nil {
-		if e = r.sourceError(root, e, filepath.Join(dir, "uv.toml"), nil); e != nil {
+		var own bytes.Buffer
+		settings := map[string]any{}
+		if opts.UVCacheDir != "" {
+			settings["cache-dir"] = opts.UVCacheDir
+		}
+		if err := toml.NewEncoder(&own).Encode(settings); err != nil {
+			return r, err
+		}
+		if e = r.sourceError(root, e, filepath.Join(dir, "uv.toml"), own.Bytes()); e != nil {
 			return r, e
 		}
 	} else {
 		filterUV(uv, "", &r)
+		if opts.UVCacheDir != "" {
+			uv["cache-dir"] = opts.UVCacheDir
+		}
 		var b bytes.Buffer
 		if e = toml.NewEncoder(&b).Encode(uv); e != nil {
 			return r, e
@@ -464,6 +485,11 @@ func Refresh(runDir string, opts Options) (Report, error) {
 		if e = writeChanged(root, filepath.Join(dir, "uv.toml"), b.Bytes()); e != nil {
 			return r, e
 		}
+	}
+	// Even a retained file must obey this container's recorded cache grant.
+	// Rebuilds can reuse a RunDir whose previous generation had another grant.
+	if e := enforceUVCache(root, filepath.Join(dir, "uv.toml"), opts.UVCacheDir); e != nil {
+		return r, e
 	}
 	if pip, e := generatePip(PipSources(opts.Home), &r); e != nil {
 		if e = r.sourceError(root, e, filepath.Join(dir, "pip.conf"), nil); e != nil {
@@ -523,4 +549,25 @@ func replaceSymlink(root *os.Root, target, path string) error {
 		return e
 	}
 	return nil
+}
+
+func enforceUVCache(root *os.Root, path, cache string) error {
+	b, err := readGenerated(root, path)
+	if err != nil {
+		return err
+	}
+	m := map[string]any{}
+	if _, err = toml.Decode(string(b), &m); err != nil {
+		// Generated files are container-writable; only retain parseable settings.
+		m = map[string]any{}
+	}
+	delete(m, "cache-dir")
+	if cache != "" {
+		m["cache-dir"] = cache
+	}
+	var out bytes.Buffer
+	if err = toml.NewEncoder(&out).Encode(m); err != nil {
+		return err
+	}
+	return writeChanged(root, path, out.Bytes())
 }

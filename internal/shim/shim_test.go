@@ -164,3 +164,20 @@ func TestCollectNoticesKeepsFallbackWarnings(t *testing.T) {
 		t.Fatalf("notices = %v, want %v", got, want)
 	}
 }
+
+func TestUVNoticeTakesPrecedenceOverEmbeddedHostError(t *testing.T) {
+	warnings := []string{"uv-cache-unavailable: host cache unsupported; previously generated status_line"}
+	notices := collectNotices(container.Info{}, config.Config{}, nil, false, warnings)
+	found := false
+	for _, n := range notices {
+		if n.Code == "uv-cache-unavailable" {
+			found = true
+		}
+		if n.Code == "package-config-fallback" || n.Code == "statusline-dropped" {
+			t.Fatal("uv warning misclassified", n)
+		}
+	}
+	if !found {
+		t.Fatal("missing uv notice")
+	}
+}

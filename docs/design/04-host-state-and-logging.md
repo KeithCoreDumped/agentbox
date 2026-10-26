@@ -50,9 +50,18 @@
     <tool>/<version>-<identity>/  版本目录,入口为 bin/<cmd>
     <tool>/current                -> 当前版本;只保留当前与上一个版本
 
+~/.cache/agentbox/uv/          $XDG_CACHE_HOME/agentbox/uv，Linux rootless 的用户私有缓存
+    <lower-id>/upper/          所有已授权 workspace 共用的写入层，无容量上限
+    <lower-id>/work/           fuse-overlayfs 工作目录
+    mnt/merged/               固定挂载点；父目录始终保留，readonly + rslave 挂到容器
+    active.json               当前 lower 规范路径及路径/dev/inode 哈希
+    fuse-overlayfs.log        宿主后台挂载日志；每次 managed 调用检测并按需恢复
+
 ~/.local/lib/agentbox/bin/      私有 shim 目录
 ~/.local/bin/agentbox           主 executable
 ```
+
+uv 联合视图锁位于 `locks/uvcache.lock`。lower 变化成功切换后删除旧 upper；挂载前恢复 whiteout 与 opaque 标记；缓存回收使用容器内 `uv cache prune`。卸载时可运行 `fusermount3 -u "${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/uv/mnt/merged"`。
 
 不把状态散落到 workspace。reaper 以 `<exec-id>.lock` 为入口,并删除同 id 的 `<exec-id>.*`(含 settings 投影与清单)。这两类文件写在 lock 创建之前,若 shim 在此窗口被 SIGKILL 会残留;内容不是凭据,窗口很小。
 

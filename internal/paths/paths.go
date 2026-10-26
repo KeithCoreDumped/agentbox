@@ -139,3 +139,8 @@ func ToolsDir() string {
 
 // EmptyDir supplies read-only empty mounts over CLI updater destinations.
 func EmptyDir() string { return filepath.Join(StateDir(), "empty") }
+
+// CacheDir holds disposable host caches, separate from persistent state.
+func CacheDir() string        { return filepath.Join(xdg("XDG_CACHE_HOME", ".cache"), "agentbox") }
+func UVCacheDir() string      { return filepath.Join(CacheDir(), "uv") }
+func UVCacheMountDir() string { return filepath.Join(UVCacheDir(), "mnt") }

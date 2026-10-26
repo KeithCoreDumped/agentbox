@@ -9,6 +9,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/proxy"
+	"github.com/KeithCoreDumped/agentbox/internal/uvcache"
 	"io"
 	"net"
 	"net/netip"
@@ -505,6 +506,11 @@ func readyProxy(c Info) (proxy.Snapshot, bool) {
 
 func startContainer(c Info, w io.Writer) (err error) {
 	if !c.Running() {
+		if c.Labels[uvcache.Label] == "true" {
+			if err = uvcache.EnsureRoot(); err != nil {
+				return err
+			}
+		}
 		if err = ensureToolMountSources(); err != nil {
 			return err
 		}

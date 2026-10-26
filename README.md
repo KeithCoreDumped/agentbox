@@ -66,7 +66,24 @@ managed 容器的 hostname 是 `managed-<project>`(非 default profile 时为 `m
 
 ## Python 镜像源与 conda
 
-Linux managed 调用会刷新宿主 uv/pip 的镜像源配置，生成文件经 `/etc/uv/uv.toml` 和 `/etc/pip.conf` 读取；宿主配置改变后下一次调用生效。含凭据的 uv/pip URL 会被省略，由 doctor 报告；宿主目录类设置（uv `cache-dir`、`python-install-dir`、`tool-dir`、`tool-bin-dir`）与本地路径 `find-links` 也不写入，doctor 只列键名。宿主配置文件无法解析时保留上一次生成的文件并警告，doctor 报错。不转发宿主代理设置。容器内 uv 使用 workspace HOME 中的私有缓存，不复用宿主共享缓存。macOS 不注入这些宿主配置。
+Linux managed 调用会刷新宿主 uv/pip 的镜像源配置，生成文件经 `/etc/uv/uv.toml` 和 `/etc/pip.conf` 读取；宿主配置改变后下一次调用生效。含凭据的 uv/pip URL 会被省略，由 doctor 报告；宿主目录类设置（uv `cache-dir`、`python-install-dir`、`tool-dir`、`tool-bin-dir`）与本地路径 `find-links` 也不写入，doctor 只列键名。宿主配置文件无法解析时保留上一次生成的文件并警告，doctor 报错。不转发宿主代理设置。未启用缓存复用时，容器内 uv 使用 workspace HOME 中的私有缓存。macOS 不注入这些宿主配置。
+
+需要复用宿主 uv 缓存时，在 workspace grant 的所有 TOML 表之前添加 `uv = true`，再运行 `agentbox upgrade .`。本功能只支持 Linux rootless Docker，需要宿主已有 `/dev/fuse`、`fuse-overlayfs`、`fusermount3`，Docker ≥ 25，且缓存所在父挂载支持向 rootless daemon 传播子挂载。宿主缓存只读复用，新内容写入同一用户跨 workspace 共享的私有层；容器缓存路径固定为 `/opt/agentbox/cache/uv/merged`。宿主缓存更新可直接可见，失效挂载在下一次 managed 调用恢复。不可用时会话记录 `uv-cache-unavailable`，doctor 报错，uv 访问缓存失败。rootful Docker 拒绝 `uv = true`，macOS 不支持。
+
+宿主缓存应位于 workspace 之外，也不要通过其他 grant 将原目录暴露为可写。uv 的部分缓存元数据含绝对 archive 路径；若原目录另有可写入口，uv 可能沿该路径操作，联合视图的只读 lower 无法保护这个额外入口。
+
+私有写入层没有容量上限，可在容器内运行 `uv cache prune` 或 `uv cache clean 包名`；清理只影响该用户的联合视图，重挂时恢复被遮蔽的宿主条目。uv 0.9.7 不带包名的全量 `uv cache clean` 最后尝试删除缓存根目录，会因父目录只读报 EROFS；使用按包清理。
+
+若宿主清理 archive 后安装报缓存目录不存在，清掉对应包的失效引用，再重试原安装或同步命令。例如在 workspace 中运行：
+
+```sh
+agentbox exec . -- uv cache clean requests
+# 随后重试原来的安装或同步命令
+```
+
+需要可用的包源或本地 wheel；离线且原包已不存在时无法恢复。此操作不修改宿主共享缓存，但影响该用户所有已授权 workspace 的联合视图，应等待其他 uv 任务结束再执行。宿主 lower 中的失效引用仍在；再次清理私有层并重挂后若重现，可重复上述步骤，或由缓存维护者修复 lower。
+
+宿主缓存位置改变后重挂并删除旧写入层。撤销 `uv = true` 后运行 `agentbox upgrade .`。不可用时会卸载旧视图；若旧挂载无法卸载，则拒绝本次 managed 调用，恢复依赖或卸载权限后重试。卸载 agentbox 前如需卸载联合视图，运行 `fusermount3 -u "${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/uv/mnt/merged"`。正式产品的完整实机验收尚未完成，详见 [计划](docs/plans/261025-uv-shared-cache.md)。
 
 需要复用宿主 conda 时，在 workspace grant 的所有 TOML 表之前添加 `conda = true`，再运行 `agentbox upgrade .`。prefix 和现存包缓存以同路径只读挂载，conda 与宿主版本一致；新环境位于容器 HOME 的 `~/.conda/envs`，新包位于 `~/.cache/agentbox/conda-pkgs`。支持 `conda create --offline` 复用已有包；跨挂载点会复制文件，环境本身仍占空间。建议环境内使用 `uv pip`。
 

@@ -35,6 +35,10 @@ workspace = %q
 # Read-only host conda and package caches (Linux only). Base and prefix env
 # files are visible; host .condarc credentials are included. Keep before tables.
 # conda = true
+
+# Reuse host uv cache read-only with a per-user writable layer (Linux rootless).
+# Requires fuse-overlayfs and fusermount3. Keep before all tables.
+# uv = true
 `
 	}
 	s += `

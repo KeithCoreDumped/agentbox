@@ -295,7 +295,7 @@ func logAdvice(e logging.Event) string {
 			return "run `agentbox upgrade`"
 		case "legacy-shared-home":
 			return "run `agentbox upgrade` to use isolated HOME; old history will not carry over"
-		case "home-error", "package-config-fallback", "tool-fallback":
+		case "home-error", "package-config-fallback", "tool-fallback", "uv-cache-unavailable":
 			return "run `agentbox doctor`"
 		case "grant-error":
 			return "run `agentbox status --details`"

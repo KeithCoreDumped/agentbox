@@ -15,9 +15,11 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/release"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
+	"github.com/KeithCoreDumped/agentbox/internal/uvcache"
 )
 
 var refreshRunTools = refreshRuntime
+var ensureUVCache = uvcache.Ensure
 
 // RefreshRuntime is shared by starts and managed invocations. Fixed mount
 // roots and generated config entrypoints make host updates visible in place.
@@ -47,9 +49,21 @@ func refreshRuntime(c Info) (map[string]tools.Entry, pkgcfg.Report, error) {
 		}
 		conda = recorded
 	}
-	// uv keeps its private cache in the workspace HOME volume; the shared
-	// host cache was rejected by validation, so cache-dir is never generated.
-	report, err := pkgcfg.Refresh(paths.RunDir(c.Name), pkgcfg.Options{Conda: conda})
+	opts := pkgcfg.Options{Conda: conda}
+	var warning string
+	if c.Labels[uvcache.Label] == "true" {
+		opts.UVCacheDir = uvcache.GuestMerged
+		if s := ensureUVCache(); !s.Active {
+			warning = uvcache.WarningPrefix + s.Reason
+			if s.MountRetained {
+				return entries, pkgcfg.Report{Warnings: []string{warning}}, fmt.Errorf("%scannot invalidate previous cache view: %s; restore the host cache/FUSE dependencies and retry", uvcache.WarningPrefix, s.Reason)
+			}
+		}
+	}
+	report, err := pkgcfg.Refresh(paths.RunDir(c.Name), opts)
+	if warning != "" {
+		report.Warnings = append(report.Warnings, warning)
+	}
 	return entries, report, err
 }
 
