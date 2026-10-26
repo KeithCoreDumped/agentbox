@@ -106,4 +106,4 @@ keeper 用继承的 flock 保证单实例,Unix 控制 socket 0600。全部 TCP �
 
 list/status/doctor 显示 network: proxy、proxy-down、route-missing、stale-proxy。doctor 只读检查平台、配置、镜像、网络、host route、upstream 与组件状态,不会启动 helper 或容器。配置错误退出 95,代理准备失败退出 92。
 
-实现背景与真实环境验证见 [计划](../plans/261009-network-proxy-sidecar.md) 和 [验证记录](../plans/261009-network-proxy-sidecar-validation.md)。
+实现背景与真实环境验证见 [计划](../plans/261009-network-proxy-sidecar.md)。

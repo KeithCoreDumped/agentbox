@@ -97,4 +97,4 @@ GPU 容器每次启动记录宿主驱动版本，会话前发现变化时，空�
 
 容器内更新器目标由只读空挂载保护，请在宿主更新 CLI。交互式终端会话中，若 Codex/Grok 在容器 HOME 留下的更新检查缓存显示有更新版本，会在 stderr 提示更新宿主 CLI；不联网检查，Claude 不提示，非终端会话不提示。`agentbox doctor` 报告来源、复制退回、退回旧版本、glibc 兼容性与影子安装。
 
-可用 `[tools.mirrors]` 设置 `github`、`claude`、`npm` 分发镜像。下载只使用这些显式镜像和标准代理环境变量，不读取宿主 npm registry 或 uv index，并校验官方或 release manifest 的完整性信息。uv 共享缓存实测后决定长期使用私有缓存，不启用 FUSE 联合视图，详见对应计划。
+可用 `[tools.mirrors]` 设置 `github`、`claude`、`npm` 分发镜像。下载只使用这些显式镜像和标准代理环境变量，不读取宿主 npm registry 或 uv index，并校验官方或 release manifest 的完整性信息。uv 宿主共享缓存复用（FUSE 联合视图）尚未交付，详见对应计划。

@@ -5,8 +5,8 @@ By default it uses only temporary fixture lowers. With --lower it also mounts
 that real host uv cache as a read-only overlay lower (copy-up goes to a
 temporary upper; the lower itself is never written) and runs an offline uv
 install against it. Does not pull images or install programs. The current host
-fails live lower additions (Q2); agentbox uses private per-workspace caches.
-This script records the regression gate.
+requires timeout=0 to observe live lower changes. This script validates
+the shared-cache candidate; passing it does not enable production mounts.
 """
 import argparse
 import json
@@ -51,7 +51,7 @@ def main():
             raise RuntimeError('missing /dev/fuse')
         security = json.loads(run('docker', 'info', '--format', '{{json .SecurityOptions}}').stdout)
         if 'name=rootless' not in security:
-            raise RuntimeError('rootful Docker: private cache fallback required')
+            raise RuntimeError('rootful Docker: shared-cache candidate not supported by this gate')
         run('docker', 'image', 'inspect', args.image)
         result['fuse_overlayfs_version'] = run('fuse-overlayfs', '--version').stdout.strip()
         base = Path(tempfile.mkdtemp(prefix='agentbox-uv-gate-', dir=Path.home()))
@@ -60,9 +60,11 @@ def main():
             (base / name).mkdir(parents=True)
         for suffix in ('a', 'b'):
             (base / ('lower-' + suffix) / 'marker').write_text(suffix)
+            (base / ('lower-' + suffix) / 'obsolete').write_text('delete-me')
+            (base / ('lower-' + suffix) / 'nested').mkdir()
         def mount(suffix):
             nonlocal mounted
-            opts = ','.join([f'lowerdir={base / ("lower-" + suffix)}', f'upperdir={base / ("upper-" + suffix)}', f'workdir={base / ("work-" + suffix)}', f'squash_to_uid={os.getuid()}', f'squash_to_gid={os.getgid()}', 'entry_timeout=0', 'attr_timeout=0', 'negative_timeout=0'])
+            opts = ','.join([f'lowerdir={base / ("lower-" + suffix)}', f'upperdir={base / ("upper-" + suffix)}', f'workdir={base / ("work-" + suffix)}', f'squash_to_uid={os.getuid()}', f'squash_to_gid={os.getgid()}', 'timeout=0'])
             run('fuse-overlayfs', '-o', opts, str(merged))
             mounted = True
         mount('a')
@@ -79,6 +81,14 @@ def main():
                 break
             time.sleep(.1)
         result['checks']['live_lower_addition'] = visible
+        # Warm both positive and negative lookups before external lower changes.
+        require((merged / 'obsolete').read_text() == 'delete-me', 'existing lower file visible')
+        require(not (merged / 'nested' / 'late').exists(), 'negative nested lookup primed')
+        (base / 'lower-a' / 'nested' / 'late').write_text('new-nested')
+        result['checks']['live_nested_lower_addition'] = (merged / 'nested' / 'late').read_text() == 'new-nested'
+        (base / 'lower-a' / 'obsolete').unlink()
+        result['checks']['live_lower_deletion'] = not (merged / 'obsolete').exists()
+
         (merged / 'marker').write_text('copy-up')
         require((base / 'lower-a' / 'marker').read_text() == 'a', 'copy-up preserves fixture lower')
         require((base / 'upper-a' / 'marker').read_text() == 'copy-up', 'copy-up written to upper')
@@ -110,7 +120,7 @@ def main():
         if seen == 'b':
             run('fusermount3', '-u', str(merged))
             mounted = False
-            opts = ','.join([f'lowerdir={base / "lower-b"}', f'upperdir={base / "upper-b"}', f'workdir={base / "work-b"}', f'squash_to_uid={os.getuid()}', f'squash_to_gid={os.getgid()}', 'entry_timeout=0', 'attr_timeout=0', 'negative_timeout=0'])
+            opts = ','.join([f'lowerdir={base / "lower-b"}', f'upperdir={base / "upper-b"}', f'workdir={base / "work-b"}', f'squash_to_uid={os.getuid()}', f'squash_to_gid={os.getgid()}', 'timeout=0'])
             foreground = subprocess.Popen(['fuse-overlayfs', '-f', '-o', opts, str(merged)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 for _ in range(50):
@@ -147,7 +157,7 @@ def main():
             raise RuntimeError('no foreign-owned .lock fixture found in real lower')
         lock_stat = lock.stat()
         original = lock.read_bytes()
-        opts = ','.join([f'lowerdir={lower}', f'upperdir={base / "upper-real"}', f'workdir={base / "work-real"}', f'squash_to_uid={os.getuid()}', f'squash_to_gid={os.getgid()}', 'entry_timeout=0', 'attr_timeout=0', 'negative_timeout=0'])
+        opts = ','.join([f'lowerdir={lower}', f'upperdir={base / "upper-real"}', f'workdir={base / "work-real"}', f'squash_to_uid={os.getuid()}', f'squash_to_gid={os.getgid()}', 'timeout=0'])
         for name in ('upper-real', 'work-real'):
             (base / name).mkdir()
         run('fuse-overlayfs', '-o', opts, str(merged))
@@ -166,6 +176,16 @@ def main():
                 contender = 'import fcntl,sys; f=open(sys.argv[1],"a"); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)'
                 contended = run('docker', 'exec', uv_cid, 'python3', '-c', contender, '/opt/agentbox/cache/uv/merged/agentbox-gate-lock', check=False)
                 result['checks']['cross_container_flock'] = contended.returncode == 1 and 'BlockingIOError' in contended.stderr
+            finally:
+                holder.wait(timeout=15)
+            # POSIX byte-range locks are a separate primitive from flock.
+            lockcode = 'import fcntl,sys,time; f=open(sys.argv[1],"a+"); fcntl.lockf(f,fcntl.LOCK_EX); print("locked",flush=True); time.sleep(3)'
+            holder = subprocess.Popen(['docker', 'exec', cid, 'python3', '-c', lockcode, '/cache/merged/agentbox-gate-posix-lock'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                require(holder.stdout.readline().strip() == 'locked', 'POSIX lock holder acquired')
+                contender = 'import fcntl,sys; f=open(sys.argv[1],"a+"); fcntl.lockf(f,fcntl.LOCK_EX|fcntl.LOCK_NB)'
+                p = run('docker', 'exec', uv_cid, 'python3', '-c', contender, '/opt/agentbox/cache/uv/merged/agentbox-gate-posix-lock', check=False)
+                result['checks']['cross_container_fcntl'] = p.returncode == 1 and 'BlockingIOError' in p.stderr
             finally:
                 holder.wait(timeout=15)
             run('docker', 'exec', uv_cid, '/tmp/host-uv', 'venv', '--offline', '/tmp/env')
