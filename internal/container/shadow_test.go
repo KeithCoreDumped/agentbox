@@ -1,6 +1,9 @@
 package container
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -126,5 +129,20 @@ func TestCheckShadowChangedParentPreservesRemountedChild(t *testing.T) {
 	cs, err := CheckShadow(old, g, "/ws", "/run", "/home/a", func(p string) (bool, error) { return p == "/opt/tools", nil })
 	if err != nil || len(cs) != 1 || cs[0].Path != "/opt/tools" {
 		t.Fatalf("only changed parent should conflict: %+v, %v", cs, err)
+	}
+}
+
+func TestHasContentScriptIgnoresEmptyDirectories(t *testing.T) {
+	r := t.TempDir()
+	os.Mkdir(filepath.Join(r, "empty"), 0o755)
+	os.Mkdir(filepath.Join(r, "full"), 0o755)
+	os.WriteFile(filepath.Join(r, "full", "f"), nil, 0o600)
+	os.WriteFile(filepath.Join(r, "file"), nil, 0o600)
+	os.Symlink("missing", filepath.Join(r, "dangling"))
+	for name, want := range map[string]bool{"missing": false, "empty": false, "full": true, "file": true, "dangling": true} {
+		err := exec.Command("sh", "-c", hasContentScript, "sh", filepath.Join(r, name)).Run()
+		if got := err == nil; got != want {
+			t.Fatalf("%s: content=%v, want %v (%v)", name, got, want, err)
+		}
 	}
 }

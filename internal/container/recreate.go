@@ -254,7 +254,7 @@ func checkRecreateShadow(c Info, g grants.Grant, root string, allowShadow bool) 
 		started = true
 	}
 	conflicts, err := CheckShadow(c.LiveMounts(), g, root, paths.RunDir(c.Name), home, func(p string) (bool, error) {
-		return pathExistsIn(c.ID, p)
+		return pathHasContentIn(c.ID, p)
 	})
 	if err != nil {
 		return err

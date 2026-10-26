@@ -1151,7 +1151,7 @@ func createArgs(o createOpts) ([]string, error) {
 		args = append(args, "-v", spec)
 	}
 	args = append(args, "--mount", "type=bind,src="+paths.ToolsDir()+",dst="+tools.GuestRoot+",readonly")
-	for _, sub := range []string{".local/share/claude", ".codex/packages", ".grok/downloads"} {
+	for _, sub := range toolUpdateDirs {
 		args = append(args, "--mount", "type=bind,src="+paths.EmptyDir()+",dst="+filepath.Join(o.Home, sub)+",readonly")
 	}
 	args = append(args, "-e", "PATH="+tools.GuestBin+":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")

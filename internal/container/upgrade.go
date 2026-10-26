@@ -126,6 +126,9 @@ func Upgrade(root, profile, imageTag string, opts UpgradeOptions, progress io.Wr
 		c, err = recreateLocked(root, profile, id, pinned, RecreateOptions{AllowShadow: opts.AllowShadow}, progress)
 	}
 	if err == nil {
+		if perr := prepareToolMountPoints(id, pinned); perr != nil {
+			fmt.Fprintf(progress, "agentbox: warning: %v\n", perr)
+		}
 		reportRetained(id, progress)
 	}
 	return c, err

@@ -177,8 +177,13 @@ func isParent(parent, child string) bool {
 	return child != parent && strings.HasPrefix(child, parent+"/")
 }
 
-func pathExistsIn(nameOrID, guestPath string) (bool, error) {
-	_, err := runDocker("exec", nameOrID, "test", "-e", guestPath)
+// hasContentScript exits 1 for a missing path or an empty directory: a
+// mount there hides nothing.
+const hasContentScript = `test -e "$1" || test -L "$1" || exit 1
+if test -d "$1" && ! test -L "$1" && test -z "$(ls -A "$1")"; then exit 1; fi`
+
+func pathHasContentIn(nameOrID, guestPath string) (bool, error) {
+	_, err := runDocker("exec", nameOrID, "sh", "-c", hasContentScript, "sh", guestPath)
 	if err == nil {
 		return true, nil
 	}

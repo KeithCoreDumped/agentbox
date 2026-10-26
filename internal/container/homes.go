@@ -8,6 +8,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"io"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -60,6 +61,46 @@ func ensureWorkspaceHome(root, profile, id, imageTag string) error {
 	}, nil)
 	if err != nil {
 		return fmt.Errorf("preparing workspace HOME: %w", err)
+	}
+	return prepareToolMountPoints(id, imageTag)
+}
+
+// toolMountPointScript creates each component of the HOME-relative tool
+// update mount points as the container user. Docker creates missing mount
+// points as root, which made ~/.codex, ~/.grok and ~/.local unwritable;
+// components left root-owned that way are handed back.
+const toolMountPointScript = `set -eu
+cd "$1"; uid=$2; gid=$3; shift 3
+for rel do
+  p=
+  for part in $(printf '%s' "$rel" | tr / ' '); do
+    p=${p:+$p/}$part
+    if [ -L "$p" ]; then echo "HOME path $p is a symlink" >&2; exit 1; fi
+    if [ ! -e "$p" ]; then
+      mkdir -m 700 "$p"; chown "$uid:$gid" "$p"
+    elif [ "$uid" != 0 ] && [ "$(stat -c %u "$p")" = 0 ]; then
+      chown -h "$uid:$gid" "$p"; chmod 700 "$p"
+    fi
+  done
+done`
+
+// prepareToolMountPoints runs as root so it can repair HOMEs created
+// before the mount points were prepared; only the HOME volume is mounted.
+func prepareToolMountPoints(id, image string) error {
+	cu, err := containerUser()
+	if err != nil {
+		return err
+	}
+	uid, gid, ok := strings.Cut(cu, ":")
+	if !ok {
+		return fmt.Errorf("invalid container user %q", cu)
+	}
+	args := []string{"run", "--rm", "--network", "none", "--user", "0",
+		"--mount", "type=volume,src=" + homes.VolumeName + ",dst=" + homes.GuestRoot,
+		"--entrypoint", "sh", image, "-c", toolMountPointScript, "sh",
+		path.Join(homes.GuestRoot, homes.HomeRel(id)), uid, gid}
+	if _, err := runDocker(append(args, toolUpdateDirs...)...); err != nil {
+		return fmt.Errorf("preparing HOME tool mount points: %w", err)
 	}
 	return nil
 }
