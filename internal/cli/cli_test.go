@@ -342,6 +342,18 @@ func TestHomeUsage(t *testing.T) {
 	}
 }
 
+func TestHomeTarStreamsRefuseTerminal(t *testing.T) {
+	old := isTerminal
+	isTerminal = func(any) bool { return true }
+	t.Cleanup(func() { isTerminal = old })
+	for _, args := range [][]string{{"home", "backup"}, {"home", "export"}, {"home", "restore"}, {"home", "import"}} {
+		var out, errb bytes.Buffer
+		if code := Run(args, &out, &errb); code != 2 || out.Len() != 0 || !strings.Contains(errb.String(), "refusing to") {
+			t.Fatalf("%v: exit=%d stdout=%q stderr=%q", args, code, out.String(), errb.String())
+		}
+	}
+}
+
 func TestInspectShowsGrant(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())

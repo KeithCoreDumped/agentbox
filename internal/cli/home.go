@@ -13,6 +13,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
+	"golang.org/x/term"
 )
 
 const homeUsage = `agentbox home — per-workspace CLI HOME on the shared Docker volume
@@ -111,7 +112,33 @@ func pathExists(p string) bool {
 	return err == nil
 }
 
+// isTerminal reports whether a tar stream would go to or come from an
+// interactive terminal instead of a file or pipe.
+var isTerminal = func(v any) bool {
+	f, ok := v.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
+}
+
+func refuseTerminalOut(stdout, stderr io.Writer, example string) bool {
+	if !isTerminal(stdout) {
+		return false
+	}
+	fmt.Fprintf(stderr, "Agentbox: refusing to write a tar to the terminal; redirect stdout, e.g. `%s`\n", example)
+	return true
+}
+
+func refuseTerminalIn(stderr io.Writer, example string) bool {
+	if !isTerminal(os.Stdin) {
+		return false
+	}
+	fmt.Fprintf(stderr, "Agentbox: refusing to read a tar from the terminal; redirect stdin, e.g. `%s`\n", example)
+	return true
+}
+
 func cmdHomeExport(args []string, stdout, stderr io.Writer) int {
+	if refuseTerminalOut(stdout, stderr, "agentbox home export > home.tar") {
+		return 2
+	}
 	cfg, code := loadHomeCfg(stderr)
 	if code != 0 {
 		return code
@@ -140,6 +167,9 @@ func cmdHomeImport(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		replaceID = args[2]
+	}
+	if refuseTerminalIn(stderr, "agentbox home import < home.tar") {
+		return 2
 	}
 	var unlock func() error
 	if replaceID != "" {
@@ -254,6 +284,9 @@ func cmdHomeBackup(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Agentbox: home backup writes a tar of %s to stdout\n", homes.VolumeName)
 		return 2
 	}
+	if refuseTerminalOut(stdout, stderr, "agentbox home backup > "+homes.VolumeName+".tar") {
+		return 2
+	}
 	cfg, code := loadHomeCfg(stderr)
 	if code != 0 {
 		return code
@@ -272,6 +305,9 @@ func cmdHomeBackup(args []string, stdout, stderr io.Writer) int {
 func cmdHomeRestore(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		fmt.Fprintf(stderr, "Agentbox: home restore reads a tar from stdin\n")
+		return 2
+	}
+	if refuseTerminalIn(stderr, "agentbox home restore < "+homes.VolumeName+".tar") {
 		return 2
 	}
 	cfg, code := loadHomeCfg(stderr)
