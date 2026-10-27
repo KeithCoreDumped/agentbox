@@ -19,7 +19,10 @@ import (
 // TestMain doubles as the helper processes of the TTY test
 // (main_linux_test.go), then pins stdinIsCtty for everything else so the
 // terminal `go test` may run under never reaches runWrapped.
+var uvTestHelper = func() {}
+
 func TestMain(m *testing.M) {
+	uvTestHelper()
 	if len(os.Args) == 2 && os.Args[1] == helperCheckFG {
 		// Grandchild: exit 0 iff this process group owns the terminal.
 		var pgrp int32
@@ -118,7 +121,7 @@ func TestRunWrappedInstallsAuxFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(pidDir, "inst1.files.json"),
-		[]byte(`{"version":3,"install":[".config/x/s.json"]}`), 0o600); err != nil {
+		[]byte(`{"version":4,"install":[".config/x/s.json"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if code := runWrapped([]string{"sh", "-c", `test -f "$HOME/.config/x/s.json"`}); code != 0 {
@@ -127,7 +130,7 @@ func TestRunWrappedInstallsAuxFiles(t *testing.T) {
 }
 
 func TestAuxProtocolContract(t *testing.T) {
-	if auxfiles.ProtocolFlag != "--aux-protocol" || auxfiles.ProtocolVersion != 3 {
+	if auxfiles.ProtocolFlag != "--aux-protocol" || auxfiles.ProtocolVersion != 4 {
 		t.Fatalf("protocol contract drifted: %s %d", auxfiles.ProtocolFlag, auxfiles.ProtocolVersion)
 	}
 }

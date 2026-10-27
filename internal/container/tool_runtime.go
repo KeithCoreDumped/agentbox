@@ -11,6 +11,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/linkagent"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/release"
@@ -30,7 +31,7 @@ func refreshRuntime(c Info) (map[string]tools.Entry, pkgcfg.Report, error) {
 		return nil, pkgcfg.Report{}, err
 	}
 	m, _ := release.LoadCached()
-	entries, err := tools.Refresh(paths.RunDir(c.Name), tools.Options{Arch: c.Labels["agentbox.tool-arch"], Resolve: tools.HostCLI, Mirrors: cfg.Tools.Mirrors, Manifest: m})
+	entries, err := tools.Refresh(paths.RunDir(c.Name), tools.Options{UVLinks: c.Labels[uvcache.Label] == "true", Arch: c.Labels["agentbox.tool-arch"], Resolve: tools.HostCLI, Mirrors: cfg.Tools.Mirrors, Manifest: m})
 	if err != nil {
 		// Tool preparation never blocks a start; only invoking a tool fails.
 		entries = map[string]tools.Entry{}
@@ -53,10 +54,17 @@ func refreshRuntime(c Info) (map[string]tools.Entry, pkgcfg.Report, error) {
 	var warning string
 	if c.Labels[uvcache.Label] == "true" {
 		opts.UVCacheDir = uvcache.GuestMerged
+		opts.UVLinkMode = "hardlink"
 		if s := ensureUVCache(); !s.Active {
+			_ = linkagent.Unregister(paths.RunDir(c.Name))
 			warning = uvcache.WarningPrefix + s.Reason
 			if s.MountRetained {
 				return entries, pkgcfg.Report{Warnings: []string{warning}}, fmt.Errorf("%scannot invalidate previous cache view: %s; restore the host cache/FUSE dependencies and retry", uvcache.WarningPrefix, s.Reason)
+			}
+		} else if c.Running() {
+			if err := ensureUVLinks(c, s); err != nil {
+				_ = linkagent.Unregister(paths.RunDir(c.Name))
+				warning = linkagent.WarningPrefix + err.Error()
 			}
 		}
 	}

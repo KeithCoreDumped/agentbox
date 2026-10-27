@@ -27,6 +27,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
+	"github.com/KeithCoreDumped/agentbox/internal/linkagent"
 	"github.com/KeithCoreDumped/agentbox/internal/metadata"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
@@ -1543,6 +1544,9 @@ func Stop(nameOrID string) error {
 // `agentbox rm` is the user-driven cleanup path).
 func Remove(nameOrID string) error {
 	_, err := runDocker("rm", "-f", nameOrID)
+	if err == nil {
+		_ = linkagent.UnregisterContainer(nameOrID)
+	}
 	return err
 }
 

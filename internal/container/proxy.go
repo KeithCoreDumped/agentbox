@@ -7,6 +7,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
+	"github.com/KeithCoreDumped/agentbox/internal/linkagent"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/proxy"
 	"github.com/KeithCoreDumped/agentbox/internal/uvcache"
@@ -522,6 +523,16 @@ func startContainer(c Info, w io.Writer) (err error) {
 	defer func() {
 		if err == nil && !c.Running() {
 			recordGPUDriver(c)
+			if c.Labels[uvcache.Label] == "true" {
+				if state := ensureUVCache(); state.Active {
+					if e := ensureUVLinks(c, state); e != nil {
+						_ = linkagent.Unregister(paths.RunDir(c.Name))
+						if w != nil {
+							fmt.Fprintf(w, "agentbox: %s%v\n", linkagent.WarningPrefix, e)
+						}
+					}
+				}
+			}
 		}
 	}()
 	if c.Labels[LabelNetwork] != "proxy" {

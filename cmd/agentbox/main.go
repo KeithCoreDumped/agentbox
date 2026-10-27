@@ -10,10 +10,14 @@ import (
 	"os"
 
 	"github.com/KeithCoreDumped/agentbox/internal/cli"
+	"github.com/KeithCoreDumped/agentbox/internal/linkagent"
 	"github.com/KeithCoreDumped/agentbox/internal/shim"
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "__link-agent" {
+		os.Exit(linkagent.RunDaemon())
+	}
 	role := shim.DetectRole(os.Args)
 	if role == shim.RoleAgentbox {
 		os.Exit(cli.Run(os.Args[1:], os.Stdout, os.Stderr))

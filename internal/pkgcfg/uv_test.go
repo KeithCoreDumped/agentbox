@@ -45,3 +45,40 @@ func TestRefreshUVCacheSurvivesInvalidHostConfigAndGrantChange(t *testing.T) {
 		t.Fatalf("first-run fallback lost cache: %s %v", b, e)
 	}
 }
+
+func TestUVHardlinkOverrideAndRetainedConfig(t *testing.T) {
+	home, run := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("XDG_CONFIG_DIRS", t.TempDir())
+	source := filepath.Join(home, "uv", "uv.toml")
+	fixture(t, source, "link-mode = 'copy'\nindex-url = 'https://example.org/simple'\n")
+	opts := Options{Home: home, GOOS: "linux", UVCacheDir: "/cache/merged", UVLinkMode: "hardlink"}
+	r, e := Refresh(run, opts)
+	if e != nil || !r.UVLinkModeOverridden {
+		t.Fatal(r, e)
+	}
+	b, e := os.ReadFile(filepath.Join(run, "config", "uv.toml"))
+	if e != nil || !strings.Contains(string(b), `link-mode = "hardlink"`) {
+		t.Fatalf("%s %v", b, e)
+	}
+	fixture(t, source, "broken = [")
+	fixture(t, filepath.Join(run, "config", "uv.toml"), "link-mode = 'clone'\nindex-url = 'https://example.org/simple'\n")
+	r, e = Refresh(run, opts)
+	if e != nil || !r.UVLinkModeOverridden {
+		t.Fatal(r, e)
+	}
+	b, _ = os.ReadFile(filepath.Join(run, "config", "uv.toml"))
+	if !strings.Contains(string(b), `link-mode = "hardlink"`) || !strings.Contains(string(b), "https://example.org/simple") {
+		t.Fatal(string(b))
+	}
+	opts.UVLinkMode = ""
+	opts.UVCacheDir = ""
+	fixture(t, source, "link-mode = 'copy'\n")
+	if _, e = Refresh(run, opts); e != nil {
+		t.Fatal(e)
+	}
+	b, _ = os.ReadFile(filepath.Join(run, "config", "uv.toml"))
+	if !strings.Contains(string(b), `link-mode = "copy"`) {
+		t.Fatal(string(b))
+	}
+}

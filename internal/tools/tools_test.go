@@ -263,3 +263,31 @@ func TestUVSourceIdentityIncludesUVX(t *testing.T) {
 		t.Fatalf("uvx-only replacement must invalidate package: %s %s %v", one.Identity, two.Identity, e)
 	}
 }
+
+func TestRefreshUVLauncherGrantAndRevocation(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	old := Names
+	Names = []string{"uv"}
+	defer func() { Names = old }()
+	source := filepath.Join(t.TempDir(), "uv")
+	nativeFixture(t, source)
+	cachedVersion(t, source)
+	run := t.TempDir()
+	opts := Options{UVLinks: true, Resolve: func(string) string { return source }}
+	entries, e := Refresh(run, opts)
+	if e != nil || entries["uv"].Directory == "" {
+		t.Fatal(entries, e)
+	}
+	link := filepath.Join(run, "tools", "bin", "uv")
+	if target, e := os.Readlink(link); e != nil || target != "/usr/local/bin/agentbox-exec" {
+		t.Fatal(target, e)
+	}
+	opts.UVLinks = false
+	if _, e = Refresh(run, opts); e != nil {
+		t.Fatal(e)
+	}
+	if target, e := os.Readlink(link); e != nil || target != Link("uv", "uv") {
+		t.Fatal(target, e)
+	}
+}

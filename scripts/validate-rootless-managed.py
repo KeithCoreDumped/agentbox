@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Explicit isolated managed validation: validate-rootless-managed.py [--rootful] CLI IMAGE.
 
-Requires a rebuilt Linux image with helper protocol 3 and local Docker. Creates
+Requires a rebuilt Linux image with helper protocol 4 and local Docker. Creates
 only a temporary workspace/config/HOME and deletes only its recorded resources.
 No real CLI authentication files or tokens are read. Full authenticated sessions
 and CUDA computation are separate checks.

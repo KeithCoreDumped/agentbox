@@ -48,8 +48,8 @@ if [ "$base_os" != linux ] || { [ "$base_epoch" != "$repo_epoch" ] && [ "$base_e
 fi
 case "$base_arch" in amd64|arm64) ;; *) echo "unsupported base architecture: $base_arch" >&2; exit 2 ;; esac
 helper_protocol=$(go run ./internal/auxfiles/protocol)
-if [ "$helper_protocol" != 3 ]; then
-  echo "expected formal helper protocol 3, got $helper_protocol; integrate rootless implementation first" >&2
+if [ "$helper_protocol" != 4 ]; then
+  echo "expected formal helper protocol 4, got $helper_protocol; integrate uv link launcher first" >&2
   exit 2
 fi
 source_commit=$(git rev-parse HEAD)

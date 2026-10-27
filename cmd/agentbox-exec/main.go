@@ -61,6 +61,12 @@ var stdinIsCtty = func() bool {
 
 func main() {
 	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "--uv-stage" {
+		os.Exit(uvStage(args[1:]))
+	}
+	if uvRole(os.Args[0]) {
+		os.Exit(runUV(filepath.Base(os.Args[0]), args))
+	}
 	switch {
 	case len(args) == 1 && args[0] == auxfiles.ProtocolFlag:
 		fmt.Println(auxfiles.ProtocolVersion)

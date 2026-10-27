@@ -5,6 +5,7 @@ package uvcache
 import (
 	"errors"
 	"fmt"
+	"github.com/KeithCoreDumped/agentbox/internal/overlay"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -229,11 +230,7 @@ func restoreWhiteouts(upper string) error {
 		if e != nil {
 			return e
 		}
-		whiteout := strings.HasPrefix(d.Name(), ".wh.") && fi.Mode().IsRegular()
-		if fi.Mode()&os.ModeCharDevice != 0 {
-			st, ok := fi.Sys().(*syscall.Stat_t)
-			whiteout = ok && st.Rdev == 0
-		}
+		whiteout := overlay.Whiteout(d.Name(), fi)
 		if whiteout {
 			return root.Remove(p)
 		}
@@ -245,7 +242,7 @@ func restoreWhiteouts(upper string) error {
 			return e
 		}
 		defer f.Close()
-		for _, key := range []string{"user.fuseoverlayfs.opaque", "user.overlay.opaque", "trusted.overlay.opaque"} {
+		for _, key := range overlay.OpaqueKeys {
 			e = unix.Fremovexattr(int(f.Fd()), key)
 			if e != nil && !errors.Is(e, unix.ENODATA) && !errors.Is(e, unix.ENOTSUP) {
 				// trusted.* cannot be read by an unprivileged user. If it is visible,

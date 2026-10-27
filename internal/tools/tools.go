@@ -48,6 +48,7 @@ type Entry struct {
 	Warning   string `json:"warning,omitempty"`
 }
 type Options struct {
+	UVLinks  bool
 	Resolve  func(string) string
 	Arch     string
 	GOOS     string
@@ -538,6 +539,9 @@ func Refresh(runDir string, o Options) (map[string]Entry, error) {
 		}
 		for command := range e.Executables {
 			commands[command] = Link(name, command)
+			if o.UVLinks && name == "uv" && (command == "uv" || command == "uvx") {
+				commands[command] = "/usr/local/bin/agentbox-exec"
+			}
 		}
 	}
 	// Preserve conda, which is managed by pkgcfg in the same RunDir.

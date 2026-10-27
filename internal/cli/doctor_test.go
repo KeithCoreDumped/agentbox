@@ -50,7 +50,7 @@ func setupDoctor(t *testing.T, cliVersion, imageReply string, imageMissing bool)
 		t.Fatal(err)
 	}
 
-	imageCase := fmt.Sprintf(`echo '{"io.agentbox.helper-protocol":"3","io.agentbox.claude-code.version":%q,"io.agentbox.codex.version":%q,"io.agentbox.grok.version":%q}'`, imageReply, imageReply, imageReply)
+	imageCase := fmt.Sprintf(`echo '{"io.agentbox.helper-protocol":"4","io.agentbox.claude-code.version":%q,"io.agentbox.codex.version":%q,"io.agentbox.grok.version":%q}'`, imageReply, imageReply, imageReply)
 	if imageMissing {
 		imageCase = `echo "Error: No such image: x" >&2; exit 1`
 	}
@@ -65,7 +65,7 @@ case "$1" in
     ;;
   run)
     for a in "$@"; do
-      [ "$a" = "--aux-protocol" ] && { echo 3; exit 0; }
+      [ "$a" = "--aux-protocol" ] && { echo 4; exit 0; }
       [ "$a" = "--home-list" ] && { echo '[]'; exit 0; }
     done
     echo "%s"
@@ -573,7 +573,7 @@ func TestInspectShowsContainer(t *testing.T) {
 	name := workspace.GenerationName(canonical, workspace.DefaultProfile, 1)
 
 	dockerDir := t.TempDir()
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"3","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.image":"ghcr.io/keithcoredumped/agentbox-base:dev"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"4","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.image":"ghcr.io/keithcoredumped/agentbox-base:dev"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
 		name, id, id, canonical, cliHostHome(t), "homes/"+id+"/home")
 	stub := fmt.Sprintf(`#!/bin/sh
 if [ "$1" = info ] && [ "$3" = '{{json .SecurityOptions}}' ]; then echo '[]'; exit 0; fi

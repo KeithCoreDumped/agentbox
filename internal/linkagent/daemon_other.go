@@ -1,0 +1,11 @@
+//go:build !linux
+
+package linkagent
+
+import "errors"
+
+func Ensure(Registration) error { return errors.New("link agent requires Linux rootless") }
+func Unregister(string) error   { return nil }
+func RunDaemon() int            { return 1 }
+
+func UnregisterContainer(string) error { return nil }

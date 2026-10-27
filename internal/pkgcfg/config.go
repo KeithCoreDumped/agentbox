@@ -21,6 +21,7 @@ import (
 type Options struct {
 	Home, GOOS string
 	UVCacheDir string
+	UVLinkMode string
 	Conda      *CondaInfo
 }
 
@@ -30,6 +31,7 @@ type Options struct {
 // also reports them as Warnings.
 type Report struct {
 	UVSources, PipSources, Warnings, Omitted, Errors []string
+	UVLinkModeOverridden                             bool
 	Conda                                            *CondaInfo
 }
 
@@ -376,6 +378,12 @@ func Inspect(opts Options) Report {
 		r.Errors = append(r.Errors, e.Error())
 	} else {
 		filterUV(uv, "", &r)
+		if opts.UVLinkMode != "" {
+			if v, ok := uv["link-mode"]; ok && v != opts.UVLinkMode {
+				r.UVLinkModeOverridden = true
+			}
+			uv["link-mode"] = opts.UVLinkMode
+		}
 	}
 	if _, e = generatePip(PipSources(opts.Home), &r); e != nil {
 		r.Errors = append(r.Errors, e.Error())
@@ -467,6 +475,9 @@ func Refresh(runDir string, opts Options) (Report, error) {
 		if opts.UVCacheDir != "" {
 			settings["cache-dir"] = opts.UVCacheDir
 		}
+		if opts.UVLinkMode != "" {
+			settings["link-mode"] = opts.UVLinkMode
+		}
 		if err := toml.NewEncoder(&own).Encode(settings); err != nil {
 			return r, err
 		}
@@ -475,6 +486,12 @@ func Refresh(runDir string, opts Options) (Report, error) {
 		}
 	} else {
 		filterUV(uv, "", &r)
+		if opts.UVLinkMode != "" {
+			if v, ok := uv["link-mode"]; ok && v != opts.UVLinkMode {
+				r.UVLinkModeOverridden = true
+			}
+			uv["link-mode"] = opts.UVLinkMode
+		}
 		if opts.UVCacheDir != "" {
 			uv["cache-dir"] = opts.UVCacheDir
 		}
@@ -488,7 +505,7 @@ func Refresh(runDir string, opts Options) (Report, error) {
 	}
 	// Even a retained file must obey this container's recorded cache grant.
 	// Rebuilds can reuse a RunDir whose previous generation had another grant.
-	if e := enforceUVCache(root, filepath.Join(dir, "uv.toml"), opts.UVCacheDir); e != nil {
+	if e := enforceUVCache(root, filepath.Join(dir, "uv.toml"), opts.UVCacheDir, opts.UVLinkMode, &r); e != nil {
 		return r, e
 	}
 	if pip, e := generatePip(PipSources(opts.Home), &r); e != nil {
@@ -551,7 +568,7 @@ func replaceSymlink(root *os.Root, target, path string) error {
 	return nil
 }
 
-func enforceUVCache(root *os.Root, path, cache string) error {
+func enforceUVCache(root *os.Root, path, cache, mode string, report *Report) error {
 	b, err := readGenerated(root, path)
 	if err != nil {
 		return err
@@ -560,6 +577,12 @@ func enforceUVCache(root *os.Root, path, cache string) error {
 	if _, err = toml.Decode(string(b), &m); err != nil {
 		// Generated files are container-writable; only retain parseable settings.
 		m = map[string]any{}
+	}
+	if mode != "" {
+		if v, ok := m["link-mode"]; ok && v != mode {
+			report.UVLinkModeOverridden = true
+		}
+		m["link-mode"] = mode
 	}
 	delete(m, "cache-dir")
 	if cache != "" {
