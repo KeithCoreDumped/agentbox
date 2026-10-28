@@ -550,6 +550,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(tw, "current digest:\terror: %v\n", gerr)
 	} else {
 		fmt.Fprintf(tw, "current digest:\t%s\n", grants.Digest(g))
+		fmt.Fprintf(tw, "expected shared memory:\t%s\n", container.ExpectedSharedMemory(g))
 		fmt.Fprintf(tw, "expected GPU:\t%s\n", container.ExpectedGPU(g.GPU))
 	}
 	if perm, src, err := grants.LoadPermission(root, entry.Profile); err != nil {
@@ -562,6 +563,10 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 
 	c, err := container.Find(id)
 	if c != nil && err == nil {
+		fmt.Fprintf(tw, "shared memory:\t%s\n", c.SharedMemory())
+		for _, warning := range c.SharedMemoryMountWarnings(g) {
+			fmt.Fprintf(tw, "warning:\t%s\n", warning)
+		}
 		fmt.Fprintf(tw, "current GPU request:\t%s\n", c.GPUState())
 		fmt.Fprintf(tw, "GPU driver:\t%s\n", container.GPUDriverState(*c))
 	} else {

@@ -26,6 +26,7 @@ type SnapshotDevice struct {
 
 // Snapshot is run/<container>/grants.json.
 type Snapshot struct {
+	ShmSize int64            `json:"shm_size,omitempty"`
 	UV      bool             `json:"uv,omitempty"`
 	Conda   bool             `json:"conda,omitempty"`
 	GPU     bool             `json:"gpu"`
@@ -37,7 +38,7 @@ type Snapshot struct {
 
 // SnapshotOf records g plus live (dev, inode) of each mount source.
 func SnapshotOf(g Grant) (Snapshot, error) {
-	s := Snapshot{Digest: Digest(g), Network: g.Network, GPU: g.GPU, Conda: g.Conda, UV: g.UV}
+	s := Snapshot{ShmSize: g.ShmSize, Digest: Digest(g), Network: g.Network, GPU: g.GPU, Conda: g.Conda, UV: g.UV}
 	for _, m := range g.Mounts {
 		dev, ino, err := FileIdent(m.Path)
 		if err != nil {

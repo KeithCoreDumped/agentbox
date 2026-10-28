@@ -42,6 +42,11 @@ workspace = %q
 `
 	}
 	s += `
+# Optional shared memory limit (GPU default: 1 GiB; otherwise daemon default).
+# Positive integer with m/g suffix, at least 64m; Linux maximum is MemTotal.
+# Consumes host RAM as used, independently of GPU VRAM. Changes require upgrade.
+# shm_size = "2g"
+
 # [[mount]]
 # path = "/absolute/shared/data"
 # mode = "ro"

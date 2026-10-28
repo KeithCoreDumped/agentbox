@@ -194,6 +194,13 @@ func ensureCandidate(st *envstate.File, o createOpts, progress io.Writer) (*Info
 			return nil, fmt.Errorf("candidate container %s does not match recorded ID %s", c.Name, op.CandidateID)
 		}
 		if err := validateCandidate(*c, o); err != nil {
+			err = discardShmCandidate(*c, err)
+			if isShmError(err) {
+				op.CandidateID = ""
+				if saveErr := envstate.Save(o.ID, st); saveErr != nil {
+					return nil, fmt.Errorf("%w; saving cleared candidate: %v", err, saveErr)
+				}
+			}
 			return nil, err
 		}
 		if !c.Running() {
@@ -226,6 +233,12 @@ func ensureCandidate(st *envstate.File, o createOpts, progress io.Writer) (*Info
 	}
 	candidate, err := createGeneration(o, progress)
 	if err != nil {
+		if isShmError(err) {
+			op.CandidateID = ""
+			if saveErr := envstate.Save(o.ID, st); saveErr != nil {
+				return nil, fmt.Errorf("%w; saving cleared candidate: %v", err, saveErr)
+			}
+		}
 		return nil, err
 	}
 	op.CandidateID = candidate.ID

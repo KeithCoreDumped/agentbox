@@ -89,6 +89,7 @@ type Device struct {
 // the approval default as written in the file ("" when omitted).
 // Permission is read on every exec and never part of the digest.
 type Grant struct {
+	ShmSize    int64
 	GPU        bool
 	UV         bool
 	Conda      bool
@@ -113,7 +114,7 @@ func (g Grant) EffectivePermission() (permission, source string) {
 
 // Empty reports whether g requests no extra resources.
 func (g Grant) Empty() bool {
-	return len(g.Mounts) == 0 && len(g.Devices) == 0 && g.Network != "proxy" && !g.GPU && !g.Conda && !g.UV
+	return len(g.Mounts) == 0 && len(g.Devices) == 0 && g.Network != "proxy" && !g.GPU && !g.Conda && !g.UV && g.ShmSize == 0
 }
 
 // FilePath is ~/.config/agentbox/workspaces/<project>-<short-hash>.toml
@@ -188,6 +189,7 @@ func LoadNetwork(canonical, profile string) (string, error) {
 }
 
 type fileTOML struct {
+	ShmSize    *string      `toml:"shm_size"`
 	GPU        bool         `toml:"gpu"`
 	UV         bool         `toml:"uv"`
 	Conda      bool         `toml:"conda"`
@@ -215,6 +217,11 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 	// key without echoing potentially sensitive TOML source text.
 	var raw map[string]any
 	if _, err := toml.Decode(string(data), &raw); err == nil {
+		if value, exists := raw["shm_size"]; exists {
+			if _, ok := value.(string); !ok {
+				return fileTOML{}, fmt.Errorf("shm_size must be a string")
+			}
+		}
 		for _, resource := range []string{"gpu", "conda", "uv"} {
 			if value, exists := raw[resource]; exists {
 				if _, ok := value.(bool); !ok {
@@ -236,7 +243,7 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 		var problems []string
 		for _, key := range keys {
 			problem := "unknown grant key " + key.String()
-			if len(key) > 1 && (key[len(key)-1] == "gpu" || key[len(key)-1] == "conda" || key[len(key)-1] == "uv") {
+			if len(key) > 1 && (key[len(key)-1] == "gpu" || key[len(key)-1] == "conda" || key[len(key)-1] == "uv" || key[len(key)-1] == "shm_size") {
 				problem += "; " + key[len(key)-1] + " 须移到所有表之前 (move " + key[len(key)-1] + " before all tables)"
 			}
 			problems = append(problems, problem)
@@ -267,7 +274,14 @@ func parseWithConda(data []byte, canonical, recordedPrefix string) (Grant, error
 	if f.GPU && hostOS != "linux" {
 		return Grant{}, errors.New("gpu = true is only supported on Linux hosts")
 	}
-	g := Grant{UV: f.UV, Conda: f.Conda, GPU: f.GPU, Workspace: canonical, Permission: f.Permission, Network: f.Network}
+	var shm int64
+	if f.ShmSize != nil {
+		shm, err = parseShmSize(*f.ShmSize, hostOS)
+		if err != nil {
+			return Grant{}, err
+		}
+	}
+	g := Grant{ShmSize: shm, UV: f.UV, Conda: f.Conda, GPU: f.GPU, Workspace: canonical, Permission: f.Permission, Network: f.Network}
 	if f.UV && hostOS != "linux" {
 		return Grant{}, errors.New("uv = true is only supported on Linux hosts")
 	}
@@ -428,6 +442,9 @@ func isCharOrBlock(fi os.FileInfo) bool {
 func Digest(g Grant) string {
 	var b strings.Builder
 	b.WriteString("v1\n")
+	if g.ShmSize != 0 {
+		fmt.Fprintf(&b, "shm %d\n", g.ShmSize)
+	}
 	if g.Network == "proxy" {
 		b.WriteString("network proxy\n")
 	}

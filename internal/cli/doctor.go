@@ -526,6 +526,13 @@ func (d *doctor) environmentState(cfg config.Config) {
 		a := container.Evaluate(root, entries[root].Profile, cfg.Image.Ref())
 		if g, err := grants.LoadWithConda(root, entries[root].Profile, container.RecordedCondaPrefix(a.Container)); err == nil {
 			d.ok("%s: expected GPU: %s", root, container.ExpectedGPU(g.GPU))
+			d.ok("%s: expected shared memory: %s", root, container.ExpectedSharedMemory(g))
+			if a.Container != nil {
+				d.ok("%s: shared memory: %s", root, a.Container.SharedMemory())
+				for _, warning := range a.Container.SharedMemoryWarnings(g) {
+					d.warn("%s: %s", root, warning)
+				}
+			}
 		}
 		if a.Container != nil {
 			if a.Container.GPUState() == container.GPUUnknown {

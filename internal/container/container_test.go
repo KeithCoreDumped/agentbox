@@ -263,7 +263,11 @@ c = doc[0]
 labels = c['Config']['Labels']
 mounts = [m for m in c['HostConfig']['Mounts'] if m['Type'] == 'volume']
 devices, groups, requests = [], [], []
+c['HostConfig']['ShmSize'] = 67108864
+c['HostConfig']['IpcMode'] = 'private'
 for i, arg in enumerate(args):
+    if arg.startswith('--shm-size='):
+        c['HostConfig']['ShmSize'] = int(arg.split('=',1)[1])
     if arg == '--gpus':
         requests.append({'Count':-1, 'Capabilities':[['gpu']]})
     if arg == '--device':

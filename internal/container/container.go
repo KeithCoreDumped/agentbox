@@ -77,6 +77,8 @@ var ErrDockerNotFound = errors.New("docker CLI not found in PATH")
 
 // Info is one agentbox container discovered via docker inspect.
 type Info struct {
+	ShmSize *int64
+	IpcMode string
 	// UVCacheMountValid records Docker's readonly parent/rslave/writable-child contract.
 	UVCacheMountValid bool
 	StartedAt         string
@@ -308,6 +310,8 @@ type inspectContainer struct {
 }
 
 type inspectHostConfig struct {
+	ShmSize        int64
+	IpcMode        string
 	DeviceRequests []DeviceRequest  `json:"DeviceRequests"`
 	Init           *bool            `json:"Init"`
 	Devices        *[]inspectDevice `json:"Devices"`
@@ -364,8 +368,10 @@ func decodeContainerInspect(out []byte) ([]Info, error) {
 		if labels == nil {
 			labels = map[string]string{}
 		}
+		var shm *int64
 		var requests *[]DeviceRequest
 		if c.HostConfig != nil {
+			shm = &c.HostConfig.ShmSize
 			requests = &c.HostConfig.DeviceRequests
 		} else {
 			c.HostConfig = &inspectHostConfig{}
@@ -375,7 +381,7 @@ func decodeContainerInspect(out []byte) ([]Info, error) {
 			networks[name] = n.NetworkID
 		}
 		infos = append(infos, Info{
-			DeviceRequests: requests, StartedAt: c.State.StartedAt, Networks: networks,
+			ShmSize: shm, IpcMode: c.HostConfig.IpcMode, DeviceRequests: requests, StartedAt: c.State.StartedAt, Networks: networks,
 			ID:       c.ID,
 			ImageID:  c.ImageID,
 			Name:     strings.TrimPrefix(c.Name, "/"),
@@ -772,7 +778,7 @@ func createGeneration(o createOpts, progress io.Writer) (*Info, error) {
 	if err := createWorkspaceContainer(&o); err != nil {
 		if existing, ierr := inspectByNameOrID(o.Name); ierr == nil && existing != nil && existing.Name == o.Name {
 			if verr := validateCandidate(*existing, o); verr != nil {
-				return nil, verr
+				return nil, discardShmCandidate(*existing, verr)
 			}
 			return finishGeneration(o, progress)
 		}
@@ -839,7 +845,7 @@ func finishGeneration(o createOpts, progress io.Writer) (*Info, error) {
 	}
 	c := infos[0]
 	if err := validateCandidate(c, o); err != nil {
-		return nil, err
+		return nil, discardShmCandidate(c, err)
 	}
 	if err := startContainer(c, progress); err != nil {
 		if cleanup := Remove(c.ID); cleanup != nil {
@@ -1005,6 +1011,9 @@ func validateCandidate(c Info, o createOpts) error {
 			return bad("unexpected mount " + got.Target)
 		}
 	}
+	if err := validateSharedMemory(c, o.Grant); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -1125,6 +1134,9 @@ func createArgs(o createOpts) ([]string, error) {
 		digest = o.Digest
 	}
 	args := []string{"create", "--name", o.Name, "--init"}
+	if size := o.Grant.EffectiveShmSize(); size != 0 {
+		args = append(args, fmt.Sprintf("--shm-size=%d", size))
+	}
 	if o.Grant.GPU {
 		args = append(args, "--gpus", "all")
 	}
