@@ -1,5 +1,7 @@
 # Workspace 与容器
 
+Linux rootless 的 `uv = true` 容器使用 helper 协议 4。`tools/bin/uv`、`uvx` 指向镜像内 `/usr/local/bin/agentbox-exec` 的启动器角色，再执行宿主工具层映射的 uv。启动器以 seccomp 用户态通知代办缓存到 workspace、同路径 rw grant 或 HOME volume 的链接；宿主代办按登记范围校验真实源与目标。每容器 socket 位于宿主 RunDir 的 `uv-link.sock`，随该目录挂到 `/run/agentbox/uv-link.sock`，不新增宿主 HOME 挂载。旧容器须经 `agentbox upgrade` 原地升级 helper；协议错位拒绝 managed 调用，包括未授权 uv 的容器。
+
 ## 1. 路径一致
 
 宿主与容器内 workspace 路径必须完全一致:

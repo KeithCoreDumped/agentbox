@@ -820,6 +820,19 @@ func (d *doctor) toolLayer(cfg config.Config) {
 			}
 			if s.Active {
 				d.ok("%s uv: lower %s, upper %d bytes", c.Name, s.Lower, s.UpperBytes)
+				if c.Running() {
+					notes, err := container.InspectUVLinks(c, s)
+					for _, note := range notes {
+						d.warn("%s uv: %s", c.Name, printable(note))
+					}
+					if err != nil {
+						d.fail("%s uv links: %s; run agentbox upgrade if helper is outdated, then retry a managed session; restore seccomp listener support if unavailable", c.Name, printable(err.Error()))
+					} else {
+						d.ok("%s uv: link agent and container listener available", c.Name)
+					}
+				} else {
+					d.warn("%s uv: container stopped; listener availability untested until started", c.Name)
+				}
 				if s.Reason != "" {
 					d.warn("%s uv: %s", c.Name, s.Reason)
 				}
@@ -887,7 +900,15 @@ func (d *doctor) toolLayer(cfg config.Config) {
 	}
 	// Source diagnostics are read-only; never regenerate container files from doctor.
 	// Sessions keep the previously generated file for a source listed in Errors.
-	report := pkgcfg.Inspect(pkgcfg.Options{Conda: conda})
+	opts := pkgcfg.Options{Conda: conda}
+	if uvState != nil {
+		opts.UVCacheDir = uvcache.GuestMerged
+		opts.UVLinkMode = "hardlink"
+	}
+	report := pkgcfg.Inspect(opts)
+	if report.UVLinkModeOverridden {
+		d.warn("uv: host link-mode is overridden with hardlink in shared-cache containers")
+	}
 	for _, e := range report.Errors {
 		d.fail("package configuration: %s; sessions keep the previously generated file until it is fixed", e)
 	}

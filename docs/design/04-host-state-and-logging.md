@@ -63,6 +63,8 @@
 
 uv 联合视图锁位于 `locks/uvcache.lock`。lower 变化成功切换后删除旧 upper；挂载前恢复 whiteout 与 opaque 标记；缓存回收使用容器内 `uv cache prune`。卸载时可运行 `fusermount3 -u "${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/uv/mnt/merged"`。
 
+硬链接代办的控制 socket、启动锁与存活锁位于 `$XDG_STATE_HOME/agentbox/linkagent/`，不挂进容器；每容器数据 socket 为 `run/<container>/uv-link.sock`。日志为 `<C>/link-agent.log`（4 MiB 轮换，保留 `.1`），记录容器名、拒绝目标、类别和 errno；doctor 显示该容器最近最多五条记录，检查代办登记、socket、容器 listener 及 lower/upper/目标的文件系统。诊断不启动或修复代办。managed 调用按需启动代办并登记，RunDir 丢失会自动注销；版本或构建变化会替换旧代办。upper 按块统计包含与 venv 共享的块。
+
 不把状态散落到 workspace。reaper 以 `<exec-id>.lock` 为入口,并删除同 id 的 `<exec-id>.*`(含 settings 投影与清单)。这两类文件写在 lock 创建之前,若 shim 在此窗口被 SIGKILL 会残留;内容不是凭据,窗口很小。
 
 ## 2. Managed workspace 状态

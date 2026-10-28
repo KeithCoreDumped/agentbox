@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -152,8 +153,19 @@ func TestDaemonRegistrationRecoveryAndCleanup(t *testing.T) {
 	r, _ := fixture(t)
 	r.reg.ContainerID = "fixture-id"
 	r.reg.ContainerName = "fixture-name"
+	if _, e = Inspect(r.reg); e == nil {
+		t.Fatal("missing daemon passed inspection")
+	}
 	if e = Ensure(r.reg); e != nil {
 		t.Fatal(e)
+	}
+	if _, e = Inspect(r.reg); e != nil {
+		t.Fatal("healthy registration", e)
+	}
+	stale := r.reg
+	stale.Lower = filepath.Join(r.reg.Lower, "changed")
+	if _, e = Inspect(stale); e == nil {
+		t.Fatal("stale registration passed inspection")
 	}
 	p := filepath.Join(r.reg.RunDir, SocketName)
 	c, e := Dial(p)
@@ -169,6 +181,12 @@ func TestDaemonRegistrationRecoveryAndCleanup(t *testing.T) {
 		t.Fatal("existing connection disrupted", e)
 	}
 	os.Remove(p)
+	if _, e = Inspect(r.reg); e == nil {
+		t.Fatal("missing socket passed inspection")
+	}
+	if _, e = os.Lstat(p); !os.IsNotExist(e) {
+		t.Fatal("inspection repaired the socket", e)
+	}
 	if e = Ensure(r.reg); e != nil {
 		t.Fatal(e)
 	}
@@ -290,5 +308,56 @@ func TestEnsureReplacesOtherProtocolDaemon(t *testing.T) {
 	}
 	if daemonPID(t) == int32(os.Getpid()) {
 		t.Fatal("other-protocol daemon not replaced")
+	}
+}
+
+func TestInspectReportsFilesystemAndRecentFailures(t *testing.T) {
+	daemonState(t)
+	r, _ := fixture(t)
+	r.reg.ContainerName = "diagnostic-fixture"
+	r.reg.Targets = append(r.reg.Targets, Mapping{Guest: "/other-filesystem", Host: "/proc"})
+	if err := Ensure(r.reg); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Dial(filepath.Join(r.reg.RunDir, SocketName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for i := 0; i < 7; i++ {
+		if a, err := c.Link(Request{Source: "archive-v0/a/file", Target: "/outside/target"}); err != nil || a.Errno == 0 {
+			t.Fatal(a, err)
+		}
+	}
+	notes, err := Inspect(r.reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recent, dataset := 0, false
+	for _, note := range notes {
+		if strings.HasPrefix(note, "recent link failure: ") {
+			recent++
+		}
+		if strings.Contains(note, "/proc and lower are on different filesystems/datasets") {
+			dataset = true
+		}
+	}
+	if recent != 5 || !dataset {
+		t.Fatalf("recent=%d dataset=%v notes=%v", recent, dataset, notes)
+	}
+}
+
+func TestInspectLongRunDir(t *testing.T) {
+	daemonState(t)
+	r, root := fixture(t)
+	r.reg.RunDir = filepath.Join(root, strings.Repeat("long-directory-", 9), "run")
+	if err := os.MkdirAll(r.reg.RunDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Ensure(r.reg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Inspect(r.reg); err != nil {
+		t.Fatal("inspection must not use the full socket pathname", err)
 	}
 }

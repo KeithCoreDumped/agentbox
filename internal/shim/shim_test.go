@@ -166,10 +166,14 @@ func TestCollectNoticesKeepsFallbackWarnings(t *testing.T) {
 }
 
 func TestUVNoticeTakesPrecedenceOverEmbeddedHostError(t *testing.T) {
-	warnings := []string{"uv-cache-unavailable: host cache unsupported; previously generated status_line"}
+	warnings := []string{"uv-cache-unavailable: host cache unsupported; previously generated status_line", "uv-link-unavailable: previously generated status_line"}
 	notices := collectNotices(container.Info{}, config.Config{}, nil, false, warnings)
 	found := false
+	linkFound := false
 	for _, n := range notices {
+		if n.Code == "uv-link-unavailable" {
+			linkFound = true
+		}
 		if n.Code == "uv-cache-unavailable" {
 			found = true
 		}
@@ -177,7 +181,7 @@ func TestUVNoticeTakesPrecedenceOverEmbeddedHostError(t *testing.T) {
 			t.Fatal("uv warning misclassified", n)
 		}
 	}
-	if !found {
+	if !found || !linkFound {
 		t.Fatal("missing uv notice")
 	}
 }

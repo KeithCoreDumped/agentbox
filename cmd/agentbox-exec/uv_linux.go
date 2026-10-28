@@ -368,6 +368,13 @@ func linkErrno(e error) int {
 	}
 	return int(unix.EFAULT)
 }
+
+// Exercise the same handshake, seccomp installation and inherited-listener
+// probe as a uv invocation, without running uv or changing the cache.
+func checkUV() int {
+	return superviseUV("/bin/true", []string{"true"}, linkagent.GuestSocket, 3*time.Second)
+}
+
 func runUV(role string, args []string) int {
 	target, e := uvExecutable(role)
 	if e != nil {

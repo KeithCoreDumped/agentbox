@@ -11,6 +11,7 @@ representative shared-cache performance acceptance. Host reboot is not tested.
 """
 import argparse
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -24,6 +25,10 @@ import time
 import zipfile
 
 GUEST = '/opt/agentbox/cache/uv/merged'
+
+
+class AcceptanceComplete(Exception):
+    """Finish selected acceptance while retaining the common cleanup path."""
 
 # Normalize duplicate safe options; reject attempts to enable networking/pulls.
 DOCKER_WRAPPER = '''#!/usr/bin/python3
@@ -93,11 +98,24 @@ def main():
     parser.add_argument('cli')
     parser.add_argument('image')
     parser.add_argument('--lower', required=True)
+    parser.add_argument('--hardlinks', action='store_true', help='run protocol-4 hardlink acceptance (items 11-20)')
+    parser.add_argument('--hardlink-phase', choices=('all', 'fixtures', 'upgrade'), default='all',
+                        help='run all checks, private-fixture checks, or only item 18 upgrade checks')
+    parser.add_argument('--only-hardlinks', action='store_true', help='skip the separate I1-I4 regression suite')
+    parser.add_argument('--legacy-cli', type=Path, help='protocol-3 CLI for genuine existing-container upgrade acceptance')
+    parser.add_argument('--legacy-image', default='ghcr.io/keithcoredumped/agentbox-base:e2-r2')
+    parser.add_argument('--allow-real-lower-links', action='store_true',
+                        help='explicit authorization to temporarily link selected requests/torch archives')
     parser.add_argument('--index-url', default='https://pypi.org/simple',
                         help='credential-free index matching the cached requests')
     parser.add_argument('--manifest', type=Path, default=Path(os.environ.get('XDG_STATE_HOME', str(Path.home()/'.local/state')))/'agentbox/release/manifest.json',
                         help='existing local manifest; its .image binding must match IMAGE')
     args = parser.parse_args()
+    require(not args.only_hardlinks or args.hardlinks, '--only-hardlinks requires --hardlinks')
+    require(args.hardlink_phase != 'upgrade' or (args.hardlinks and args.only_hardlinks and args.legacy_cli),
+            '--hardlink-phase upgrade requires --hardlinks --only-hardlinks --legacy-cli')
+    require(not args.hardlinks or args.hardlink_phase == 'upgrade' or args.allow_real_lower_links,
+            '--hardlinks requires separate authorization: --allow-real-lower-links')
     from urllib.parse import urlsplit
     url = urlsplit(args.index_url)
     require(url.scheme in ('https', 'http') and url.hostname and
@@ -187,10 +205,12 @@ def main():
         image_info = json.loads(docker('image', 'inspect', args.image).stdout)[0]
         require(lower.is_dir(), 'lower must be a directory')
         before = snapshot(lower)
+        result['real_lower_sample_before'] = before
         volume_existed = docker('volume', 'inspect', 'agentbox-homes-v1', check=False).returncode == 0
         lock = next((p for p in lower.rglob('.lock') if p.stat().st_uid != os.getuid()), None)
         require(lock is not None, 'real cache needs a foreign-owned lock for copy-up acceptance')
         lock_bytes, lock_time = lock.read_bytes(), lock.stat().st_mtime_ns
+        result['real_lower_lock_before'] = [str(lock), hashlib.sha256(lock_bytes).hexdigest(), lock_time]
         base = Path(tempfile.mkdtemp(prefix='agentbox-uv-managed-', dir=Path.home()))
         result['isolated_base'] = str(base)
         for sub in ('home', 'bin', 'state', 'config', 'cache', 'data', 'workspace-a', 'workspace-b'):
@@ -241,7 +261,8 @@ def main():
             shutil.copy2(binding_path, release/'manifest.json.image')
         uvcfg = base/'config/uv/uv.toml'
         uvcfg.parent.mkdir()
-        uvcfg.write_text('index-url = '+json.dumps(args.index_url)+'\n')
+        uvcfg.write_text('index-url = '+json.dumps(args.index_url)+'\n'+
+                        ('link-mode = "copy"\n' if args.hardlinks else ''))
         cache = base/'cache/agentbox/uv'
         merged = cache/'mnt/merged'
 
@@ -274,6 +295,23 @@ def main():
             check('configuration_'+info['Id'][:12], GUEST in guest(info['Id'], 'cat', '/etc/uv/uv.toml').stdout)
         guest(ca, 'sh', '-c', 'if touch /opt/agentbox/cache/uv/forbidden 2>/dev/null; then exit 1; fi')
         managed(wa)
+        if args.hardlinks:
+            from validate_uv_links import validate, validate_upgrade
+            if args.legacy_cli:
+                validate_upgrade(locals())
+            if args.hardlink_phase == 'upgrade':
+                from validate_uv_links import validate_broker_protocol
+                validate_broker_protocol(locals())
+                result['acceptance_scope'] = '18: existing-container upgrade and broker protocol mismatch only'
+            else:
+                validate(locals())
+            if args.only_hardlinks:
+                after = snapshot(lower)
+                result['real_lower_sample_after'] = after
+                result['real_lower_lock_after'] = [str(lock), hashlib.sha256(lock.read_bytes()).hexdigest(), lock.stat().st_mtime_ns]
+                check('real_lower_final_sample_unchanged', after == before and
+                      lock.read_bytes() == lock_bytes and lock.stat().st_mtime_ns == lock_time)
+                raise AcceptanceComplete()
         (merged/lock.relative_to(lower)).write_bytes(lock_bytes)
         check('foreign_owner_copy_up_preserves_lower', lock.read_bytes() == lock_bytes and lock.stat().st_mtime_ns == lock_time)
         for cid in (ca, cb):
@@ -471,6 +509,11 @@ def main():
               lock.read_bytes() == lock_bytes and lock.stat().st_mtime_ns == lock_time)
         result['pending'].remove('remote execution and review of results')
         result['status'] = 'managed-functional-checks-passed-extended-acceptance-pending'
+    except AcceptanceComplete:
+        result['pending'].remove('remote execution and review of results')
+        result['status'] = ('item-18-checks-passed-remaining-acceptance-listed'
+                            if args.hardlink_phase == 'upgrade' else
+                            'hardlink-checks-passed-remaining-acceptance-listed')
     except Exception as exc:
         result['status'] = 'failed'
         result['error'] = str(exc)
@@ -483,6 +526,25 @@ def main():
             try:
                 errors = []
                 snapshots = set()
+                control_path = base/'state/agentbox/linkagent/control.sock'
+                if control_path.exists():
+                    import socket
+                    with socket.socket(socket.AF_UNIX) as control:
+                        control.settimeout(3)
+                        control.connect(str(control_path))
+                        control.sendall(json.dumps({'Version': 4, 'Op': 'stop'}).encode()+b'\n')
+                        reply = json.loads(control.makefile('rb').readline())
+                        require(not reply.get('Error'), 'cannot stop isolated link agent')
+                    with (control_path.parent/'daemon.lock').open() as lock_file:
+                        deadline = time.monotonic()+5
+                        while True:
+                            try:
+                                fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                break
+                            except BlockingIOError:
+                                require(time.monotonic() < deadline, 'isolated link agent did not stop')
+                                time.sleep(.05)
+                    result['link_agent_cleanup'] = 'passed'
                 # Include HOME created before a failed first container start.
                 for entry in home_entries():
                     identity = entry.get('identity', {})
@@ -533,6 +595,9 @@ def main():
                     if run([unmount_bin, '-u', '-z', merged], check=False).returncode:
                         errors.append('isolated FUSE mount')
                 if not errors:
+                    for ws in workspaces:
+                        if base not in ws.parents and ws.name.startswith('abx-i89-cross-'):
+                            shutil.rmtree(ws)
                     shutil.rmtree(base)
                     result['cleanup'] = 'passed'
                 else:

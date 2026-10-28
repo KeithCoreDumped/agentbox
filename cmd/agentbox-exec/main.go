@@ -68,6 +68,8 @@ func main() {
 		os.Exit(runUV(filepath.Base(os.Args[0]), args))
 	}
 	switch {
+	case len(args) == 1 && args[0] == "--uv-check":
+		os.Exit(checkUV())
 	case len(args) == 1 && args[0] == auxfiles.ProtocolFlag:
 		fmt.Println(auxfiles.ProtocolVersion)
 		os.Exit(0)

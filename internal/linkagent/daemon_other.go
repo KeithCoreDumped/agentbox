@@ -9,3 +9,6 @@ func Unregister(string) error   { return nil }
 func RunDaemon() int            { return 1 }
 
 func UnregisterContainer(string) error { return nil }
+func Inspect(Registration) ([]string, error) {
+	return nil, errors.New("link agent requires Linux rootless")
+}

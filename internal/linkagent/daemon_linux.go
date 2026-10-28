@@ -287,7 +287,7 @@ func serveLinks(c net.Conn, r *Resolver) {
 			a = r.Link(q)
 		}
 		if a.Errno != 0 {
-			log.Printf("target=%q category=%s errno=%d", q.Target, a.Category, a.Errno)
+			log.Printf("container=%q target=%q category=%s errno=%d", r.reg.ContainerName, q.Target, a.Category, a.Errno)
 		}
 		if enc.Encode(a) != nil {
 			return
@@ -379,6 +379,11 @@ func RunDaemon() int {
 			} else {
 				switch q.Op {
 				case "ping":
+				case "status":
+					ep := endpoints[q.RunDir]
+					if ep == nil || !ep.intact() || !reflect.DeepEqual(ep.reg, q.Registration) {
+						a.Error = "container link endpoint is unavailable"
+					}
 				case "register":
 					r := q.Registration
 					old := endpoints[r.RunDir]

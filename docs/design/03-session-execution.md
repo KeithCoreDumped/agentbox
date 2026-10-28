@@ -194,9 +194,12 @@ details: agentbox logs a1b2c3d4
 | `grok-overlay-dropped` | 调用者设置了 `GROK_CONFIG` / `GROK_CONFIG_PATH`;managed 会话不支持 overlay,未转发,投影照常安装(`02` 第 8.5 节) |
 | `package-config-fallback` | 宿主 uv/pip/conda 配置源无法读取或解析,保留上一次生成的文件或忽略宿主设置;doctor 对该源报 error |
 | `uv-cache-unavailable` | 已授权 uv 共享缓存不可用，附失败原因；运行 doctor，恢复依赖或宿主缓存后下次 managed 调用重挂。旧视图卸载后会话继续，uv 访问缓存报错；若无法卸载或无法取得锁且旧挂载仍在，拒绝本次 managed 调用，避免沿用旧视图 |
+| `uv-link-unavailable` | 已授权 uv 的宿主代办或容器 listener 不可用，附失败原因并建议 doctor；非 uv 会话继续，uv 拒绝执行。下一次 managed 调用尝试恢复代办并重新检查 listener |
 | `tool-fallback` | 宿主工具准备失败,本次使用已发布的旧版本(工具层计划 4.5) |
 | `aux-protocol` | 容器 helper 协议不一致会拒绝会话，提示 upgrade 或安装较新 CLI(`02` 第 8.4 节) |
 | `stale-hostname` | 容器 hostname 与推导值不一致,随下一次必要的新代创建生效(`02` 第 3、6 节)。只是外观差异,只在 `list` / `status --details` / `doctor` 显示,不作为会话提示 |
+
+uv 启动器对范围外、跨文件系统和 archive 不一致等自然失败打印 `uv-link: …; uv may copy this wheel`，并将 errno 交给 uv。代办断链、握手错误或 listener 探针未确认则终止此次 uv 调用，不能静默复制。`no_new_privs` 限制该进程树内 sudo；listener 在 uv 结束后关闭，脱离进程的链接调用随后返回 ENOSYS。
 
 每条提示含 code、一句说明与修复动作,只含名字与路径,不含值。
 

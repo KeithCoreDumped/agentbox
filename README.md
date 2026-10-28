@@ -72,6 +72,12 @@ Linux managed 调用会刷新宿主 uv/pip 的镜像源配置，生成文件经 
 
 宿主缓存应位于 workspace 之外，也不要通过其他 grant 将原目录暴露为可写。uv 的部分缓存元数据含绝对 archive 路径；若原目录另有可写入口，uv 可能沿该路径操作，联合视图的只读 lower 无法保护这个额外入口。
 
+`uv = true` 同时启用真实硬链接（本次验收版本为 uv 0.9.7）：镜像内启动器拦截链接请求，由宿主用户代办在真实文件系统上建立链接。可链接目标为 workspace、grant 中同路径的 rw 挂载及该容器 HOME volume；目标与缓存须位于同一文件系统/dataset，且宿主用户与容器均有相应权限。范围外（如 `/tmp`）、跨文件系统、archive 不一致或权限不足时，uv 退回复制并提示；绕过启动器直接运行映射的 uv 也会复制。`uvx`、`uv run --with` 在缓存中的临时环境经 copy-up 完整复制到 upper。
+
+代办、socket 或 seccomp listener 不可用时 uv 报错；managed 调用记录 `uv-link-unavailable`，不使用 uv 的会话可继续，doctor 给出原因与恢复步骤。下一次 managed 调用尝试恢复代办。启动器设置 `no_new_privs`，因此 `uv run sudo …` 无法提权；uv 退出后脱离其进程树继续运行的进程，其 `link`/`linkat` 返回 `ENOSYS`。helper 协议已升至 4，**所有已有容器（包括未启用 uv 共享缓存的容器）须先运行 `agentbox upgrade` 更新 helper**，否则 managed 调用被阻断。
+
+doctor 的 upper 占用按块统计，包含与 venv 硬链接共享的块，不能与 venv 占用简单相加。
+
 私有写入层没有容量上限，可在容器内运行 `uv cache prune` 或 `uv cache clean 包名`；清理只影响该用户的联合视图，重挂时恢复被遮蔽的宿主条目。uv 0.9.7 不带包名的全量 `uv cache clean` 最后尝试删除缓存根目录，会因父目录只读报 EROFS；使用按包清理。
 
 若宿主清理 archive 后安装报缓存目录不存在，清掉对应包的失效引用，再重试原安装或同步命令。例如在 workspace 中运行：

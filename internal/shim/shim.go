@@ -525,6 +525,8 @@ func collectNotices(c container.Info, cfg config.Config, dropped []string, setti
 		// status line command. Fallback warnings come before all of
 		// them: they embed an arbitrary host error text.
 		switch {
+		case strings.HasPrefix(w, "uv-link-unavailable: "):
+			add("uv-link-unavailable", w)
 		case strings.HasPrefix(w, "uv-cache-unavailable: "):
 			add("uv-cache-unavailable", w)
 		case strings.Contains(w, "previously generated"):

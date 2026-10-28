@@ -17,6 +17,23 @@ import (
 var ensureUVLinks = ensureContainerLinks
 var openContainerProc = os.OpenRoot
 
+// InspectUVLinks diagnoses existing infrastructure without repairing it.
+func InspectUVLinks(c Info, s uvcache.State) ([]string, error) {
+	r, err := linkRegistration(c, s)
+	if err != nil {
+		return nil, err
+	}
+	notes, err := linkagent.Inspect(r)
+	if err != nil {
+		return notes, err
+	}
+	b, err := runDocker("exec", c.Name, "/usr/local/bin/agentbox-exec", "--uv-check")
+	if err != nil {
+		return notes, fmt.Errorf("container listener check: %w (%s)", err, strings.TrimSpace(string(b)))
+	}
+	return notes, nil
+}
+
 func parseIDRanges(b []byte) ([]linkagent.IDRange, error) {
 	var ranges []linkagent.IDRange
 	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
@@ -45,7 +62,14 @@ func ensureContainerLinks(c Info, s uvcache.State) error {
 	if e != nil {
 		return e
 	}
-	return linkagent.Ensure(r)
+	if e := linkagent.Ensure(r); e != nil {
+		return e
+	}
+	b, e := runDocker("exec", c.Name, "/usr/local/bin/agentbox-exec", "--uv-check")
+	if e != nil {
+		return fmt.Errorf("container listener check: %w (%s)", e, strings.TrimSpace(string(b)))
+	}
+	return nil
 }
 func linkRegistration(c Info, s uvcache.State) (linkagent.Registration, error) {
 	r := linkagent.Registration{RunDir: paths.RunDir(c.Name), ContainerID: c.ID, ContainerName: c.Name, Lower: s.Lower, Upper: filepath.Join(paths.UVCacheDir(), s.LowerID, "upper"), SourcePrefix: "archive-v0"}
