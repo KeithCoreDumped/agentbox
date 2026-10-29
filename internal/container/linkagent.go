@@ -62,6 +62,7 @@ func ensureContainerLinks(c Info, s uvcache.State) error {
 	if e != nil {
 		return e
 	}
+	r.Python = pythonInstallConfig(c, os.Environ())
 	if e := linkagent.Ensure(r); e != nil {
 		return e
 	}

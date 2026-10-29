@@ -121,7 +121,7 @@ func TestRunWrappedInstallsAuxFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(pidDir, "inst1.files.json"),
-		[]byte(`{"version":4,"install":[".config/x/s.json"]}`), 0o600); err != nil {
+		[]byte(`{"version":5,"install":[".config/x/s.json"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if code := runWrapped([]string{"sh", "-c", `test -f "$HOME/.config/x/s.json"`}); code != 0 {
@@ -130,7 +130,7 @@ func TestRunWrappedInstallsAuxFiles(t *testing.T) {
 }
 
 func TestAuxProtocolContract(t *testing.T) {
-	if auxfiles.ProtocolFlag != "--aux-protocol" || auxfiles.ProtocolVersion != 4 {
+	if auxfiles.ProtocolFlag != "--aux-protocol" || auxfiles.ProtocolVersion != 5 {
 		t.Fatalf("protocol contract drifted: %s %d", auxfiles.ProtocolFlag, auxfiles.ProtocolVersion)
 	}
 }

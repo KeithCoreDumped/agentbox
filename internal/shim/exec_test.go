@@ -339,7 +339,7 @@ if [ "$1" = info ] && [ "$3" = '{{json .SecurityOptions}}' ]; then echo '[]'; ex
 if [ "$1" = image ] && [ "$4" = '{{.Architecture}}' ]; then echo ` + runtime.GOARCH + `; exit 0; fi
 case "$1" in
   ps) [ -f "$dir/created" ] && echo "cid123" ;;
-  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; else echo '{"io.agentbox.helper-protocol":"4"}'; fi ;;
+  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; else echo '{"io.agentbox.helper-protocol":"5"}'; fi ;;
   version) echo "27.1.0" ;;
   volume)
     printf '%s\n' '[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]' ;;
@@ -372,7 +372,7 @@ PY
     if [ "$4" = "--aux-protocol" ]; then
       echo probe >> "$dir/auxprobes"
       [ -f "$dir/auxold" ] && { echo "agentbox-exec: usage: ..." >&2; exit 90; }
-      echo 4; exit 0
+      echo 5; exit 0
     fi
     echo "$@" > "$dir/execargs"
     echo "key:${AGENTBOX_CODEX_API_KEY:-unset}" > "$dir/execkey"

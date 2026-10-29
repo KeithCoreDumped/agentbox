@@ -7,6 +7,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
+	"github.com/KeithCoreDumped/agentbox/internal/linkagent"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
 	"github.com/KeithCoreDumped/agentbox/internal/uvcache"
 )
@@ -149,6 +150,27 @@ func UVPythonFindings(c Info) []Finding {
 		out = append(out, Finding{Message: fmt.Sprintf("uv: host uv python dir is now %s but this container mounts %s; run `agentbox upgrade --rebuild`", current, dir)})
 	}
 	return out
+}
+
+// pythonInstallConfig is registered with the link agent on every managed call:
+// the recorded directory, the host's current one, the tool layer's host uv and
+// the whitelisted host environment of this invocation. A problem only disables
+// interpreter installs, never cache links.
+func pythonInstallConfig(c Info, environ []string) linkagent.PythonConfig {
+	p := linkagent.PythonConfig{Dir: UVPythonDir(c), Env: linkagent.PythonEnv(environ)}
+	if p.Dir == "" {
+		return p
+	}
+	if p.UV = hostUV(); p.UV == "" {
+		p.Problem = "host uv not found"
+		return p
+	}
+	dir, err := resolveUVPython()
+	if err != nil {
+		p.Problem = err.Error()
+	}
+	p.HostDir = dir
+	return p
 }
 
 // UVPythonDir is the recorded host Python directory, or "".

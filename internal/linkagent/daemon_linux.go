@@ -181,6 +181,26 @@ type endpoint struct {
 	mu       sync.Mutex
 	conns    map[*net.UnixConn]bool
 	closed   bool
+	// python changes with each managed call's host environment; updating it
+	// must not close the endpoint and its in-flight link streams.
+	python PythonConfig
+}
+
+func (ep *endpoint) pythonConfig() PythonConfig {
+	ep.mu.Lock()
+	defer ep.mu.Unlock()
+	return ep.python
+}
+func (ep *endpoint) setPython(p PythonConfig) {
+	ep.mu.Lock()
+	ep.python = p
+	ep.mu.Unlock()
+}
+
+// sameEndpoint compares the link scope only; Python is updated in place.
+func sameEndpoint(a, b Registration) bool {
+	a.Python, b.Python = PythonConfig{}, PythonConfig{}
+	return reflect.DeepEqual(a, b)
 }
 
 func (ep *endpoint) close() {
@@ -232,7 +252,7 @@ func newEndpoint(r Registration) (*endpoint, error) {
 	}
 	var st unix.Stat_t
 	unix.Fstatat(fd, SocketName, &st, unix.AT_SYMLINK_NOFOLLOW)
-	ep := &endpoint{reg: r, listener: l, dirfd: fd, ino: st.Ino, conns: map[*net.UnixConn]bool{}}
+	ep := &endpoint{reg: r, listener: l, dirfd: fd, ino: st.Ino, conns: map[*net.UnixConn]bool{}, python: r.Python}
 	resolver := NewResolver(r)
 	go func() {
 		for {
@@ -254,13 +274,13 @@ func newEndpoint(r Registration) (*endpoint, error) {
 			ep.mu.Unlock()
 			go func() {
 				defer func() { c.Close(); ep.mu.Lock(); delete(ep.conns, c); ep.mu.Unlock() }()
-				serveLinks(c, resolver)
+				serveLinks(c, resolver, ep.pythonConfig)
 			}()
 		}
 	}()
 	return ep, nil
 }
-func serveLinks(c net.Conn, r *Resolver) {
+func serveLinks(c net.Conn, r *Resolver, python func() PythonConfig) {
 	// A bounded reader per message permits persistent streams without an unbounded frame.
 	scan := bufio.NewScanner(c)
 	scan.Buffer(make([]byte, 4096), 64<<10)
@@ -280,6 +300,11 @@ func serveLinks(c net.Conn, r *Resolver) {
 			return
 		}
 		if len(q.Source) > 4096 || len(q.Target) > 4096 {
+			return
+		}
+		if q.Python != nil {
+			// A dedicated connection: end of input means the requester is gone.
+			servePython(scan, enc, r.reg.ContainerName, *q.Python, python())
 			return
 		}
 		var a Response
@@ -319,6 +344,7 @@ func RunDaemon() int {
 	var sweeper sync.WaitGroup
 	defer func() {
 		close(done)
+		killPythonInstalls()
 		sweeper.Wait()
 		mu.Lock()
 		defer mu.Unlock()
@@ -381,13 +407,15 @@ func RunDaemon() int {
 				case "ping":
 				case "status":
 					ep := endpoints[q.RunDir]
-					if ep == nil || !ep.intact() || !reflect.DeepEqual(ep.reg, q.Registration) {
+					if ep == nil || !ep.intact() || !sameEndpoint(ep.reg, q.Registration) {
 						a.Error = "container link endpoint is unavailable"
 					}
 				case "register":
 					r := q.Registration
 					old := endpoints[r.RunDir]
-					if old == nil || !reflect.DeepEqual(old.reg, r) || !old.intact() {
+					if old != nil && sameEndpoint(old.reg, r) && old.intact() {
+						old.setPython(r.Python)
+					} else {
 						if old != nil {
 							old.close()
 							delete(endpoints, r.RunDir)
@@ -413,6 +441,21 @@ func RunDaemon() int {
 			json.NewEncoder(c).Encode(a)
 		}()
 	}
+}
+
+// servePython runs one interpreter install for this endpoint's container and
+// records it in the agent log for doctor.
+func servePython(scan *bufio.Scanner, enc *json.Encoder, container string, q PythonRequest, p PythonConfig) {
+	gone := make(chan struct{})
+	go func() { scan.Scan(); close(gone) }()
+	start := time.Now()
+	exit, err := runPythonInstall(p, q, gone, func(ev PythonEvent) error { return enc.Encode(ev) })
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	log.Printf("container=%q python-install op=%q versions=%q exit=%d duration=%s error=%q", container, q.Op, q.Versions, exit, time.Since(start).Round(time.Millisecond), msg)
+	enc.Encode(PythonEvent{Done: true, Exit: exit, Error: msg})
 }
 
 type rotatingLog struct{ path string }

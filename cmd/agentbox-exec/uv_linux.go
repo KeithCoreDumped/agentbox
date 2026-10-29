@@ -376,6 +376,21 @@ func checkUV() int {
 }
 
 func runUV(role string, args []string) int {
+	if role == "uv" {
+		if q, ok, e := pythonCommand(args); ok {
+			if e != nil {
+				fmt.Fprintf(os.Stderr, "agentbox: %v\n", e)
+				return 2
+			}
+			// The host link agent runs host uv into the host directory that this
+			// container mounts read-only; its output and exit code are forwarded.
+			code, e := linkagent.InstallPython(linkagent.GuestSocket, q, os.Stdout, os.Stderr)
+			if e != nil {
+				return uvError(e)
+			}
+			return code
+		}
+	}
 	target, e := uvExecutable(role)
 	if e != nil {
 		return uvError(e)
