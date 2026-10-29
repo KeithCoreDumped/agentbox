@@ -112,6 +112,8 @@ grant 选择 `network = "proxy"` 后,宿主 loopback 代理通过 keeper relay �
 | 94 | 显式 managed 但 cwd 不在 managed workspace 内 |
 | 95 | 配置错误:`config.toml`、workspace grant、宿主 Claude settings 不可读或无效,必需的附属文件缺失 |
 
+90–99 只用于 Agentbox 自身的错误。用户在 CLI 启动前中断(如 macOS 上工具下载时按 Ctrl-C)不是错误,按 shell 惯例返回 130(128+SIGINT),与被 SIGINT 中断的命令一致。
+
 ## 4. 取消与孤儿清理
 
 ### 问题

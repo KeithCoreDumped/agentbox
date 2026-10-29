@@ -32,8 +32,10 @@ import (
 	"golang.org/x/term"
 )
 
-// Exit codes. 90–99 are reserved for agentbox itself so they can be told
-// apart from CLI exit codes; 126/127 follow shell convention.
+// Exit codes. 90–99 are reserved for agentbox errors so they can be told
+// apart from CLI exit codes; 126/127 follow shell convention, and a user
+// interrupt (Ctrl-C during a tool download) is not an error and returns
+// 128+SIGINT = 130 like an interrupted shell command (design 03 §3).
 const (
 	exitNotImplemented = 90
 	exitRecursion      = 91
