@@ -550,7 +550,12 @@ func (d *doctor) environmentState(cfg config.Config) {
 				// Drift and a missing source are reported with the findings below.
 				if s := container.CUDAStateOf(*a.Container, g); s.Applicable {
 					lines := s.Lines()
-					d.ok("%s: %s: %s; %s: %s", root, lines[0][0], lines[0][1], lines[1][0], lines[1][1])
+					report := d.ok
+					if s.Mounted == "" {
+						// No Toolkit (for example none on the host): an explanation, not a check.
+						report = d.info
+					}
+					report("%s: %s: %s; %s: %s", root, lines[0][0], lines[0][1], lines[1][0], lines[1][1])
 				}
 			}
 			for _, kv := range a.Container.Env {
@@ -1064,7 +1069,7 @@ func (d *doctor) workspaceVenvs(c container.Info) {
 		}
 	}
 	if len(venvs) > 0 {
-		d.ok("%s venvs: extensions compiled from source in the container (gcc 14, glibc 2.41) may fail to import on the host; rebuild that environment or reinstall the package on the host", c.Name)
+		d.info("%s venvs: extensions compiled from source in the container (gcc 14, glibc 2.41) may fail to import on the host; rebuild that environment or reinstall the package on the host", c.Name)
 	}
 }
 
