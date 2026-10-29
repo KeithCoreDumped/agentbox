@@ -1237,6 +1237,7 @@ func createArgs(o createOpts) ([]string, error) {
 		args = append(args, "--mount", uvcache.MountSpec(), "--label", uvcache.Label+"=true",
 			"--mount", uvcache.PythonMountSpec(o.UVPython), "--label", uvcache.PythonLabel+"="+o.UVPython)
 	}
+	args = append(args, uvPythonEnvArgs(o.Grant.UV, o.UVPython, o.Home)...)
 	args = append(args, "-e", "PATH="+tools.GuestBin+":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"+cudaPath(o.CUDA))
 	args = append(args, cudaCreateArgs(o.CUDA)...)
 	if o.Conda != nil {
@@ -1744,15 +1745,16 @@ func checkWorkspaceDaemon(root, profile string) error {
 	return checkRootlessNetwork(network)
 }
 
-// A bare Docker --env CONDARC or --env CUDA_HOME unsets image-inherited
-// state only when the variable is absent in the Docker client. Conda and CUDA
-// are explicit container settings, so host values must never override either
-// that unset or the generated configuration.
+// A bare Docker --env CONDARC, --env CUDA_HOME or --env UV_PYTHON_INSTALL_DIR
+// unsets image-inherited state only when the variable is absent in the Docker
+// client. Conda, CUDA and the uv Python directory are explicit container
+// settings, so host values must never override either that unset or the
+// generated configuration.
 func withoutClearedEnv(environ []string) []string {
 	out := make([]string, 0, len(environ))
 	for _, kv := range environ {
 		name, _, _ := strings.Cut(kv, "=")
-		if name != "CONDARC" && name != "CUDA_HOME" {
+		if name != "CONDARC" && name != "CUDA_HOME" && name != uvPythonEnv {
 			out = append(out, kv)
 		}
 	}

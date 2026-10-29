@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
@@ -142,6 +143,7 @@ func UVPythonFindings(c Info) []Finding {
 	} else if !hasUVPythonMount(c.HostMounts, dir) {
 		out = append(out, Finding{Blocked: true, Message: fmt.Sprintf("uv: readonly host Python mount %s is absent; run `agentbox upgrade --rebuild`", dir)})
 	}
+	out = append(out, uvPythonEnvFinding(c, dir)...)
 	current, err := resolveUVPython()
 	switch {
 	case err != nil:
@@ -181,10 +183,58 @@ func UVPythonDir(c Info) string {
 	return c.Labels[uvcache.PythonLabel]
 }
 
+// uvPythonEnv points container uv at a recorded directory other than its
+// default. uv has no configuration-file key for this directory, only the
+// environment variable.
+const uvPythonEnv = "UV_PYTHON_INSTALL_DIR"
+
+// uvPythonInstallDir is the container's UV_PYTHON_INSTALL_DIR for a uv = true
+// generation: the recorded directory when it differs from uv's default for the
+// container HOME, otherwise "" (unset).
+func uvPythonInstallDir(uv bool, dir, home string) string {
+	if !uv || dir == "" || dir == uvcache.DefaultPythonDir(home) {
+		return ""
+	}
+	return dir
+}
+
+// uvPythonEnvArgs sets UV_PYTHON_INSTALL_DIR for a non-default directory and
+// otherwise clears any value a snapshot inherits (a bare --env, see runDocker).
+func uvPythonEnvArgs(uv bool, dir, home string) []string {
+	if v := uvPythonInstallDir(uv, dir, home); v != "" {
+		return []string{"-e", uvPythonEnv + "=" + v}
+	}
+	return []string{"--env", uvPythonEnv}
+}
+
+// containerEnv returns the container's value of name and whether it is set.
+func containerEnv(c Info, name string) (string, bool) {
+	for _, e := range c.Env {
+		if k, v, ok := strings.Cut(e, "="); ok && k == name {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+// uvPythonEnvFinding reports a container whose UV_PYTHON_INSTALL_DIR does not
+// match its recorded directory, for example one created before agentbox set
+// it. Containers are not migrated; a rebuild sets the current value.
+func uvPythonEnvFinding(c Info, dir string) []Finding {
+	want := uvPythonInstallDir(true, dir, homeEnv(c))
+	got, set := containerEnv(c, uvPythonEnv)
+	switch {
+	case want != "" && got != want:
+		return []Finding{{Message: fmt.Sprintf("uv: host uv python dir %s is not uv's default but container %s is %q; container uv cannot find or install interpreters there; run `agentbox upgrade --rebuild`", dir, uvPythonEnv, got)}}
+	case want == "" && set:
+		return []Finding{{Message: fmt.Sprintf("uv: container %s=%s differs from the mounted default directory %s; run `agentbox upgrade --rebuild`", uvPythonEnv, got, dir)}}
+	}
+	return nil
+}
+
 // UVPythonNonDefault reports a recorded directory other than the one container
-// uv uses by default. uv has no configuration-file setting for this directory
-// (only UV_PYTHON_INSTALL_DIR), so it is not passed to container uv.
+// uv uses by default; such containers set UV_PYTHON_INSTALL_DIR to it.
 func UVPythonNonDefault(c Info) bool {
 	dir := UVPythonDir(c)
-	return dir != "" && dir != uvcache.DefaultPythonDir(homeEnv(c))
+	return uvPythonInstallDir(dir != "", dir, homeEnv(c)) != ""
 }

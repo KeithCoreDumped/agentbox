@@ -14,6 +14,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/uvcache"
 )
 
@@ -35,12 +36,26 @@ func TestUVCreateGrantAndSnapshotRevocation(t *testing.T) {
 		!strings.Contains(text, "--mount\x00type=bind,src="+py+",dst="+py+",readonly") || !strings.Contains(text, "--label\x00"+uvcache.PythonLabel+"="+py) {
 		t.Fatal(text)
 	}
+	// uv's default directory for the container HOME: the variable is cleared.
+	if !strings.Contains(text, "--env\x00UV_PYTHON_INSTALL_DIR\x00") || strings.Contains(text, "UV_PYTHON_INSTALL_DIR=") {
+		t.Fatal("default python dir must clear UV_PYTHON_INSTALL_DIR", text)
+	}
 	// The directory depends on the launch environment and is not part of the digest.
 	other := opts
 	other.UVPython = "/opt/pythons"
 	otherArgs, _ := createArgs(other)
 	if !strings.Contains(strings.Join(otherArgs, "\x00"), LabelGrantsDigest+"="+grants.Digest(opts.Grant)) || !strings.Contains(text, LabelGrantsDigest+"="+grants.Digest(opts.Grant)) {
 		t.Fatal("grant digest changed with host python dir")
+	}
+	if o := strings.Join(otherArgs, "\x00"); !strings.Contains(o, "-e\x00UV_PYTHON_INSTALL_DIR=/opt/pythons\x00") || strings.Contains(o, "--env\x00UV_PYTHON_INSTALL_DIR\x00") {
+		t.Fatal("non-default python dir must set UV_PYTHON_INSTALL_DIR", o)
+	}
+	other.Grant.UV = false
+	if o, _ := createArgs(other); !strings.Contains(strings.Join(o, "\x00"), "--env\x00UV_PYTHON_INSTALL_DIR\x00") || strings.Contains(strings.Join(o, "\x00"), "UV_PYTHON_INSTALL_DIR=") {
+		t.Fatal("revoked generation must clear UV_PYTHON_INSTALL_DIR", o)
+	}
+	if env := withoutClearedEnv([]string{"UV_PYTHON_INSTALL_DIR=/host/py", "PATH=/bin", "UV_PYTHON_INSTALL_DIRX=1"}); strings.Join(env, " ") != "PATH=/bin UV_PYTHON_INSTALL_DIRX=1" {
+		t.Fatal("host UV_PYTHON_INSTALL_DIR must not reach docker create", env)
 	}
 	opts.Grant.UV = false
 	args, e = createArgs(opts)
@@ -378,6 +393,16 @@ func TestUVPythonFindingsAndExpectedMount(t *testing.T) {
 	c.Labels[uvcache.PythonLabel] = py
 	c.HostMounts = append(c.HostMounts, homes.Mount{Type: "bind", Source: py, Target: py, ReadOnly: true})
 	c.live = append(c.live, LiveMount{Type: "bind", Source: py, Destination: py, Mode: "ro"})
+	// py is not uv's default for the container HOME: a container without the
+	// variable (created before agentbox set it) is told to rebuild.
+	if f = UVPythonFindings(*c); len(f) != 1 || f[0].Blocked || !strings.Contains(f[0].Message, "UV_PYTHON_INSTALL_DIR") || !strings.Contains(f[0].Message, "--rebuild") {
+		t.Fatalf("non-default dir without env: %+v", f)
+	}
+	_, home, err := platform.HostUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Env = append(c.Env, "HOME="+home, "UV_PYTHON_INSTALL_DIR="+py)
 	if f = UVPythonFindings(*c); len(f) != 0 {
 		t.Fatalf("matching dir: %+v", f)
 	}
@@ -416,6 +441,14 @@ func TestUVPythonFindingsAndExpectedMount(t *testing.T) {
 	}
 	if !UVPythonNonDefault(Info{Labels: map[string]string{uvcache.Label: "true", uvcache.PythonLabel: "/opt/py"}, Env: []string{"HOME=/h"}}) {
 		t.Fatal("non-default dir not reported")
+	}
+	stale := Info{Labels: map[string]string{uvcache.Label: "true", uvcache.PythonLabel: "/h/.local/share/uv/python"}, Env: []string{"HOME=/h", "UV_PYTHON_INSTALL_DIR=/opt/py"}}
+	if f := uvPythonEnvFinding(stale, "/h/.local/share/uv/python"); len(f) != 1 || !strings.Contains(f[0].Message, "--rebuild") {
+		t.Fatalf("stale UV_PYTHON_INSTALL_DIR with default dir: %+v", f)
+	}
+	stale.Env = []string{"HOME=/h"}
+	if f := uvPythonEnvFinding(stale, "/h/.local/share/uv/python"); len(f) != 0 {
+		t.Fatalf("default dir without env: %+v", f)
 	}
 }
 
