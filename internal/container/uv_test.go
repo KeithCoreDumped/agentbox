@@ -208,7 +208,7 @@ func TestUVRefreshRefusesRetainedUnavailableView(t *testing.T) {
 				return uvcache.State{MountRetained: retained, Reason: "fixture lower unavailable"}
 			}
 			c := Info{Name: "uv-refresh-test", Labels: map[string]string{uvcache.Label: "true"}}
-			_, report, err := refreshRuntime(c)
+			_, report, err := refreshRuntime(c, false)
 			if retained {
 				if err == nil || !strings.Contains(err.Error(), "cannot invalidate previous cache view") {
 					t.Fatalf("retained view allowed: %v", err)
@@ -228,7 +228,7 @@ func TestUVRefreshRefusesRetainedUnavailableView(t *testing.T) {
 			// An ungranted container must not acquire this failure mode.
 			c.Labels[uvcache.Label] = ""
 			ensureUVCache = func() uvcache.State { t.Fatal("ungranted cache refresh"); return uvcache.State{} }
-			if _, _, err := refreshRuntime(c); err != nil {
+			if _, _, err := refreshRuntime(c, false); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -246,7 +246,7 @@ func TestUVRuntimeLinkRegistrationFailureKeepsHardlinkConfig(t *testing.T) {
 	called := false
 	ensureUVLinks = func(c Info, s uvcache.State) error { called = true; return errors.New("fixture daemon unavailable") }
 	c := Info{Name: "uv-link-runtime", State: "running", Labels: map[string]string{uvcache.Label: "true"}}
-	_, r, e := refreshRuntime(c)
+	_, r, e := refreshRuntime(c, false)
 	if e != nil || !called || !strings.Contains(strings.Join(r.Warnings, "\n"), "uv-link-unavailable:") {
 		t.Fatal(called, r, e)
 	}
@@ -256,7 +256,7 @@ func TestUVRuntimeLinkRegistrationFailureKeepsHardlinkConfig(t *testing.T) {
 	}
 	c.Labels[uvcache.Label] = ""
 	called = false
-	if _, _, e = refreshRuntime(c); e != nil || called {
+	if _, _, e = refreshRuntime(c, false); e != nil || called {
 		t.Fatal(called, e)
 	}
 }
@@ -408,7 +408,7 @@ func TestUVPythonFindingsAndExpectedMount(t *testing.T) {
 	for _, k := range []string{"HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_DIRS", "PATH"} {
 		t.Setenv(k, filepath.Join(h, k))
 	}
-	if _, _, err := refreshRuntime(*c); err == nil || !strings.Contains(err.Error(), "--rebuild") {
+	if _, _, err := refreshRuntime(*c, false); err == nil || !strings.Contains(err.Error(), "--rebuild") {
 		t.Fatalf("managed call with missing python dir: %v", err)
 	}
 	if UVPythonNonDefault(Info{Labels: map[string]string{uvcache.Label: "true", uvcache.PythonLabel: "/h/.local/share/uv/python"}, Env: []string{"HOME=/h"}}) {

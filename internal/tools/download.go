@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/release"
 	"github.com/andybalholm/brotli"
@@ -77,6 +78,9 @@ func mirror(location, kind string, o Options) string {
 	return location
 }
 
+// errDeferred is an Offline download: the version is not published yet.
+var errDeferred = errors.New("not downloaded yet; the next managed invocation downloads it")
+
 // download fetches, verifies and publishes a Linux artifact on non-Linux
 // hosts. It sets no total time limit: the user decides from the progress
 // output whether to wait. Ctrl-C (or a cancelled Options.Context) stops it;
@@ -123,14 +127,24 @@ func download(name, ver string, o Options) (e Entry, err error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return e, err
 	}
-	unlock, err := waitLock(ctx, filepath.Join(root, ".lock"), p)
-	if err != nil {
+	var unlock func() error
+	if o.Offline {
+		var held bool
+		if unlock, held, err = fslock.TryLock(filepath.Join(root, ".lock")); err != nil {
+			return e, err
+		} else if !held {
+			return e, errDeferred
+		}
+	} else if unlock, err = waitLock(ctx, filepath.Join(root, ".lock"), p); err != nil {
 		return e, err
 	}
 	defer unlock()
 	if old, ok := loadVersion(paths.ToolsDir(), name, dir, identity); ok {
 		old.Warning, err = activate(paths.ToolsDir(), name, dir)
 		return old, err
+	}
+	if o.Offline {
+		return e, errDeferred
 	}
 	tmp, err := os.MkdirTemp(root, ".tmp-")
 	if err != nil {

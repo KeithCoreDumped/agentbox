@@ -292,3 +292,59 @@ func TestDownloadWaitsForToolLockWithNotice(t *testing.T) {
 		t.Fatal("download after lock release not published")
 	}
 }
+
+// Starts under the provisioning lock refresh Offline after Prepare ran
+// outside it: no request, no lock wait, and only published versions.
+func TestOfflineUsesOnlyPublishedVersions(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	raw, manifest := ghFixture(t, "https://fixture.invalid/gh.tar.gz")
+	requests := 0
+	fakeHTTP(t, func(r *http.Request) (*http.Response, error) {
+		requests++
+		return response(raw, 200), nil
+	})
+	var out syncBuffer
+	o := Options{GOOS: "darwin", Arch: "amd64", Manifest: manifest, Progress: &out, Offline: true, Resolve: func(name string) string {
+		if name == "gh" {
+			return "/opt/homebrew/bin/gh"
+		}
+		return ""
+	}}
+	if e, err := prepare("gh", o); err != nil || e.Directory != "" || e.Problem != ProblemUnavailable || !strings.Contains(e.Reason, "not downloaded yet") {
+		t.Fatalf("offline before publish: %+v %v", e, err)
+	}
+	if requests != 0 {
+		t.Fatalf("offline prepare downloaded (%d requests)", requests)
+	}
+	online := o
+	online.Offline = false
+	if err := Prepare(online); err != nil || requests == 0 {
+		t.Fatalf("Prepare: %v, %d requests", err, requests)
+	}
+	requests = 0
+	e, err := prepare("gh", o)
+	if err != nil || e.Directory == "" || e.Version != "1.2.3" || e.Problem != "" || requests != 0 {
+		t.Fatalf("offline after publish: %+v %v (%d requests)", e, err, requests)
+	}
+	// A download in progress elsewhere holds the tool lock: Offline does not
+	// wait for it and keeps the published version.
+	unlock, err := fslock.Lock(filepath.Join(paths.ToolsDir(), "gh", ".lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	done := make(chan Entry, 1)
+	go func() { e, _ := prepare("gh", o); done <- e }()
+	select {
+	case e := <-done:
+		if e.Directory == "" || e.Problem != ProblemFallback {
+			t.Fatalf("offline with a held lock: %+v", e)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("offline prepare waited for the tool lock")
+	}
+	if strings.Contains(out.String(), "cannot prepare") || strings.Contains(out.String(), "waiting") {
+		t.Fatalf("offline printed progress: %q", out.String())
+	}
+}

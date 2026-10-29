@@ -20,6 +20,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
+	"github.com/KeithCoreDumped/agentbox/internal/tools"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -672,6 +673,10 @@ func cmdStart(args []string, stdout, stderr io.Writer) int {
 		return configFailure(cfgErr, root, stderr)
 	}
 	c, created, err := container.StartWorkspace(root, entry.Profile, cfg.Image.Ref(), stderr)
+	if errors.Is(err, tools.ErrInterrupted) {
+		fmt.Fprintf(stderr, "Agentbox: tool download interrupted; nothing was published\nhint: %s\n", tools.MirrorHint)
+		return 130
+	}
 	if err != nil {
 		var grantErr *grants.FileError
 		var proxyErr *container.ProxyConfigError
@@ -787,6 +792,10 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	})
 	if release != nil {
 		defer release()
+	}
+	if errors.Is(err, tools.ErrInterrupted) {
+		fmt.Fprintf(stderr, "Agentbox: tool download interrupted; nothing was published\nhint: %s\n", tools.MirrorHint)
+		return 130
 	}
 	if err != nil {
 		var grantErr *grants.FileError

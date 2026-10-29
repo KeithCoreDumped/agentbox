@@ -33,8 +33,10 @@ import (
 func fakeDocker(t *testing.T, script string) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	oldRefresh := refreshRunTools
-	refreshRunTools = func(Info) (map[string]tools.Entry, pkgcfg.Report, error) { return nil, pkgcfg.Report{}, nil }
-	t.Cleanup(func() { refreshRunTools = oldRefresh })
+	refreshRunTools = func(Info, bool) (map[string]tools.Entry, pkgcfg.Report, error) { return nil, pkgcfg.Report{}, nil }
+	oldPrepare := prepareStartTools
+	prepareStartTools = func(*Info, string) error { return nil }
+	t.Cleanup(func() { refreshRunTools = oldRefresh; prepareStartTools = oldPrepare })
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "docker")
 	script = strings.Replace(script, "#!/bin/sh", "#!/bin/sh\nif [ \"$1\" = info ] && [ \"$3\" = '{{json .SecurityOptions}}' ]; then printf '[]\\n'; exit 0; fi\nif [ \"$1\" = image ] && [ \"$4\" = '{{.Architecture}}' ]; then echo "+runtime.GOARCH+"; exit 0; fi", 1)

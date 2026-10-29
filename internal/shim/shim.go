@@ -244,6 +244,10 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	if releaseExec != nil {
 		defer releaseExec()
 	}
+	if errors.Is(err, tools.ErrInterrupted) {
+		fmt.Fprintf(os.Stderr, "Agentbox: tool download interrupted; nothing was published\nhint: %s\n", tools.MirrorHint)
+		return exitInterrupted
+	}
 	if err != nil {
 		var grantErr *grants.FileError
 		var proxyErr *container.ProxyConfigError

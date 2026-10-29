@@ -23,16 +23,58 @@ import (
 var refreshRunTools = refreshRuntime
 var ensureUVCache = uvcache.Ensure
 
+// prepareStartTools runs before the provisioning lock; tests replace it.
+var prepareStartTools = prepareTools
+
 // RefreshRuntime is shared by starts and managed invocations. Fixed mount
 // roots and generated config entrypoints make host updates visible in place.
-func RefreshRuntime(c Info) (map[string]tools.Entry, pkgcfg.Report, error) { return refreshRunTools(c) }
-func refreshRuntime(c Info) (map[string]tools.Entry, pkgcfg.Report, error) {
+// Managed invocations call it without the provisioning lock and may download;
+// starts under that lock refresh offline (see prepareTools).
+func RefreshRuntime(c Info) (map[string]tools.Entry, pkgcfg.Report, error) {
+	return refreshRunTools(c, false)
+}
+
+func toolOptions(arch string) (tools.Options, error) {
 	cfg, err := config.Load()
+	if err != nil {
+		return tools.Options{}, err
+	}
+	m, _ := release.LoadCached()
+	return tools.Options{Arch: arch, Resolve: tools.HostCLI, Mirrors: cfg.Tools.Mirrors, Manifest: m, Progress: os.Stderr}, nil
+}
+
+// prepareTools publishes (on macOS downloads) the tools a start of c needs,
+// or of a container created from image when c is nil, before the caller
+// takes the provisioning lock: a slow download must not block other calls
+// for the workspace. Only an interrupt is returned; the offline refresh at
+// start reports anything else, and the next managed invocation retries.
+func prepareTools(c *Info, image string) error {
+	arch := ""
+	if c != nil {
+		arch = c.Labels["agentbox.tool-arch"]
+	} else if a, err := imageArchitecture(image); err == nil {
+		arch = a
+	} else {
+		return nil
+	}
+	o, err := toolOptions(arch)
+	if err != nil {
+		return nil
+	}
+	if err := tools.Prepare(o); errors.Is(err, tools.ErrInterrupted) {
+		return err
+	}
+	return nil
+}
+
+func refreshRuntime(c Info, offline bool) (map[string]tools.Entry, pkgcfg.Report, error) {
+	o, err := toolOptions(c.Labels["agentbox.tool-arch"])
 	if err != nil {
 		return nil, pkgcfg.Report{}, err
 	}
-	m, _ := release.LoadCached()
-	entries, err := tools.Refresh(paths.RunDir(c.Name), tools.Options{UVLinks: c.Labels[uvcache.Label] == "true", Arch: c.Labels["agentbox.tool-arch"], Resolve: tools.HostCLI, Mirrors: cfg.Tools.Mirrors, Manifest: m, Progress: os.Stderr})
+	o.UVLinks = c.Labels[uvcache.Label] == "true"
+	o.Offline = offline
+	entries, err := tools.Refresh(paths.RunDir(c.Name), o)
 	if errors.Is(err, tools.ErrInterrupted) {
 		// The user stopped a download; do not continue the invocation.
 		return nil, pkgcfg.Report{}, err

@@ -515,7 +515,8 @@ func startContainer(c Info, w io.Writer) (err error) {
 		if err = ensureToolMountSources(); err != nil {
 			return err
 		}
-		if _, _, err = refreshRunTools(c); err != nil {
+		// Offline: callers holding the provisioning lock never download here.
+		if _, _, err = refreshRunTools(c, true); err != nil {
 			return err
 		}
 	}

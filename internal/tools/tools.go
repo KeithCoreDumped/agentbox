@@ -78,6 +78,10 @@ type Options struct {
 	Progress io.Writer
 	// Context cancels downloads and lock waits in addition to Ctrl-C.
 	Context context.Context
+	// Offline uses only versions already published: it never downloads and
+	// never waits for a tool lock another process holds. Starts under the
+	// workspace provisioning lock use it; the download happens beforehand.
+	Offline bool
 }
 
 func EnsureRoots() error {
@@ -524,12 +528,7 @@ func Link(name, command string) string {
 	return path.Join(GuestRoot, name, Current, "bin", command)
 }
 
-// Refresh updates only command symlinks; the tools root stays in place so bind
-// mounts stay valid. A tool that cannot be prepared only affects that tool.
-// Tools are prepared (and on macOS downloaded) before the per-RunDir lock is
-// taken, so network I/O never blocks other refreshes of the workspace; the
-// per-tool locks and atomic publish keep concurrent callers consistent.
-func Refresh(runDir string, o Options) (map[string]Entry, error) {
+func (o *Options) defaults() error {
 	if o.Arch == "" {
 		o.Arch = runtime.GOARCH
 	}
@@ -537,9 +536,34 @@ func Refresh(runDir string, o Options) (map[string]Entry, error) {
 		o.GOOS = runtime.GOOS
 	}
 	if o.Resolve == nil {
-		return nil, errors.New("host resolver required")
+		return errors.New("host resolver required")
 	}
-	if err := EnsureRoots(); err != nil {
+	return EnsureRoots()
+}
+
+// Prepare publishes every tool the host provides (downloading on macOS)
+// without touching a RunDir. Callers run it before taking a workspace lock so
+// a following Offline Refresh only links what is already published. Only an
+// interrupt is returned; other failures are reported again by Refresh.
+func Prepare(o Options) error {
+	if err := o.defaults(); err != nil {
+		return err
+	}
+	for _, name := range Names {
+		if _, err := prepare(name, o); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Refresh updates only command symlinks; the tools root stays in place so bind
+// mounts stay valid. A tool that cannot be prepared only affects that tool.
+// Tools are prepared (and on macOS downloaded) before the per-RunDir lock is
+// taken, so network I/O never blocks other refreshes of the workspace; the
+// per-tool locks and atomic publish keep concurrent callers consistent.
+func Refresh(runDir string, o Options) (map[string]Entry, error) {
+	if err := o.defaults(); err != nil {
 		return nil, err
 	}
 	root, err := os.OpenRoot(runDir)
@@ -629,6 +653,10 @@ func Refresh(runDir string, o Options) (map[string]Entry, error) {
 // last published version with a warning, or marks only this tool
 // unavailable. Only ErrInterrupted is returned as an error.
 func prepare(name string, o Options) (Entry, error) {
+	if o.Offline {
+		// Nothing is downloaded; a start after Prepare stays quiet.
+		o.Progress = nil
+	}
 	var s Source
 	var e Entry
 	var err error

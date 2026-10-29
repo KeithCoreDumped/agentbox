@@ -548,6 +548,9 @@ func EnsureHeldRegister(root, profile, imageTag string, progress io.Writer, regi
 		profile = workspace.DefaultProfile
 	}
 	id := workspace.ID(root, profile)
+	if err := prepareBeforeStart(id, imageTag); err != nil {
+		return nil, false, err
+	}
 	unlock, err := lockProvision(id)
 	if err != nil {
 		return nil, false, err
@@ -558,6 +561,18 @@ func EnsureHeldRegister(root, profile, imageTag string, progress io.Writer, regi
 		err = register(c)
 	}
 	return c, created, err
+}
+
+// prepareBeforeStart prepares tools outside the provisioning lock when the
+// locked step will start or create the container; that step then refreshes
+// offline. The container state may change before the lock is taken, which
+// only means the preparation was unnecessary or the start finds no download.
+func prepareBeforeStart(id, imageTag string) error {
+	c, err := Find(id)
+	if err != nil || (c != nil && c.Running()) {
+		return nil
+	}
+	return prepareStartTools(c, imageTag)
 }
 
 func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info, bool, error) {
@@ -1673,6 +1688,9 @@ func StartWorkspace(root, profile, image string, w io.Writer) (*Info, bool, erro
 		return nil, false, err
 	}
 	defer unlock()
+	if err := prepareBeforeStart(id, image); err != nil {
+		return nil, false, err
+	}
 	provision, err := lockProvision(id)
 	if err != nil {
 		return nil, false, err
