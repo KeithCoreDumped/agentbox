@@ -377,10 +377,13 @@ func checkUV() int {
 
 func runUV(role string, args []string) int {
 	if role == "uv" {
-		if q, ok, e := pythonCommand(args); ok {
+		if q, from, ok, e := pythonCommand(args); ok {
 			if e != nil {
 				fmt.Fprintf(os.Stderr, "agentbox: %v\n", e)
 				return 2
+			}
+			if from != "" {
+				fmt.Fprintf(os.Stderr, "agentbox: Python versions from %s: %s\n", from, strings.Join(q.Versions, " "))
 			}
 			// The host link agent runs host uv into the host directory that this
 			// container mounts read-only; its output and exit code are forwarded.
