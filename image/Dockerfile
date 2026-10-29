@@ -40,6 +40,10 @@ RUN install -d -m 0755 /etc/uv \
     && ln -s /run/agentbox/config/uv.toml /etc/uv/uv.toml \
     && ln -s /run/agentbox/config/pip.conf /etc/pip.conf
 
+# /etc/profile resets PATH for login shells; profile.d restores the tool layer.
+# Existing containers receive these files through the environment migration.
+COPY image/rootfs/ /
+
 # buildx injects TARGETARCH per platform; builds pick the matching
 # cross-compiled binary. Without it (plain docker build) the unsuffixed
 # name is used.

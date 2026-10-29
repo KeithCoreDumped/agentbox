@@ -122,6 +122,8 @@ GPU 容器每次启动记录宿主驱动版本，会话前发现变化时，空�
 
 宿主工具通过统一工具层提供：Linux 优先硬链接当前宿主 CLI，跨文件系统或属主限制时本地复制；macOS 下载同版本 Linux 产物。ccstatusline 与平台无关，Linux 与 macOS 都复用宿主安装，只支持依赖已打包进 `dist/ccstatusline.js` 的版本（旧版本提示升级宿主 ccstatusline）。Linux 宿主与镜像架构必须一致。宿主没有的 Claude/Codex/Grok/ccstatusline 在容器内也没有；uv/uvx 和 gh 缺失时从 GitHub 下载 release manifest 固定版本。每次 managed 调用刷新工具与 PATH，宿主升级或移除工具无需重建；新版本发布后每个工具只保留当前与上一个版本。某个工具准备失败时沿用上次的版本并警告，不影响容器启动。`--version` 始终报告宿主版本。`XDG_DATA_HOME`、配置与状态路径应在不同启动方式之间保持稳定。
 
+容器 `/etc/profile` 会为登录 shell（如 `bash -lc`）重设 PATH；镜像的 `/etc/profile.d/agentbox.sh` 随后把工具层目录 `/run/agentbox/tools/bin` 加回 PATH 开头，已存在时不重复。旧镜像创建的容器在新镜像发布后运行 `agentbox image pull` 和 `agentbox upgrade`，由环境迁移写入该脚本，可写层与 HOME 保留；跨 epoch 或从 unversioned 切换时按提示使用 `agentbox upgrade --rebuild`。Codex 的 shell 快照保存在 HOME 的 `~/.codex/shell_snapshots/`，升级后仍保留：升级后请开启新会话；恢复的旧会话若仍找不到工具，删除该目录下的旧快照再开启新会话。Agentbox 不自动删除或改写快照。
+
 容器内更新器目标由只读空挂载保护，请在宿主更新 CLI。交互式终端会话中，若 Codex/Grok 在容器 HOME 留下的更新检查缓存显示有更新版本，会在 stderr 提示更新宿主 CLI；不联网检查，Claude 不提示，非终端会话不提示。`agentbox doctor` 报告来源、复制退回、退回旧版本、glibc 兼容性与影子安装。
 
 可用 `[tools.mirrors]` 设置 `github`、`claude`、`npm` 分发镜像。下载只使用这些显式镜像和标准代理环境变量，不读取宿主 npm registry 或 uv index，并校验官方或 release manifest 的完整性信息。uv 宿主共享缓存复用（FUSE 联合视图）尚未交付，详见对应计划。

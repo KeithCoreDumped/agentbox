@@ -1,0 +1,33 @@
+{
+  "from": 3,
+  "to": 4,
+  "steps": [
+    {
+      "id": "helper",
+      "kind": "helper",
+      "helperSrc": "/usr/local/bin/agentbox-exec",
+      "helperDst": "/usr/local/bin/agentbox-exec",
+      "verify": [
+        "test",
+        "-x",
+        "/usr/local/bin/agentbox-exec"
+      ]
+    },
+    {
+      "id": "login-profile",
+      "kind": "command",
+      "apply": [
+        "sh",
+        "-c",
+        "set -eu\ninstall -d -m 0755 /etc/profile.d\ntmp=$(mktemp /etc/profile.d/.agentbox.sh.XXXXXX)\ncat > \"$tmp\" <<'AGENTBOX_EOF'\n# Agentbox: /etc/profile resets PATH for login shells. Restore the tool layer\n# first, and append the host CUDA Toolkit that GPU workspaces mount read-only.\ncase \":${PATH}:\" in\n  *:/run/agentbox/tools/bin:*) ;;\n  *) PATH=\"/run/agentbox/tools/bin${PATH:+:${PATH}}\" ;;\nesac\nif [ -d /usr/local/cuda/bin ]; then\n  case \":${PATH}:\" in\n    *:/usr/local/cuda/bin:*) ;;\n    *) PATH=\"${PATH:+${PATH}:}/usr/local/cuda/bin\" ;;\n  esac\n  if [ -z \"${CUDA_HOME:-}\" ]; then\n    CUDA_HOME=/usr/local/cuda\n    export CUDA_HOME\n  fi\nfi\nexport PATH\nAGENTBOX_EOF\nchmod 0644 \"$tmp\"\nmv -f \"$tmp\" /etc/profile.d/agentbox.sh\n"
+      ],
+      "verify": [
+        "sh",
+        "-c",
+        "cmp -s /dev/stdin \"$1\" <<'AGENTBOX_EOF'\n# Agentbox: /etc/profile resets PATH for login shells. Restore the tool layer\n# first, and append the host CUDA Toolkit that GPU workspaces mount read-only.\ncase \":${PATH}:\" in\n  *:/run/agentbox/tools/bin:*) ;;\n  *) PATH=\"/run/agentbox/tools/bin${PATH:+:${PATH}}\" ;;\nesac\nif [ -d /usr/local/cuda/bin ]; then\n  case \":${PATH}:\" in\n    *:/usr/local/cuda/bin:*) ;;\n    *) PATH=\"${PATH:+${PATH}:}/usr/local/cuda/bin\" ;;\n  esac\n  if [ -z \"${CUDA_HOME:-}\" ]; then\n    CUDA_HOME=/usr/local/cuda\n    export CUDA_HOME\n  fi\nfi\nexport PATH\nAGENTBOX_EOF\n",
+        "sh",
+        "/etc/profile.d/agentbox.sh"
+      ]
+    }
+  ]
+}

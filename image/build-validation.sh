@@ -70,6 +70,7 @@ trap 'exit 143' HUP TERM
 CGO_ENABLED=0 GOOS=linux GOARCH="$base_arch" go build -o "$staging_dir/agentbox-exec" ./cmd/agentbox-exec
 cp environment/epoch "$staging_dir/epoch"
 cp -R environment/migrations "$staging_dir/migrations"
+cp -R image/rootfs "$staging_dir/rootfs"
 cat > "$staging_dir/Dockerfile" <<'DOCKERFILE'
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
@@ -85,6 +86,7 @@ RUN rm -f /usr/local/bin/claude /usr/local/bin/codex /usr/local/bin/grok \
     && ln -sfn /run/agentbox/config/uv.toml /etc/uv/uv.toml \
     && ln -sfn /run/agentbox/config/pip.conf /etc/pip.conf
 ENV PATH="/run/agentbox/tools/bin:${PATH}"
+COPY rootfs/ /
 COPY agentbox-exec /usr/local/bin/agentbox-exec
 COPY epoch /usr/share/agentbox/epoch
 COPY migrations /usr/share/agentbox/migrations
