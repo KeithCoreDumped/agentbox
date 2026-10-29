@@ -88,15 +88,22 @@ func TestEnsureReplacesIncompleteVersionDirectory(t *testing.T) {
 func TestRefreshIsolatesToolFailuresAndFallsBack(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	fakeHTTP(t, func(*http.Request) (*http.Response, error) { return nil, errors.New("offline") })
-	// A previously published gh is kept when its refresh fails.
+	fakeHTTP(t, func(r *http.Request) (*http.Response, error) {
+		t.Errorf("Linux must never download tools: %s", r.URL)
+		return nil, errors.New("offline")
+	})
+	// A previously published gh is kept when preparing the host gh fails.
 	if _, err := Ensure(paths.ToolsDir(), fileSource(t, "gh", "2.0.0", "old-gh")); err != nil {
+		t.Fatal(err)
+	}
+	// A published uv is not used once the host no longer has uv.
+	if _, err := Ensure(paths.ToolsDir(), fileSource(t, "uv", "0.9.0", "old-uv")); err != nil {
 		t.Fatal(err)
 	}
 	run := t.TempDir()
 	resolve := func(name string) string {
-		if name == "claude" {
-			return filepath.Join(t.TempDir(), "missing-claude")
+		if name == "claude" || name == "gh" {
+			return filepath.Join(t.TempDir(), "missing-"+name)
 		}
 		return ""
 	}
@@ -104,21 +111,23 @@ func TestRefreshIsolatesToolFailuresAndFallsBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("one tool failure blocked refresh: %v", err)
 	}
-	if e := entries["claude"]; e.Reason == "" || e.Directory != "" {
+	if e := entries["claude"]; e.Reason == "" || e.Directory != "" || e.Problem != ProblemUnavailable {
 		t.Fatalf("broken claude published: %+v", e)
 	}
-	if e := entries["uv"]; e.Reason == "" || !strings.Contains(e.Reason, "uv") {
-		t.Fatalf("offline uv without previous version: %+v", e)
+	if e := entries["uv"]; e.Reason != HostMissingReason || e.Directory != "" || e.Problem != ProblemHostMissing || e.Network {
+		t.Fatalf("host without uv: %+v", e)
 	}
 	gh := entries["gh"]
-	if gh.Directory == "" || gh.Warning == "" || gh.Version != "2.0.0" {
+	if gh.Directory == "" || gh.Warning == "" || gh.Version != "2.0.0" || gh.Problem != ProblemFallback || gh.Network {
 		t.Fatalf("gh did not fall back: %+v", gh)
 	}
 	if link, err := os.Readlink(filepath.Join(run, "tools", "bin", "gh")); err != nil || link != GuestRoot+"/gh/current/bin/gh" {
 		t.Fatalf("gh link %q %v", link, err)
 	}
-	if _, err := os.Lstat(filepath.Join(run, "tools", "bin", "claude")); !os.IsNotExist(err) {
-		t.Fatal("unavailable claude still linked")
+	for _, command := range []string{"claude", "uv", "uvx"} {
+		if _, err := os.Lstat(filepath.Join(run, "tools", "bin", command)); !os.IsNotExist(err) {
+			t.Fatalf("unavailable %s still linked", command)
+		}
 	}
 	if g := gh.Guest("gh"); g != GuestRoot+"/gh/"+gh.Directory+"/bin/gh" {
 		t.Fatal(g)
@@ -211,7 +220,10 @@ func TestCCStatuslineReusesHostBundleOnAllPlatforms(t *testing.T) {
 		// Not executable: the version must come from package.json, never a probe.
 		os.WriteFile(filepath.Join(pkg, "dist", "ccstatusline.js"), []byte("console.log('ok')"), 0o644)
 		for _, goos := range []string{"linux", "darwin"} {
-			e := prepare("ccstatusline", Options{GOOS: goos, Arch: runtime.GOARCH, Resolve: func(string) string { return filepath.Join(pkg, "dist", "ccstatusline.js") }})
+			e, err := prepare("ccstatusline", Options{GOOS: goos, Arch: runtime.GOARCH, Resolve: func(string) string { return filepath.Join(pkg, "dist", "ccstatusline.js") }})
+			if err != nil {
+				t.Fatal(err)
+			}
 			if tc.reason {
 				if e.Reason != "upgrade host ccstatusline" || e.Directory != "" {
 					t.Fatalf("%s: dependency-bearing package published: %+v", goos, e)
