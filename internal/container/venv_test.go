@@ -43,7 +43,10 @@ func TestWorkspaceVenvClassification(t *testing.T) {
 	containerHome := filepath.Join(home, ".local", "share", "uv", "other", "python3.12") // only in the HOME volume
 	makeVenv(t, root, ".venv", managed, "3.12.13")
 	makeVenv(t, root, ".venv-ws", inWorkspace, "3.12.13")
-	makeVenv(t, root, ".venv-image", "/usr/bin/python3.13", "3.13.5")
+	// Only in the image: a system path that does not exist on this host
+	// (the real /usr/bin/python3.13 may, for example on Debian trixie).
+	imageOnly := filepath.Join(base, "image", "usr", "bin", "python3.13")
+	makeVenv(t, root, ".venv-image", imageOnly, "3.13.5")
 	makeVenv(t, root, ".venv-home", containerHome, "3.12.9")
 	makeVenv(t, root, ".venv-host", hostSystem, "3.12.3")
 	os.MkdirAll(filepath.Join(root, ".venv-python"), 0o755) // an interpreter tree, not a venv
