@@ -41,7 +41,7 @@ RUN install -d -m 0755 /etc/uv \
     && ln -s /run/agentbox/config/pip.conf /etc/pip.conf
 
 # /etc/profile resets PATH for login shells; profile.d restores the tool layer.
-# Existing containers receive these files through the environment migration.
+# Only containers created from this image get them; existing ones are not migrated.
 COPY image/rootfs/ /
 
 # buildx injects TARGETARCH per platform; builds pick the matching

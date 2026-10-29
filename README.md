@@ -140,7 +140,7 @@ GPU 新容器默认使用 2 GiB 私有共享内存。grant 顶层可设置 `shm_
 
 `gpu = true` 时，新容器自动只读挂载宿主默认 CUDA Toolkit：`/usr/local/cuda` 解析后的真实目录（须含 `bin/nvcc`）同时挂到容器内相同路径和 `/usr/local/cuda`，设置 `CUDA_HOME=/usr/local/cuda`，并把 `/usr/local/cuda/bin` 追加到 PATH 末尾（登录 shell 经 `/etc/profile.d/agentbox.sh` 同样处理）。库搜索路径经镜像的 `/etc/ld.so.conf.d/zz-agentbox-cuda.conf` 在创建容器时运行一次 `ldconfig`，不设置 `LD_LIBRARY_PATH`，因此 torch wheel 经 RUNPATH 引用的 `nvidia/*` 库优先于 Toolkit 库，与宿主经 `LD_LIBRARY_PATH` 的顺序不同；需要相同顺序时自行设置。宿主有多个 Toolkit 时，可在 grant 顶层（所有表之前）用 `cuda = "/usr/local/cuda-13.2"` 指定真实目录（不能是软链接）；该键要求 `gpu = true`、仅 Linux，修改后运行 `agentbox upgrade .`。Agentbox 不检查 Toolkit 与驱动、torch 或项目依赖的版本兼容性，编译器使用镜像 gcc，不透传宿主 gcc；不支持发行版 `nvidia-cuda-toolkit` 包（文件散装在 `/usr/bin` 等目录），也不透传 cuDNN、NCCL 等系统目录中的开发文件。宿主没有 Toolkit 时不挂载，`gpu = true` 只提供设备与驱动库，不含编译环境。
 
-挂载的 Toolkit 记录在容器 label `agentbox.cuda` 中，不进入 grant digest。宿主切换默认版本、新装或删除 Toolkit 后，`status` 与 `doctor` 提示 `agentbox upgrade --rebuild`，通过快照重建按宿主当前默认重新挂载并保留可写层；此前创建的 GPU 容器没有该 label，宿主有 Toolkit 时同样提示。宿主在同一目录内原地升级补丁版本时挂载立即反映新文件，不提示重建，正在进行的编译可能读到新旧混杂的文件。label 记录的目录被删除后容器无法启动，managed 调用前报错；运行 `agentbox upgrade --rebuild` 重建；若重建需要启动已停止的旧容器检查挂载遮蔽而启动失败，先恢复该目录，或用 `agentbox reset .` 放弃可写层重建。`status --details` 与 `doctor` 显示挂载的 Toolkit 路径与 `nvcc --version`、宿主当前默认及两者是否一致。
+挂载的 Toolkit 记录在容器 label `agentbox.cuda` 中，不进入 grant digest。宿主切换默认版本、新装或删除 Toolkit 后，`status` 与 `doctor` 提示 `agentbox upgrade --rebuild`，通过快照重建按宿主当前默认重新挂载并保留可写层；此前创建的 GPU 容器没有该 label，宿主有 Toolkit 时同样提示；这类容器快照重建后获得挂载与环境，但仍缺少镜像中的库搜索路径配置与登录 shell 脚本，处理方式见下文登录 shell 一段。宿主在同一目录内原地升级补丁版本时挂载立即反映新文件，不提示重建，正在进行的编译可能读到新旧混杂的文件。label 记录的目录被删除后容器无法启动，managed 调用前报错；运行 `agentbox upgrade --rebuild` 重建；若重建需要启动已停止的旧容器检查挂载遮蔽而启动失败，先恢复该目录，或用 `agentbox reset .` 放弃可写层重建。`status --details` 与 `doctor` 显示挂载的 Toolkit 路径与 `nvcc --version`、宿主当前默认及两者是否一致。
 
 任务可用 `CUDA_VISIBLE_DEVICES=0` 自行选卡；它不缩小容器授权。Agentbox 不自动转发宿主同名变量。容器保持独立 PID namespace，不挂载宿主 `/proc` 或 Docker socket；NVML 仍可能返回外部 GPU 进程信息。不要把这些外部 PID 直接作为容器内信号目标。
 
@@ -148,7 +148,15 @@ GPU 容器每次启动记录宿主驱动版本，会话前发现变化时，空�
 
 宿主工具通过统一工具层提供：Linux 优先硬链接当前宿主 CLI，跨文件系统或属主限制时本地复制；macOS 下载同版本 Linux 产物。ccstatusline 与平台无关，Linux 与 macOS 都复用宿主安装，只支持依赖已打包进 `dist/ccstatusline.js` 的版本（旧版本提示升级宿主 ccstatusline）。Linux 宿主与镜像架构必须一致。宿主没有的工具（Claude/Codex/Grok/ccstatusline/uv/uvx/gh）在容器内也没有，不下载，agent 需要时可在容器内自行安装；macOS 上宿主已有 uv/gh 时下载 release manifest 固定版本的 Linux 产物。请求的 CLI 不可用时 managed 调用立即报错并给出恢复方式；`uv = true` 要求宿主已安装 uv。下载只在 macOS 上进行，stderr 显示来源主机与进度，不设时限，可按 Ctrl-C 中断（不留下不完整版本），之后配置代理或 `[tools.mirrors]` 重试。每次 managed 调用刷新工具与 PATH，宿主升级或移除工具无需重建；新版本发布后每个工具只保留当前与上一个版本。宿主有某个工具但准备失败时沿用上次的版本并警告，不影响容器启动；doctor 逐个报告宿主来源、已发布版本与各容器最近一次刷新结果。`--version` 始终报告宿主版本。`XDG_DATA_HOME`、配置与状态路径应在不同启动方式之间保持稳定。
 
-容器 `/etc/profile` 会为登录 shell（如 `bash -lc`）重设 PATH；镜像的 `/etc/profile.d/agentbox.sh` 随后把工具层目录 `/run/agentbox/tools/bin` 加回 PATH 开头，已存在时不重复。旧镜像创建的容器在新镜像发布后运行 `agentbox image pull` 和 `agentbox upgrade`，由环境迁移写入该脚本，可写层与 HOME 保留；跨 epoch 或从 unversioned 切换时按提示使用 `agentbox upgrade --rebuild`。Codex 的 shell 快照保存在 HOME 的 `~/.codex/shell_snapshots/`，升级后仍保留：升级后请开启新会话；恢复的旧会话若仍找不到工具，删除该目录下的旧快照再开启新会话。Agentbox 不自动删除或改写快照。
+容器 `/etc/profile` 会为登录 shell（如 `bash -lc`）重设 PATH；镜像的 `/etc/profile.d/agentbox.sh` 随后把工具层目录 `/run/agentbox/tools/bin` 加回 PATH 开头，已存在时不重复。
+
+该脚本与 GPU 使用的 `/etc/ld.so.conf.d/zz-agentbox-cuda.conf` 只存在于用新镜像创建的容器中。alpha 期间已有容器不迁移：同一 epoch 内的 `agentbox upgrade` 只在原容器中执行环境迁移，快照重建（grant 变更、`upgrade --rebuild` 重新挂载 Toolkit）基于旧容器提交的快照，都不会带来这两个文件。doctor 检查运行中的容器，缺失时警告。需要时先运行 `agentbox image pull`，再手动选择：
+
+* `agentbox reset .`：以当前镜像创建新代，放弃旧可写层（不做快照，容器内自行安装的软件丢失），HOME、workspace 与 grant 保留；旧代保留，可 `agentbox rollback` 切回或 `agentbox prune` 回收。
+* 跨 epoch 或 unversioned 镜像改变时，`agentbox upgrade --rebuild` 同样以新镜像创建新代，旧可写层不合并，HOME 保留。
+* 需要保留可写层时，自行以 root 把仓库 `image/rootfs/` 下的文件复制到容器内同一路径，例如 `docker cp image/rootfs/etc/profile.d/agentbox.sh <容器>:/etc/profile.d/agentbox.sh`；GPU 容器另复制 `zz-agentbox-cuda.conf` 并运行 `docker exec -u 0 <容器> ldconfig`。Agentbox 不管理这样复制的文件。
+
+Codex 的 shell 快照保存在 HOME 的 `~/.codex/shell_snapshots/`，重建或 reset 后仍保留：处理后请开启新会话；恢复的旧会话若仍找不到工具，删除该目录下的旧快照再开启新会话。Agentbox 不自动删除或改写快照。
 
 容器内更新器目标由只读空挂载保护，请在宿主更新 CLI。交互式终端会话中，若 Codex/Grok 在容器 HOME 留下的更新检查缓存显示有更新版本，会在 stderr 提示更新宿主 CLI；不联网检查，Claude 不提示，非终端会话不提示。`agentbox doctor` 报告来源、复制退回、退回旧版本、glibc 兼容性与影子安装。
 

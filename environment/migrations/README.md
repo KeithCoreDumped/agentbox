@@ -14,7 +14,6 @@ The first published revision of an epoch has an empty chain: new
 containers are created from that image. Subsequent revisions must form
 a complete chain from the previous published revision to the target.
 
-Files under `image/rootfs/` are copied into new images only. A revision
-that adds or changes them must also ship a hop that writes the same
-bytes into existing containers (see `e2/0003_to_0004.json`); the release
-tests compare the two.
+Files under `image/rootfs/` reach only containers created from a new
+image. Hops do not install them into existing containers; while the
+project is alpha those containers are handled manually (see README).

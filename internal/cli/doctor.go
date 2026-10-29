@@ -926,6 +926,14 @@ func (d *doctor) toolLayer(cfg config.Config) {
 			for _, w := range warnings {
 				d.fail("%s: %s", c.Name, w)
 			}
+			// Report only: image files are never installed into existing containers.
+			missing, e := container.ImageFileWarnings(c)
+			if e != nil {
+				d.warn("%s image file check: %v", c.Name, e)
+			}
+			for _, w := range missing {
+				d.warn("%s: %s", c.Name, w)
+			}
 		}
 	}
 	// Source diagnostics are read-only; never regenerate container files from doctor.
