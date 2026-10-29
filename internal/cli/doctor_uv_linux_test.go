@@ -2,8 +2,10 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -44,10 +46,10 @@ esac
 		// The grant no longer requests uv, but the container still uses it.
 		{"", true},
 	} {
-		if err := os.WriteFile(path, []byte(tc.grant), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte("workspace = "+strconv.Quote(root)+"\n"+tc.grant), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := grants.LoadWithConda(root, "default", ""); (err != nil) == tc.fail {
+		if _, err := grants.LoadWithConda(root, "default", ""); errors.Is(err, grants.ErrHostUVMissing) == tc.fail {
 			t.Fatalf("grant %q: %v", tc.grant, err)
 		}
 		var out bytes.Buffer
