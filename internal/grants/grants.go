@@ -55,6 +55,9 @@ var hostOS = runtime.GOOS
 // hostUV finds the host uv the tool layer would reuse; uv = true requires it.
 var hostUV = func() string { return tools.HostCLI("uv") }
 
+// ErrHostUVMissing rejects uv = true on a host without uv.
+var ErrHostUVMissing = errors.New("uv = true requires uv on the host PATH; install uv on the host or remove uv = true")
+
 var hostHome = func() (string, error) {
 	_, home, err := platform.HostUser()
 	return home, err
@@ -298,7 +301,7 @@ func parseWithConda(data []byte, canonical, recordedPrefix string) (Grant, error
 	if f.UV && hostUV() == "" {
 		// The tool layer only passes through the host uv and never
 		// downloads one; without it the shared cache has no uv to serve.
-		return Grant{}, errors.New("uv = true requires uv on the host PATH; install uv on the host or remove uv = true")
+		return Grant{}, ErrHostUVMissing
 	}
 	if f.Conda {
 		if hostOS != "linux" {

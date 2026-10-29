@@ -832,9 +832,17 @@ func (d *doctor) toolLayer(cfg config.Config) {
 	}
 	var uvGranted []string
 	for _, c := range infos {
-		if c.Labels[uvcache.Label] == "true" {
-			uvGranted = append(uvGranted, c.Name)
+		if c.Labels[uvcache.Label] != "true" {
+			continue
 		}
+		// Without host uv, a grant that still sets uv = true is reported as an
+		// error by the workspace grant check; report each problem only once.
+		if doctorHostTool("uv") == "" {
+			if _, err := grants.LoadWithConda(c.Workspace(), c.Profile(), container.RecordedCondaPrefix(&c)); errors.Is(err, grants.ErrHostUVMissing) {
+				continue
+			}
+		}
+		uvGranted = append(uvGranted, c.Name)
 	}
 	d.hostTools(uvGranted)
 	var conda *pkgcfg.CondaInfo
