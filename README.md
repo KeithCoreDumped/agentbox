@@ -74,7 +74,7 @@ Linux managed 调用会刷新宿主 uv/pip 的镜像源配置，生成文件经 
 
 `uv = true` 同时启用真实硬链接（本次验收版本为 uv 0.9.7）：镜像内启动器拦截链接请求，由宿主用户代办在真实文件系统上建立链接。可链接目标为 workspace、grant 中同路径的 rw 挂载及该容器 HOME volume；目标与缓存须位于同一文件系统/dataset，且宿主用户与容器均有相应权限。范围外（如 `/tmp`）、跨文件系统、archive 不一致或权限不足时，uv 退回复制并提示；绕过启动器直接运行映射的 uv 也会复制。`uvx`、`uv run --with` 在缓存中的临时环境经 copy-up 完整复制到 upper。
 
-代办、socket 或 seccomp listener 不可用时 uv 报错；managed 调用记录 `uv-link-unavailable`，不使用 uv 的会话可继续，doctor 给出原因与恢复步骤。下一次 managed 调用尝试恢复代办。启动器设置 `no_new_privs`，因此 `uv run sudo …` 无法提权；uv 退出后脱离其进程树继续运行的进程，其 `link`/`linkat` 返回 `ENOSYS`。helper 协议已升至 4，**所有已有容器（包括未启用 uv 共享缓存的容器）须先运行 `agentbox upgrade` 更新 helper**，否则 managed 调用被阻断。
+代办、socket 或 seccomp listener 不可用时 uv 报错；managed 调用记录 `uv-link-unavailable`，不使用 uv 的会话可继续，doctor 给出原因与恢复步骤。下一次 managed 调用尝试恢复代办。启动器设置 `no_new_privs`，因此 `uv run sudo …` 无法提权；uv 退出后脱离其进程树继续运行的进程，其 `link`/`linkat` 返回 `ENOSYS`。helper 协议已升至 5（新增解释器安装转交），**所有已有容器（包括未启用 uv 共享缓存的容器）须先运行 `agentbox upgrade` 更新 helper**，否则 managed 调用被阻断。
 
 doctor 的 upper 占用按块统计，包含与 venv 硬链接共享的块，不能与 venv 占用简单相加。
 
@@ -90,6 +90,28 @@ agentbox exec . -- uv cache clean requests
 需要可用的包源或本地 wheel；离线且原包已不存在时无法恢复。此操作不修改宿主共享缓存，但影响该用户所有已授权 workspace 的联合视图，应等待其他 uv 任务结束再执行。宿主 lower 中的失效引用仍在；再次清理私有层并重挂后若重现，可重复上述步骤，或由缓存维护者修复 lower。
 
 宿主缓存位置改变后重挂并删除旧写入层。撤销 `uv = true` 后运行 `agentbox upgrade .`。不可用时会卸载旧视图；若旧挂载无法卸载，则拒绝本次 managed 调用，恢复依赖或卸载权限后重试。卸载 agentbox 前如需卸载联合视图，运行 `fusermount3 -u "${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/uv/mnt/merged"`。正式产品的完整实机验收尚未完成，详见 [计划](docs/plans/261025-uv-shared-cache.md)。
+
+`uv = true` 还会把宿主 uv 托管 Python 目录（宿主 `uv python dir` 的结果，受宿主 `UV_PYTHON_INSTALL_DIR`、`XDG_DATA_HOME` 影响，默认 `~/.local/share/uv/python`）以同路径**只读**挂载进容器，位于 HOME 下时嵌套在 HOME volume 中。因此以宿主托管 Python 创建的 venv 在宿主与容器中都能直接运行，反之亦然。该目录在每次创建容器（首次创建、重建、reset）时解析，不存在时以宿主用户创建，记录在容器 label `agentbox.uv-python` 中，不计入 grant digest；之后宿主目录改变时 `agentbox status` 与 doctor 提示运行 `agentbox upgrade --rebuild`，记录的目录被删除时 managed 调用报错，doctor 报 error。本功能之前创建的 `uv = true` 容器同样需要 `agentbox upgrade --rebuild` 才获得该挂载；若容器 HOME 中同一路径已有容器自己安装的解释器，重建会因遮蔽而停止，确认后加 `--allow-shadow`。uv 配置文件没有 `python-install-dir` 键，宿主使用非默认目录时容器 uv 仍以默认目录查找和安装解释器（以宿主目录创建的 venv 仍可运行），doctor 给出提示。目录与 workspace、grant 或 agentbox 自身挂载重叠时拒绝创建容器，不要把 `UV_PYTHON_INSTALL_DIR` 长期指向 workspace 内。
+
+容器内显式运行的 `uv python install <版本>…` 与 `uv python upgrade <版本>…` 转交宿主：由宿主链接代办以宿主 uv、宿主镜像源与代理（登记时取自宿主环境的 `HTTP(S)_PROXY`、`ALL_PROXY`、`NO_PROXY`、`UV_PYTHON_INSTALL_MIRROR` 及宿主 uv 配置）安装到上述宿主目录，挂载内立即可见，输出与退出码转发回容器。每次 1–4 个版本，形如 `3.12`、`3.12.13`、`cpython-3.12.13` 或 `cpython-3.12.13-linux-x86_64-gnu`；不接受任何选项（包括 `--force`、`--default`、`--reinstall`、`--install-dir`、`--mirror`）、路径或 URL。宿主 uv 按其默认在宿主 Python 可执行入口目录（通常 `~/.local/bin`）写入 `python3.x` 等入口，与在宿主直接执行该命令相同。同一用户同时只执行一个安装，其余排队；中断容器内命令（Ctrl-C）会结束宿主上的安装进程。转发给容器的输出最多 1 MiB，每次请求记录在代办日志中，doctor 汇总最近的失败。`uv python uninstall` 在容器内拒绝，请在宿主执行，以免删除宿主 venv 正在使用的解释器。`uv venv`、`uv sync`、`uv run` 需要宿主没有的版本而隐式下载时，会因目录只读失败，先运行 `uv python install <版本>`。宿主与容器的系统 Python 不同；如希望两端总选中同一托管解释器，可在宿主 uv 配置中设置 `python-preference = "only-managed"`（Agentbox 不默认设置）。
+
+doctor 检查 workspace 根目录下每个 `.venv*` 的 `pyvenv.cfg` 与 `bin/python`，报告解释器在宿主和容器中能否启动（容器停止时只能判断位于宿主托管目录或 workspace 内的解释器）；doctor 不修改 venv。两端不能通用时可：
+
+* 以托管 Python 重建：`uv python install 3.12`，`uv venv --python 3.12 .venv`，再 `uv sync`；有共享缓存硬链接时不重新下载。没有锁文件时先 `uv pip freeze > requirements.txt`，重建后 `uv pip install -r requirements.txt`。
+* 同一 minor 版本改写解释器指向（保留已安装的包），在宿主执行：
+
+  ```sh
+  uv python install 3.12
+  new=$(uv python find --managed-python 3.12)
+  ln -sfn "$new" .venv/bin/python
+  sed -i "s|^home = .*|home = $(dirname "$new")|" .venv/pyvenv.cfg
+  ```
+
+  补丁版本可能随之改变（例如 3.12.9 变为 3.12.13），`pyvenv.cfg` 中的 `version_info` 不会自动更新，结果不保证与原环境逐位一致；改写后用 `uv pip check` 检查。
+
+容器内从源码编译的扩展（镜像 gcc 14 需要 `GLIBCXX_3.4.33`，glibc 2.41 高于 Ubuntu 24.04 宿主的 2.39）可能无法在宿主导入，集中于 flash-attn、apex 等 GPU 扩展；需在宿主重建该环境或重装该包。运行时 JIT 产物位于各自 HOME 的缓存中，不受影响。
+
+也可手动把 Python 装在 workspace 内（不默认使用）：在宿主执行 `UV_PYTHON_INSTALL_DIR="$PWD/.venv-python" uv python install 3.12`，再以其中的解释器创建 venv，并把 `.venv-python` 加入 `.gitignore`。这样每个 workspace、每个版本各占一份完整解释器，也不能与缓存硬链接共享。宿主托管 Python 共享与解释器安装转交目前只有本地自动检查，实机验收尚未执行，详见 [计划](docs/plans/261029-workspace-venv-interpreter.md)。
 
 需要复用宿主 conda 时，在 workspace grant 的所有 TOML 表之前添加 `conda = true`，再运行 `agentbox upgrade .`。prefix 和现存包缓存以同路径只读挂载，conda 与宿主版本一致；新环境位于容器 HOME 的 `~/.conda/envs`，新包位于 `~/.cache/agentbox/conda-pkgs`。支持 `conda create --offline` 复用已有包；跨挂载点会复制文件，环境本身仍占空间。建议环境内使用 `uv pip`。
 
