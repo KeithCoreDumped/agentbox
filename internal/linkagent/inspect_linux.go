@@ -62,21 +62,39 @@ func Inspect(r Registration) ([]string, error) {
 		if st, e := f.Stat(); e == nil && st.Mode().IsRegular() {
 			start := max(int64(0), st.Size()-(64<<10))
 			b, _ := io.ReadAll(io.NewSectionReader(f, start, 64<<10))
-			var recent []string
+			var recent, installs []string
 			for _, line := range strings.Split(string(b), "\n") {
-				if strings.Contains(line, "container="+strconv.Quote(r.ContainerName)+" ") {
+				if !strings.Contains(line, "container="+strconv.Quote(r.ContainerName)+" ") {
+					continue
+				}
+				if strings.Contains(line, " python-install ") {
+					if !pythonInstallSucceeded(line) {
+						installs = append(installs, line)
+					}
+				} else {
 					recent = append(recent, line)
 				}
 			}
 			if len(recent) > 5 {
 				recent = recent[len(recent)-5:]
 			}
+			if len(installs) > 5 {
+				installs = installs[len(installs)-5:]
+			}
 			for _, line := range recent {
 				notes = append(notes, "recent link failure: "+line)
+			}
+			for _, line := range installs {
+				notes = append(notes, "recent interpreter install failure: "+line)
 			}
 		}
 	}
 	return notes, nil
+}
+
+// pythonInstallSucceeded matches servePython's audit line for exit 0, no error.
+func pythonInstallSucceeded(line string) bool {
+	return strings.Contains(line, " exit=0 ") && strings.HasSuffix(strings.TrimSpace(line), `error=""`)
 }
 
 func targetHosts(ms []Mapping) []string {

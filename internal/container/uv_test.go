@@ -20,14 +20,27 @@ import (
 func TestUVCreateGrantAndSnapshotRevocation(t *testing.T) {
 	stubContainerMode(t, true, nil)
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	py := "/home/test/.local/share/uv/python"
 	opts := createOpts{Name: "uv", Root: "/ws", Home: "/home/test", ImageTag: "base", SnapshotID: "snapshot", Grant: grants.Grant{UV: true}}
+	if _, e := createArgs(opts); e == nil {
+		t.Fatal("unresolved host python dir accepted")
+	}
+	opts.UVPython = py
 	args, e := createArgs(opts)
 	if e != nil {
 		t.Fatal(e)
 	}
 	text := strings.Join(args, "\x00")
-	if !strings.Contains(text, uvcache.MountSpec()) || !strings.Contains(text, uvcache.Label+"=true") {
+	if !strings.Contains(text, uvcache.MountSpec()) || !strings.Contains(text, uvcache.Label+"=true") ||
+		!strings.Contains(text, "--mount\x00type=bind,src="+py+",dst="+py+",readonly") || !strings.Contains(text, "--label\x00"+uvcache.PythonLabel+"="+py) {
 		t.Fatal(text)
+	}
+	// The directory depends on the launch environment and is not part of the digest.
+	other := opts
+	other.UVPython = "/opt/pythons"
+	otherArgs, _ := createArgs(other)
+	if !strings.Contains(strings.Join(otherArgs, "\x00"), LabelGrantsDigest+"="+grants.Digest(opts.Grant)) || !strings.Contains(text, LabelGrantsDigest+"="+grants.Digest(opts.Grant)) {
+		t.Fatal("grant digest changed with host python dir")
 	}
 	opts.Grant.UV = false
 	args, e = createArgs(opts)
@@ -35,7 +48,8 @@ func TestUVCreateGrantAndSnapshotRevocation(t *testing.T) {
 		t.Fatal(e)
 	}
 	text = strings.Join(args, "\x00")
-	if strings.Contains(text, uvcache.GuestRoot) || !strings.Contains(text, "--label\x00"+uvcache.Label+"=\x00") {
+	if strings.Contains(text, uvcache.GuestRoot) || !strings.Contains(text, "--label\x00"+uvcache.Label+"=\x00") ||
+		strings.Contains(text, "src="+py) || !strings.Contains(text, "--label\x00"+uvcache.PythonLabel+"=\x00") {
 		t.Fatal("revocation failed", text)
 	}
 	for _, m := range plannedMounts(opts.Grant, "/ws", "/run/test", "/home/test") {
@@ -135,9 +149,33 @@ func TestUVCandidateAcceptsOnlyGrantedValidatedMount(t *testing.T) {
 	c.Labels[uvcache.Label] = "true"
 	c.UVCacheMountValid = true
 	c.HostMounts = append(c.HostMounts, homes.Mount{Type: "bind", Source: paths.UVCacheMountDir(), Target: uvcache.GuestRoot, ReadOnly: true})
+	py := filepath.Join(t.TempDir(), "python")
+	if err = validateCandidate(*c, o); err == nil {
+		t.Fatal("candidate without host python label accepted")
+	}
+	c.Labels[uvcache.PythonLabel] = py
+	if err = validateCandidate(*c, o); err == nil {
+		t.Fatal("candidate without host python mount accepted")
+	}
+	c.HostMounts = append(c.HostMounts, homes.Mount{Type: "bind", Source: py, Target: py})
+	if err = validateCandidate(*c, o); err == nil {
+		t.Fatal("writable host python mount accepted")
+	}
+	c.HostMounts[len(c.HostMounts)-1].ReadOnly = true
+	// A retry adopts the label; a resolved directory must match it.
 	if err = validateCandidate(*c, o); err != nil {
 		t.Fatal("valid uv candidate rejected:", err)
 	}
+	o.UVPython = "/elsewhere"
+	if err = validateCandidate(*c, o); err == nil {
+		t.Fatal("candidate recording another python dir accepted")
+	}
+	o.UVPython = py
+	if err = validateCandidate(*c, o); err != nil {
+		t.Fatal("valid uv candidate rejected:", err)
+	}
+	delete(c.Labels, uvcache.PythonLabel)
+	c.HostMounts = c.HostMounts[:len(c.HostMounts)-1]
 	c.UVCacheMountValid = false
 	if err = validateCandidate(*c, o); err == nil {
 		t.Fatal("invalid uv propagation accepted")
@@ -279,5 +317,132 @@ esac
 	os.WriteFile(filepath.Join(proc, "uid_map"), []byte("0 0 4294967295\n"), 0600)
 	if _, e := linkRegistration(c, uvcache.State{}); e == nil {
 		t.Fatal("foreign host namespace accepted")
+	}
+}
+
+func stubUVPython(t *testing.T, dir string, err error) {
+	t.Helper()
+	old := resolveUVPython
+	t.Cleanup(func() { resolveUVPython = old })
+	resolveUVPython = func() (string, error) { return dir, err }
+}
+
+func TestUVPythonPrepareCreatesAndRejectsOverlap(t *testing.T) {
+	home := t.TempDir()
+	py := filepath.Join(home, ".local", "share", "uv", "python")
+	stubUVPython(t, py, nil)
+	o := createOpts{Root: "/ws", RunDir: "/state/run/x", Home: home, Grant: grants.Grant{UV: true}}
+	if err := prepareUVPython(&o); err != nil || o.UVPython != py {
+		t.Fatal(o.UVPython, err)
+	}
+	if fi, err := os.Stat(py); err != nil || !fi.IsDir() {
+		t.Fatal("host python dir not created", err)
+	}
+	for _, bad := range []string{"/ws/.venv-python", home, filepath.Join(home, ".codex")} {
+		o = createOpts{Root: "/ws", RunDir: "/state/run/x", Home: home, Grant: grants.Grant{UV: true}}
+		stubUVPython(t, bad, nil)
+		if err := prepareUVPython(&o); err == nil {
+			t.Fatalf("overlapping python dir %s accepted", bad)
+		}
+	}
+	stubUVPython(t, "", errors.New("host uv not found"))
+	o = createOpts{Root: "/ws", Home: home, Grant: grants.Grant{UV: true}}
+	if err := prepareUVPython(&o); err == nil || !strings.Contains(err.Error(), "host uv not found") {
+		t.Fatal(err)
+	}
+	o = createOpts{Root: "/ws", Home: home, UVPython: "/stale"}
+	if err := prepareUVPython(&o); err != nil || o.UVPython != "" {
+		t.Fatal("ungranted generation kept a python dir", o.UVPython, err)
+	}
+}
+
+func TestUVPythonFindingsAndExpectedMount(t *testing.T) {
+	root, _, c := unifiedFixture(t)
+	py := filepath.Join(t.TempDir(), "python")
+	os.MkdirAll(py, 0o755)
+	file := grants.FilePath(root, "default")
+	os.MkdirAll(filepath.Dir(file), 0o700)
+	os.WriteFile(file, []byte("workspace = \""+root+"\"\nuv = true\n"), 0o600)
+	g := grants.Grant{UV: true}
+	c.Labels[LabelGrantsDigest] = grants.Digest(g)
+	c.Labels[uvcache.Label] = "true"
+	c.UVCacheMountValid = true
+	c.HostMounts = append(c.HostMounts, homes.Mount{Type: "bind", Source: paths.UVCacheMountDir(), Target: uvcache.GuestRoot, ReadOnly: true})
+	c.live = append(c.live, uvCacheMount())
+
+	stubUVPython(t, py, nil)
+	f := UVPythonFindings(*c)
+	if len(f) != 1 || f[0].Blocked || !strings.Contains(f[0].Message, "--rebuild") {
+		t.Fatalf("container without label: %+v", f)
+	}
+	c.Labels[uvcache.PythonLabel] = py
+	c.HostMounts = append(c.HostMounts, homes.Mount{Type: "bind", Source: py, Target: py, ReadOnly: true})
+	c.live = append(c.live, LiveMount{Type: "bind", Source: py, Destination: py, Mode: "ro"})
+	if f = UVPythonFindings(*c); len(f) != 0 {
+		t.Fatalf("matching dir: %+v", f)
+	}
+	if a := EvaluateExisting(root, "default", "img:tag", c, nil); a.Recreate {
+		t.Fatalf("recorded python mount forced recreate: %+v", a)
+	}
+	// A changed host value is only a --rebuild suggestion, never an implicit recreate.
+	stubUVPython(t, "/opt/other", nil)
+	if f = UVPythonFindings(*c); len(f) != 1 || f[0].Blocked || !strings.Contains(f[0].Message, "/opt/other") || !strings.Contains(f[0].Message, "--rebuild") {
+		t.Fatalf("mismatch: %+v", f)
+	}
+	if a := EvaluateExisting(root, "default", "img:tag", c, nil); a.Recreate {
+		t.Fatalf("host python dir change forced recreate: %+v", a)
+	}
+	if !newUVPythonMount(*c, g) {
+		t.Fatal("changed host python dir not checked for shadowing")
+	}
+	stubUVPython(t, py, nil)
+	if newUVPythonMount(*c, g) {
+		t.Fatal("unchanged host python dir rechecked")
+	}
+	os.RemoveAll(py)
+	f = UVPythonFindings(*c)
+	if len(f) == 0 || !f[0].Blocked || !strings.Contains(f[0].Message, "--rebuild") {
+		t.Fatalf("missing source: %+v", f)
+	}
+	h := t.TempDir()
+	for _, k := range []string{"HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_DIRS", "PATH"} {
+		t.Setenv(k, filepath.Join(h, k))
+	}
+	if _, _, err := refreshRuntime(*c); err == nil || !strings.Contains(err.Error(), "--rebuild") {
+		t.Fatalf("managed call with missing python dir: %v", err)
+	}
+	if UVPythonNonDefault(Info{Labels: map[string]string{uvcache.Label: "true", uvcache.PythonLabel: "/h/.local/share/uv/python"}, Env: []string{"HOME=/h"}}) {
+		t.Fatal("default dir reported as non-default")
+	}
+	if !UVPythonNonDefault(Info{Labels: map[string]string{uvcache.Label: "true", uvcache.PythonLabel: "/opt/py"}, Env: []string{"HOME=/h"}}) {
+		t.Fatal("non-default dir not reported")
+	}
+}
+
+func TestUVPythonShadowCheck(t *testing.T) {
+	home := t.TempDir()
+	py := filepath.Join(home, ".local", "share", "uv", "python")
+	stubUVPython(t, py, nil)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	old := []LiveMount{{Type: "volume", Source: homes.VolumeName, Destination: home}}
+	conflicts, err := CheckShadow(old, grants.Grant{UV: true}, "/ws", "/run/x", home, func(p string) (bool, error) { return p == py, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, c := range conflicts {
+		if c.Path == py {
+			found = !isUnsafeShadow(c)
+		}
+	}
+	if !found {
+		t.Fatalf("container interpreters hidden without a soft conflict: %+v", conflicts)
+	}
+	old = append(old, LiveMount{Type: "bind", Source: py, Destination: py, Mode: "ro"})
+	conflicts, _ = CheckShadow(old, grants.Grant{UV: true}, "/ws", "/run/x", home, func(p string) (bool, error) { return p == py, nil })
+	for _, c := range conflicts {
+		if c.Path == py {
+			t.Fatal("unchanged python mount reported", c)
+		}
 	}
 }

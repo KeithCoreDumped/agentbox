@@ -245,7 +245,7 @@ func TestUnifiedHelperFailureIsRecoverable(t *testing.T) {
 func TestUnifiedEpochRequiresExplicitRebuild(t *testing.T) {
 	root, id, old := unifiedFixture(t)
 	dir := filepath.Dir(dockerBin)
-	os.WriteFile(filepath.Join(dir, "image-labels.json"), []byte(`{"io.agentbox.helper-protocol":"4","io.agentbox.compat-epoch":"2","io.agentbox.revision":"1"}`), 0600)
+	os.WriteFile(filepath.Join(dir, "image-labels.json"), []byte(`{"io.agentbox.helper-protocol":"5","io.agentbox.compat-epoch":"2","io.agentbox.revision":"1"}`), 0600)
 	if err := cacheRelease(testPublishedImage, &release.Manifest{SchemaVersion: 1, CompatEpoch: 2, Revision: 1}); err != nil {
 		t.Fatal(err)
 	}

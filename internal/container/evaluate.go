@@ -262,6 +262,9 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 				wanted = append(wanted, recordedCondaMounts(c)...)
 			}
 			wanted = append(wanted, recordedCUDAMounts(c)...)
+			if g.UV {
+				wanted = append(wanted, recordedUVPythonMount(c)...)
+			}
 			if cuErr == nil && c.User != nil && *c.User != cu {
 				a.Recreate = true
 			}

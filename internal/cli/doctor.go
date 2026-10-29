@@ -845,6 +845,7 @@ func (d *doctor) toolLayer(cfg config.Config) {
 			if !c.UVCacheMountValid {
 				d.fail("%s uv: invalid cache mount; run agentbox upgrade --rebuild", c.Name)
 			}
+			d.uvPython(c)
 			if s.Active {
 				d.ok("%s uv: lower %s, upper %d bytes", c.Name, s.Lower, s.UpperBytes)
 				if c.Running() {
@@ -1006,6 +1007,57 @@ func networkHint(e tools.Entry) string {
 		return "; " + tools.MirrorHint
 	}
 	return ""
+}
+
+// uvPython reports the recorded host Python mount (plan 261029 §3.1).
+func (d *doctor) uvPython(c container.Info) {
+	findings := container.UVPythonFindings(c)
+	for _, f := range findings {
+		if f.Blocked {
+			d.fail("%s %s", c.Name, f.Message)
+		} else {
+			d.warn("%s %s", c.Name, f.Message)
+		}
+	}
+	dir := container.UVPythonDir(c)
+	if dir == "" {
+		return
+	}
+	if len(findings) == 0 {
+		d.ok("%s uv: host uv-managed Python %s mounted read-only", c.Name, dir)
+	}
+	if container.UVPythonNonDefault(c) {
+		d.warn("%s uv: host uv python dir %s is not uv's default; venvs using it work in the container, but container uv does not discover or install interpreters there", c.Name, dir)
+	}
+	if active, err := container.Find(c.WorkspaceID()); err == nil && active != nil && active.ID == c.ID {
+		d.workspaceVenvs(c)
+	}
+}
+
+// workspaceVenvs reads `.venv*` under the workspace root and reports whether
+// each interpreter starts on both sides (plan 261029 §3.3). It changes nothing.
+func (d *doctor) workspaceVenvs(c container.Info) {
+	venvs := container.WorkspaceVenvs(c)
+	for _, v := range venvs {
+		name, interp := printable(v.Name), printable(v.Interpreter)
+		if v.Portable() {
+			d.ok("%s venv %s: interpreter %s usable on host and in container", c.Name, name, interp)
+			continue
+		}
+		minor := printable(v.Minor())
+		if minor == "" {
+			minor = "<version>"
+		}
+		rebuild := fmt.Sprintf("recreate it with uv-managed Python (`uv python install %s`, `uv venv --python %s %s`, then `uv sync`; without a lock file save `uv pip freeze` first), or repoint it to a same-minor managed interpreter as described in README", minor, minor, name)
+		if v.Container == container.VenvUnknown {
+			d.warn("%s venv %s: interpreter %s (%s) is %s on the host and untested in the container (container stopped or check failed); if it fails there, %s", c.Name, name, interp, v.Location, v.Host, rebuild)
+		} else {
+			d.warn("%s venv %s: interpreter %s (%s) is %s on the host and %s in the container; %s", c.Name, name, interp, v.Location, v.Host, v.Container, rebuild)
+		}
+	}
+	if len(venvs) > 0 {
+		d.ok("%s venvs: extensions compiled from source in the container (gcc 14, glibc 2.41) may fail to import on the host; rebuild that environment or reinstall the package on the host", c.Name)
+	}
 }
 
 // printable replaces control characters (C0 including ESC, DEL, C1) so

@@ -251,7 +251,7 @@ func checkRecreateShadow(c Info, g grants.Grant, root string, allowShadow bool) 
 	if err != nil {
 		return err
 	}
-	if !hasNewMounts(c.LiveMounts(), g, root, paths.RunDir(c.Name), home) {
+	if !hasNewMounts(c.LiveMounts(), g, root, paths.RunDir(c.Name), home) && !newUVPythonMount(c, g) {
 		return nil
 	}
 	wasRunning := c.Running()

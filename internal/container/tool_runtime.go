@@ -55,6 +55,9 @@ func refreshRuntime(c Info) (map[string]tools.Entry, pkgcfg.Report, error) {
 		}
 		conda = recorded
 	}
+	if err := checkUVPythonSource(c); err != nil {
+		return nil, pkgcfg.Report{}, err
+	}
 	opts := pkgcfg.Options{Conda: conda}
 	var warning string
 	if c.Labels[uvcache.Label] == "true" {

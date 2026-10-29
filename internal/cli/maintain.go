@@ -37,6 +37,14 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 		return configFailure(err, root, stderr)
 	}
 	a := container.Evaluate(root, entry.Profile, cfg.Image.Ref())
+	// Evaluate reads only local metadata; comparing the recorded host Python
+	// directory runs host uv, so status adds it here.
+	if a.Container != nil {
+		for _, f := range container.UVPythonFindings(*a.Container) {
+			a.Findings = append(a.Findings, f)
+			a.Blocked = a.Blocked || f.Blocked
+		}
+	}
 	fmt.Fprintf(stdout, "Workspace: %s\nEnvironment: %s -> %s\n", root, a.Applied, a.Target)
 	if a.Blocked {
 		fmt.Fprintln(stdout, "Status: blocked")
