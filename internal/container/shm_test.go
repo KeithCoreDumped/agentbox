@@ -16,7 +16,7 @@ import (
 )
 
 func TestSharedMemoryContract(t *testing.T) {
-	n := int64(1 << 30)
+	n := int64(2 << 30)
 	g := grants.Grant{GPU: true}
 	for _, mode := range []string{"private", "shareable", "host", "container:other", "none"} {
 		c := Info{ShmSize: &n, IpcMode: mode}
@@ -46,13 +46,13 @@ func TestSharedMemoryContract(t *testing.T) {
 
 func TestShmLifecycle(t *testing.T) {
 	root, _, c := gpuFixture(t)
-	if c.ShmSize == nil || *c.ShmSize != 1<<30 || c.IpcMode != "private" {
+	if c.ShmSize == nil || *c.ShmSize != 2<<30 || c.IpcMode != "private" {
 		t.Fatal(c.SharedMemory())
 	}
 	for _, tc := range []struct {
 		grant string
 		want  int64
-	}{{"gpu=true\nshm_size=\"128m\"", 128 << 20}, {"gpu=true", 1 << 30}, {"gpu=false", 64 << 20}, {"gpu=false\nshm_size=\"256m\"", 256 << 20}} {
+	}{{"gpu=true\nshm_size=\"128m\"", 128 << 20}, {"gpu=true", 2 << 30}, {"gpu=false", 64 << 20}, {"gpu=false\nshm_size=\"256m\"", 256 << 20}} {
 		if err := os.WriteFile(grants.FilePath(root, "default"), []byte(fmt.Sprintf("workspace=%q\n%s\n", root, tc.grant)), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -100,7 +100,7 @@ func TestShmCandidateCleanupRetry(t *testing.T) {
 	for _, tc := range []struct {
 		mode string
 		size int64
-	}{{"host", 1 << 30}, {"container:other", 1 << 30}, {"none", 1 << 30}, {"private", 64 << 20}} {
+	}{{"host", 2 << 30}, {"container:other", 2 << 30}, {"none", 2 << 30}, {"private", 64 << 20}} {
 		t.Run(fmt.Sprintf("%s-%d", tc.mode, tc.size), func(t *testing.T) {
 			root, id, c := gpuFixture(t)
 			g, _ := grants.Load(root, "default")

@@ -11,7 +11,7 @@ import (
 var shmSizePattern = regexp.MustCompile(`^[0-9]+[mg]$`)
 
 // GPUShmSize is the private shared memory limit for GPU workspaces, in bytes.
-const GPUShmSize int64 = 1 << 30
+const GPUShmSize int64 = 2 << 30
 
 // EffectiveShmSize returns zero when Docker should use its daemon default.
 func (g Grant) EffectiveShmSize() int64 {

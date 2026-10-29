@@ -53,7 +53,7 @@ func TestShmGrant(t *testing.T) {
 	if Digest(a) == Digest(b) {
 		t.Fatal("digest unchanged")
 	}
-	if defaultSize := (Grant{GPU: true}).EffectiveShmSize(); defaultSize != 1<<30 {
+	if defaultSize := (Grant{GPU: true}).EffectiveShmSize(); defaultSize != 2<<30 {
 		t.Fatal(defaultSize)
 	}
 	_, e := Parse([]byte(fmt.Sprintf("workspace=%q\n[[mount]]\npath=\"/tmp\"\nshm_size=\"1g\"", testWorkspace)), testWorkspace)
