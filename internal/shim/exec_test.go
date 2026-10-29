@@ -38,6 +38,9 @@ func TestHelperProcess(t *testing.T) {
 	if err := json.Unmarshal([]byte(os.Getenv("AGENTBOX_TEST_ARGV")), &argv); err != nil {
 		os.Exit(99)
 	}
+	if os.Getenv("AGENTBOX_TEST_NO_HOST_TOOL") == "" {
+		hostTool = func(name string) string { return "/fixture/host/" + name }
+	}
 	refreshManagedRuntime = func(_ container.Info) (map[string]tools.Entry, pkgcfg.Report, error) {
 		out := map[string]tools.Entry{}
 		for _, name := range tools.Names {

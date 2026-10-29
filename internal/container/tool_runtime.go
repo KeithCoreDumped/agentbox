@@ -2,6 +2,7 @@ package container
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -31,7 +32,11 @@ func refreshRuntime(c Info) (map[string]tools.Entry, pkgcfg.Report, error) {
 		return nil, pkgcfg.Report{}, err
 	}
 	m, _ := release.LoadCached()
-	entries, err := tools.Refresh(paths.RunDir(c.Name), tools.Options{UVLinks: c.Labels[uvcache.Label] == "true", Arch: c.Labels["agentbox.tool-arch"], Resolve: tools.HostCLI, Mirrors: cfg.Tools.Mirrors, Manifest: m})
+	entries, err := tools.Refresh(paths.RunDir(c.Name), tools.Options{UVLinks: c.Labels[uvcache.Label] == "true", Arch: c.Labels["agentbox.tool-arch"], Resolve: tools.HostCLI, Mirrors: cfg.Tools.Mirrors, Manifest: m, Progress: os.Stderr})
+	if errors.Is(err, tools.ErrInterrupted) {
+		// The user stopped a download; do not continue the invocation.
+		return nil, pkgcfg.Report{}, err
+	}
 	if err != nil {
 		// Tool preparation never blocks a start; only invoking a tool fails.
 		entries = map[string]tools.Entry{}

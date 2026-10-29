@@ -165,13 +165,13 @@ func TestNpmIntegrityAndHTTPFailures(t *testing.T) {
 			return nil, fmt.Errorf("sensitive URL with user:password")
 		}
 	})
-	if _, e := get(context.Background(), "https://fixture.invalid/limit", 4); e == nil || !strings.Contains(e.Error(), "size limit") {
+	if _, e := get(context.Background(), "https://fixture.invalid/limit", 4, nil, "test"); e == nil || !strings.Contains(e.Error(), "size limit") {
 		t.Fatal(e)
 	}
-	if _, e := get(context.Background(), "https://fixture.invalid/missing", 4); e == nil || !strings.Contains(e.Error(), "404") {
+	if _, e := get(context.Background(), "https://fixture.invalid/missing", 4, nil, "test"); e == nil || !strings.Contains(e.Error(), "404") {
 		t.Fatal(e)
 	}
-	if _, e := get(context.Background(), "https://fixture.invalid/fail", 4); e == nil || strings.Contains(e.Error(), "password") {
+	if _, e := get(context.Background(), "https://fixture.invalid/fail", 4, nil, "test"); e == nil || strings.Contains(e.Error(), "password") {
 		t.Fatal(e)
 	}
 }

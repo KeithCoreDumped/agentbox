@@ -94,6 +94,12 @@ func TestUVInspectMountValidation(t *testing.T) {
 }
 func TestUVGrantChangesRequireRecreate(t *testing.T) {
 	root, _, c := unifiedFixture(t)
+	// uv = true requires a host uv; the grant is otherwise invalid.
+	bin := t.TempDir()
+	if e := os.WriteFile(filepath.Join(bin, "uv"), []byte("#!/bin/sh\n"), 0o755); e != nil {
+		t.Fatal(e)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	file := grants.FilePath(root, "default")
 	if e := os.MkdirAll(filepath.Dir(file), 0o700); e != nil {
 		t.Fatal(e)

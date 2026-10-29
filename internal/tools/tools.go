@@ -46,7 +46,27 @@ type Entry struct {
 	Directory string `json:"directory"`
 	Method    string `json:"method"`
 	Warning   string `json:"warning,omitempty"`
+	// Problem classifies the last refresh for doctor: ProblemHostMissing,
+	// ProblemUnavailable or ProblemFallback. Network marks a download
+	// failure that proxy or mirror configuration may fix.
+	Problem string `json:"problem,omitempty"`
+	Network bool   `json:"network,omitempty"`
 }
+
+const (
+	// ProblemHostMissing: the host has no such tool; it is optional and
+	// absent in containers. Nothing is downloaded.
+	ProblemHostMissing = "host-missing"
+	// ProblemUnavailable: the host tool is unusable or preparing it failed
+	// with no published version to fall back to.
+	ProblemUnavailable = "unavailable"
+	// ProblemFallback: preparing failed; the published version is used.
+	ProblemFallback = "fallback"
+)
+
+// HostMissingReason is the Reason of a ProblemHostMissing entry.
+const HostMissingReason = "host tool not found"
+
 type Options struct {
 	UVLinks  bool
 	Resolve  func(string) string
@@ -54,6 +74,10 @@ type Options struct {
 	GOOS     string
 	Mirrors  map[string]string
 	Manifest *release.Manifest
+	// Progress receives download status lines (stderr); nil discards them.
+	Progress io.Writer
+	// Context cancels downloads and lock waits in addition to Ctrl-C.
+	Context context.Context
 }
 
 func EnsureRoots() error {
@@ -69,7 +93,7 @@ func EnsureRoots() error {
 func Resolve(name, entry, arch string) (Source, error) {
 	s := Source{Name: name, Executables: map[string]string{name: name}}
 	if entry == "" {
-		s.Reason = "host tool not found"
+		s.Reason = HostMissingReason
 		return s, nil
 	}
 	real, err := filepath.EvalSymlinks(entry)
@@ -502,6 +526,9 @@ func Link(name, command string) string {
 
 // Refresh updates only command symlinks; the tools root stays in place so bind
 // mounts stay valid. A tool that cannot be prepared only affects that tool.
+// Tools are prepared (and on macOS downloaded) before the per-RunDir lock is
+// taken, so network I/O never blocks other refreshes of the workspace; the
+// per-tool locks and atomic publish keep concurrent callers consistent.
 func Refresh(runDir string, o Options) (map[string]Entry, error) {
 	if o.Arch == "" {
 		o.Arch = runtime.GOARCH
@@ -515,12 +542,6 @@ func Refresh(runDir string, o Options) (map[string]Entry, error) {
 	if err := EnsureRoots(); err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256([]byte(runDir))
-	lock, err := fslock.Lock(filepath.Join(paths.LocksDir(), "tools-run-"+hex.EncodeToString(sum[:8])+".lock"))
-	if err != nil {
-		return nil, err
-	}
-	defer lock()
 	root, err := os.OpenRoot(runDir)
 	if err != nil {
 		return nil, err
@@ -532,7 +553,10 @@ func Refresh(runDir string, o Options) (map[string]Entry, error) {
 	entries := map[string]Entry{}
 	commands := map[string]string{}
 	for _, name := range Names {
-		e := prepare(name, o)
+		e, err := prepare(name, o)
+		if err != nil {
+			return nil, err
+		}
 		entries[name] = e
 		if e.Directory == "" {
 			continue
@@ -544,6 +568,12 @@ func Refresh(runDir string, o Options) (map[string]Entry, error) {
 			}
 		}
 	}
+	sum := sha256.Sum256([]byte(runDir))
+	lock, err := fslock.Lock(filepath.Join(paths.LocksDir(), "tools-run-"+hex.EncodeToString(sum[:8])+".lock"))
+	if err != nil {
+		return nil, err
+	}
+	defer lock()
 	// Preserve conda, which is managed by pkgcfg in the same RunDir.
 	for _, command := range []string{"claude", "codex", "grok", "ccstatusline", "uv", "uvx", "gh"} {
 		dst := filepath.Join("tools", "bin", command)
@@ -592,9 +622,13 @@ func Refresh(runDir string, o Options) (map[string]Entry, error) {
 	return entries, nil
 }
 
-// prepare resolves and publishes one tool. Failure falls back to the last
-// published version with a warning, or marks only this tool unavailable.
-func prepare(name string, o Options) Entry {
+// prepare resolves and publishes one tool (section 3 of the startup tool
+// download plan). A tool the host does not have is unavailable and never
+// downloaded. Linux links or copies the host installation; macOS downloads
+// Linux artifacts only for tools the host has. Failure falls back to the
+// last published version with a warning, or marks only this tool
+// unavailable. Only ErrInterrupted is returned as an error.
+func prepare(name string, o Options) (Entry, error) {
 	var s Source
 	var e Entry
 	var err error
@@ -602,31 +636,52 @@ func prepare(name string, o Options) Entry {
 	// ccstatusline is a platform-independent JS bundle reused from any host.
 	local := o.GOOS == "linux" || name == "ccstatusline"
 	host := o.Resolve(name)
+	if host == "" {
+		return Entry{Source: Source{Name: name, Reason: HostMissingReason}, Problem: ProblemHostMissing}, nil
+	}
 	if local {
 		s, err = Resolve(name, host, o.Arch)
 	} else if daily {
+		// The host binary is not Linux; the release manifest pins the version.
 		s = Source{Name: name}
 	} else {
 		s, err = resolveForeign(name, host)
 	}
 	if err == nil {
-		if s.Reason != "" && !daily {
-			return Entry{Source: s}
+		if s.Reason != "" {
+			// The host entry is not a usable installation (for example a
+			// wrapper script or an unsupported ccstatusline release).
+			return Entry{Source: s, Problem: ProblemUnavailable}, nil
 		}
-		if !local || s.Reason != "" {
-			e, err = download(name, s.Version, o)
-		} else {
+		if local {
 			e, err = Ensure(paths.ToolsDir(), s)
+		} else {
+			e, err = download(name, s.Version, o)
 		}
 		if err == nil {
-			return e
+			return e, nil
 		}
 	}
+	if errors.Is(err, ErrInterrupted) {
+		return Entry{}, err
+	}
+	network := IsNetwork(err)
+	p := newProgress(o.Progress, name, s.Version)
 	if old, ok := CurrentEntry(paths.ToolsDir(), name); ok {
 		old.Warning = fmt.Sprintf("cannot prepare %s (%v); using currently published version %s", name, err, old.Directory)
-		return old
+		old.Problem = ProblemFallback
+		old.Network = network
+		if !local {
+			p.printf("cannot prepare %s: %v; using previously published version %s", p.label(), err, old.Directory)
+			p.printf("hint: %s", MirrorHint)
+		}
+		return old, nil
 	}
-	return Entry{Source: Source{Name: name, Version: s.Version, Reason: "cannot prepare " + name + ": " + err.Error()}}
+	if !local {
+		p.printf("cannot prepare %s: %v; %s is unavailable in this session", p.label(), err, name)
+		p.printf("hint: %s", MirrorHint)
+	}
+	return Entry{Source: Source{Name: name, Version: s.Version, Reason: "cannot prepare " + name + ": " + err.Error()}, Problem: ProblemUnavailable, Network: network}, nil
 }
 
 // resolveForeign probes a non-Linux host CLI once per binary identity
@@ -634,7 +689,7 @@ func prepare(name string, o Options) Entry {
 func resolveForeign(name, host string) (Source, error) {
 	s := Source{Name: name}
 	if host == "" {
-		s.Reason = "host tool not found"
+		s.Reason = HostMissingReason
 		return s, nil
 	}
 	real, err := filepath.EvalSymlinks(host)

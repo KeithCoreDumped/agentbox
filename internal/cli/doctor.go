@@ -21,6 +21,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/codexbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
+	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/grokbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
@@ -80,6 +81,11 @@ func (d *doctor) ok(format string, a ...any) {
 func (d *doctor) warn(format string, a ...any) {
 	d.warnN++
 	d.report("warn", " ", format, a...)
+}
+
+// info reports an optional or transient state; it is not counted.
+func (d *doctor) info(format string, a ...any) {
+	d.report("info", " ", format, a...)
 }
 
 func (d *doctor) fail(format string, a ...any) {
@@ -819,6 +825,13 @@ func (d *doctor) toolLayer(cfg config.Config) {
 	if err != nil {
 		d.warn("cannot inspect managed tool mounts: %v", err)
 	}
+	var uvGranted []string
+	for _, c := range infos {
+		if c.Labels[uvcache.Label] == "true" {
+			uvGranted = append(uvGranted, c.Name)
+		}
+	}
+	d.hostTools(uvGranted)
 	var conda *pkgcfg.CondaInfo
 	// Status walks the shared upper; containers share one view, so inspect it once.
 	var uvState *uvcache.State
@@ -862,12 +875,14 @@ func (d *doctor) toolLayer(cfg config.Config) {
 		// RunDir tools.json is container-writable: every printed field is sanitized.
 		for name, e := range container.ToolRecords(c) {
 			shown := printable(name)
-			if e.Reason != "" {
-				d.warn("%s %s: %s", c.Name, shown, printable(e.Reason))
+			if e.Problem == tools.ProblemHostMissing || e.Reason == tools.HostMissingReason {
+				d.info("%s %s: host tool not installed at the last refresh; unavailable in this container", c.Name, shown)
+			} else if e.Reason != "" {
+				d.warn("%s %s: %s%s", c.Name, shown, printable(e.Reason), networkHint(e))
 			} else {
 				d.ok("%s %s %s (%s)", c.Name, shown, printable(e.Version), printable(e.Method))
 				if e.Warning != "" {
-					d.warn("%s %s: %s", c.Name, shown, printable(e.Warning))
+					d.warn("%s %s: %s%s", c.Name, shown, printable(e.Warning), networkHint(e))
 				}
 				if e.Method == "copy" {
 					d.warn("%s %s copied locally because hardlinking was unavailable (filesystem or ownership)", c.Name, shown)
@@ -938,6 +953,59 @@ func (d *doctor) toolLayer(cfg config.Config) {
 	for _, k := range report.Omitted {
 		d.ok("package configuration omitted %s", k)
 	}
+}
+
+// doctorHostTool finds host tools like the tool layer; tests replace it.
+var doctorHostTool = tools.HostCLI
+
+// hostTools reports each tool's host source and published version without
+// preparing or downloading anything. A tool the host lacks is optional and
+// absent in containers (info), except uv for containers with uv = true.
+func (d *doctor) hostTools(uvGranted []string) {
+	for _, name := range tools.Names {
+		published := "none published"
+		if e, ok := tools.CurrentEntry(paths.ToolsDir(), name); ok {
+			published = "published " + e.Directory
+		}
+		if held, _ := fslock.Held(filepath.Join(paths.ToolsDir(), name, ".lock")); held {
+			d.info("%s is being prepared or downloaded by another agentbox process (or it waits for the tool lock)", name)
+		}
+		host := doctorHostTool(name)
+		if host == "" {
+			if name == "uv" && len(uvGranted) > 0 {
+				d.fail("host uv not found but %s use grant uv = true; install uv on the host, or remove uv = true and run `agentbox upgrade`", strings.Join(uvGranted, ", "))
+				continue
+			}
+			d.info("host %s not installed (optional): unavailable in managed sessions and not downloaded; agents may install it in the container (%s)", name, published)
+			continue
+		}
+		if runtime.GOOS != "linux" && name != "ccstatusline" {
+			source := "the matching Linux artifact is downloaded when a managed session needs it"
+			if name == "uv" || name == "gh" {
+				source = "the release manifest Linux version is downloaded when a managed session needs it"
+			}
+			d.ok("host %s at %s; %s (%s)", name, host, source, published)
+			continue
+		}
+		s, err := tools.Resolve(name, host, runtime.GOARCH)
+		if err != nil {
+			d.warn("host %s at %s cannot be inspected: %v (%s)", name, host, err, published)
+			continue
+		}
+		if s.Reason != "" {
+			d.warn("host %s at %s unavailable: %s (%s)", name, host, s.Reason, published)
+			continue
+		}
+		d.ok("host %s %s from %s (%s)", name, s.Version, s.Root, published)
+	}
+}
+
+// networkHint adds proxy and mirror guidance to a download failure.
+func networkHint(e tools.Entry) string {
+	if e.Network {
+		return "; " + tools.MirrorHint
+	}
+	return ""
 }
 
 // printable replaces control characters (C0 including ESC, DEL, C1) so
