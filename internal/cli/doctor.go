@@ -1045,10 +1045,11 @@ func (d *doctor) uvPython(c container.Info) {
 		return
 	}
 	if len(findings) == 0 {
-		d.ok("%s uv: host uv-managed Python %s mounted read-only", c.Name, dir)
-	}
-	if container.UVPythonNonDefault(c) {
-		d.warn("%s uv: host uv python dir %s is not uv's default; venvs using it work in the container, but container uv does not discover or install interpreters there", c.Name, dir)
+		if container.UVPythonNonDefault(c) {
+			d.ok("%s uv: host uv-managed Python %s mounted read-only; not uv's default, so container UV_PYTHON_INSTALL_DIR points to it", c.Name, dir)
+		} else {
+			d.ok("%s uv: host uv-managed Python %s mounted read-only", c.Name, dir)
+		}
 	}
 	if active, err := container.Find(c.WorkspaceID()); err == nil && active != nil && active.ID == c.ID {
 		d.workspaceVenvs(c)

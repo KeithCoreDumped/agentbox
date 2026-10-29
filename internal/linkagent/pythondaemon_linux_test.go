@@ -17,7 +17,7 @@ func TestDaemonPythonInstallAdmissionUpdateAndAudit(t *testing.T) {
 	os.Mkdir(py, 0o755)
 	uv := filepath.Join(root, "uv")
 	write(t, uv, "#!/bin/sh\necho \"run $* into $UV_PYTHON_INSTALL_DIR proxy=$HTTPS_PROXY\"\necho progress >&2\n[ \"$3\" = 3.12 ] || exit 4\n", 0o755)
-	r.reg.Python = PythonConfig{Dir: py, HostDir: py, UV: uv, Env: []string{"HTTPS_PROXY=http://p1"}}
+	r.reg.Python = PythonConfig{Dir: py, HostDir: py, UV: uv, Env: []string{"HTTPS_PROXY=http://user:proxy-secret@p1"}}
 	if e := Ensure(r.reg); e != nil {
 		t.Fatal(e)
 	}
@@ -37,7 +37,7 @@ func TestDaemonPythonInstallAdmissionUpdateAndAudit(t *testing.T) {
 		return code, out.String(), errb.String()
 	}
 	code, out, errs := install(PythonRequest{Op: "install", Versions: []string{"3.12"}})
-	if code != 0 || out != "run python install 3.12 into "+py+" proxy=http://p1\n" || !strings.Contains(errs, "progress\n") {
+	if code != 0 || out != "run python install 3.12 into "+py+" proxy=http://user:proxy-secret@p1\n" || !strings.Contains(errs, "progress\n") {
 		t.Fatalf("%d %q %q", code, out, errs)
 	}
 	// Each managed call re-registers the host environment in place; link
@@ -84,5 +84,9 @@ func TestDaemonPythonInstallAdmissionUpdateAndAudit(t *testing.T) {
 	b, _ := os.ReadFile(logPath())
 	if strings.Count(string(b), "python-install") != 5 || !strings.Contains(string(b), `container="python-fixture" python-install op="install" versions=["3.12"] exit=0 `) {
 		t.Fatalf("audit log:\n%s", b)
+	}
+	// Registered values can hold proxy credentials; the agent never logs them.
+	if strings.Contains(string(b), "proxy-secret") {
+		t.Fatalf("audit log leaks registered environment:\n%s", b)
 	}
 }

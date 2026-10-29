@@ -42,21 +42,27 @@ func TestPythonRequestValidation(t *testing.T) {
 
 func TestPythonEnvWhitelist(t *testing.T) {
 	env := PythonEnv([]string{"HTTPS_PROXY=http://proxy:3128", "no_proxy=localhost", "UV_PYTHON_INSTALL_MIRROR=https://mirror/x", "UV_PYTHON_INSTALL_DIR=/elsewhere",
-		"UV_INDEX_URL=https://idx", "UV_PYTHON=3.8", "PATH=/evil", "LD_PRELOAD=/x.so", "HTTP_PROXY=", "XDG_CONFIG_HOME=/h/.config", "ALL_PROXY=a\nb"})
-	want := []string{"HTTPS_PROXY=http://proxy:3128", "UV_PYTHON_INSTALL_MIRROR=https://mirror/x", "XDG_CONFIG_HOME=/h/.config", "no_proxy=localhost"}
+		"UV_INDEX_URL=https://idx", "UV_PYTHON=3.8", "PATH=/host/bin:/usr/bin", "HOME=/h", "SSL_CERT_FILE=/h/ca.pem", "LD_PRELOAD=/x.so", "HTTP_PROXY=", "XDG_CONFIG_HOME=/h/.config", "ALL_PROXY=a\nb"})
+	want := []string{"HOME=/h", "HTTPS_PROXY=http://proxy:3128", "PATH=/host/bin:/usr/bin", "SSL_CERT_FILE=/h/ca.pem", "UV_PYTHON_INSTALL_MIRROR=https://mirror/x", "XDG_CONFIG_HOME=/h/.config", "no_proxy=localhost"}
 	if strings.Join(env, "|") != strings.Join(want, "|") {
 		t.Fatalf("got %q", env)
 	}
 	// The agent's own environment is never used; only registered values are.
 	t.Setenv("HTTP_PROXY", "http://agent-start-env")
 	t.Setenv("UV_PYTHON", "3.8")
+	t.Setenv("HOME", "/agent-home")
 	got := strings.Join(installEnv(PythonConfig{Dir: "/py", Env: append(env, "LD_PRELOAD=/x.so")}), "\n")
-	if strings.Contains(got, "agent-start-env") || strings.Contains(got, "UV_PYTHON=") || strings.Contains(got, "LD_PRELOAD") || strings.Contains(got, "/elsewhere") ||
-		!strings.Contains(got, "UV_PYTHON_INSTALL_DIR=/py") || !strings.Contains(got, "HTTPS_PROXY=http://proxy:3128") || !strings.Contains(got, "PATH=/usr/local/bin:/usr/bin:/bin") {
+	if strings.Contains(got, "agent-start-env") || strings.Contains(got, "UV_PYTHON=") || strings.Contains(got, "LD_PRELOAD") || strings.Contains(got, "/elsewhere") || strings.Contains(got, "/agent-home") ||
+		!strings.Contains(got, "UV_PYTHON_INSTALL_DIR=/py") || !strings.Contains(got, "HTTPS_PROXY=http://proxy:3128") || !strings.Contains(got, "PATH=/host/bin:/usr/bin") || !strings.Contains(got, "HOME=/h\n") {
 		t.Fatalf("install env:\n%s", got)
 	}
 	if !strings.HasSuffix(got, "UV_PYTHON_INSTALL_DIR=/py") {
 		t.Fatal("install dir is not the label path")
+	}
+	// Without registered HOME and PATH: the agent user's home and a fixed PATH.
+	got = strings.Join(installEnv(PythonConfig{Dir: "/py"}), "\n")
+	if got != "PATH=/usr/local/bin:/usr/bin:/bin\nHOME=/agent-home\nUV_PYTHON_INSTALL_DIR=/py" {
+		t.Fatalf("fallback install env:\n%s", got)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -40,14 +41,21 @@ func ValidatePythonRequest(q PythonRequest) error {
 	return nil
 }
 
-// PythonEnvKeys are the host variables an interpreter install may use: proxy
-// settings, the Python download mirror, and locations of the host uv
-// configuration, cache and executable directory. The CLI passes their current
-// values at each registration; the agent's own startup environment is not used.
+// PythonEnvKeys are the host variables an interpreter install may use: HOME
+// and PATH of the registering CLI (the host uv configuration, executable
+// directory and its PATH check follow them), proxy settings with the TLS trust
+// settings they often need, the Python download mirror, and locations of the
+// host uv configuration, cache and executable directory. The CLI passes their
+// current values at each registration; the agent's own startup environment is
+// not used. Values may hold credentials (proxy URLs): they are passed only to
+// host uv and never logged.
 var PythonEnvKeys = []string{
+	"HOME", "PATH",
 	"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
 	"http_proxy", "https_proxy", "all_proxy", "no_proxy",
+	"SSL_CERT_FILE", "SSL_CERT_DIR", "UV_NATIVE_TLS",
 	"UV_PYTHON_INSTALL_MIRROR",
+	"UV_CONFIG_FILE",
 	"XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_BIN_HOME",
 	"UV_CACHE_DIR", "UV_PYTHON_BIN_DIR",
 }
@@ -94,10 +102,33 @@ func CheckPythonConfig(p PythonConfig) error {
 }
 
 // installEnv is built from scratch: no container value and no variable the
-// agent inherited when it started.
+// agent inherited when it started, except HOME as a fallback when the
+// registration has none. PATH falls back to a fixed system path.
 func installEnv(p PythonConfig) []string {
-	home, _ := os.UserHomeDir()
-	env := []string{"HOME=" + home, "PATH=/usr/local/bin:/usr/bin:/bin"}
-	env = append(env, PythonEnv(p.Env)...)
+	env := PythonEnv(p.Env)
+	var home, path bool
+	for _, kv := range env {
+		home = home || strings.HasPrefix(kv, "HOME=")
+		path = path || strings.HasPrefix(kv, "PATH=")
+	}
+	if !path {
+		env = append(env, "PATH=/usr/local/bin:/usr/bin:/bin")
+	}
+	if !home {
+		if h := agentHome(); h != "" {
+			env = append(env, "HOME="+h)
+		}
+	}
 	return append(env, "UV_PYTHON_INSTALL_DIR="+p.Dir)
+}
+
+// agentHome is the agent user's home: $HOME, else the passwd entry.
+func agentHome() string {
+	if h, err := os.UserHomeDir(); err == nil && h != "" {
+		return h
+	}
+	if u, err := user.Current(); err == nil {
+		return u.HomeDir
+	}
+	return ""
 }
