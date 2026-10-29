@@ -825,6 +825,7 @@ func (d *doctor) toolLayer(cfg config.Config) {
 			if !c.UVCacheMountValid {
 				d.fail("%s uv: invalid cache mount; run agentbox upgrade --rebuild", c.Name)
 			}
+			d.uvPython(c)
 			if s.Active {
 				d.ok("%s uv: lower %s, upper %d bytes", c.Name, s.Lower, s.UpperBytes)
 				if c.Running() {
@@ -930,6 +931,28 @@ func (d *doctor) toolLayer(cfg config.Config) {
 	}
 	for _, k := range report.Omitted {
 		d.ok("package configuration omitted %s", k)
+	}
+}
+
+// uvPython reports the recorded host Python mount (plan 261029 §3.1).
+func (d *doctor) uvPython(c container.Info) {
+	findings := container.UVPythonFindings(c)
+	for _, f := range findings {
+		if f.Blocked {
+			d.fail("%s %s", c.Name, f.Message)
+		} else {
+			d.warn("%s %s", c.Name, f.Message)
+		}
+	}
+	dir := container.UVPythonDir(c)
+	if dir == "" {
+		return
+	}
+	if len(findings) == 0 {
+		d.ok("%s uv: host uv-managed Python %s mounted read-only", c.Name, dir)
+	}
+	if container.UVPythonNonDefault(c) {
+		d.warn("%s uv: host uv python dir %s is not uv's default; venvs using it work in the container, but container uv does not discover or install interpreters there", c.Name, dir)
 	}
 }
 

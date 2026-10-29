@@ -669,6 +669,8 @@ type createOpts struct {
 	HelperProtocol int
 	Conda          *pkgcfg.CondaInfo
 	ToolArch       string
+	// UVPython is the host uv python dir recorded for a uv = true generation.
+	UVPython string
 }
 
 func createFirst(root, profile, id, imageTag string, g grants.Grant, st *envstate.File, progress io.Writer) (*Info, bool, error) {
@@ -817,6 +819,9 @@ func createWorkspaceContainer(o *createOpts) error {
 		}
 		o.Conda = info
 	}
+	if err := prepareUVPython(o); err != nil {
+		return err
+	}
 	if o.Grant.Network == "proxy" {
 		unlock, err := fslock.Lock(paths.ProxyLock())
 		if err != nil {
@@ -881,6 +886,9 @@ func validateCandidate(c Info, o createOpts) error {
 				return fmt.Errorf("candidate has ungranted uv cache mount")
 			}
 		}
+	}
+	if err := validUVPythonCandidate(c, &o); err != nil {
+		return err
 	}
 
 	if o.Grant.Conda && o.Conda == nil {
@@ -994,6 +1002,9 @@ func validateCandidate(c Info, o createOpts) error {
 			continue
 		}
 		allowed := internalToolMount(LiveMount{Type: got.Type, Source: got.Source, Destination: got.Target, Mode: map[bool]string{true: "ro", false: ""}[got.ReadOnly]}, o.Home)
+		if o.Grant.UV && got.Source == o.UVPython && got.Target == o.UVPython && got.ReadOnly {
+			allowed = true
+		}
 		if o.Conda != nil {
 			for _, m := range o.Conda.Mounts {
 				if got.Source == m.Path && got.Target == m.Path && got.ReadOnly {
@@ -1150,6 +1161,7 @@ func createArgs(o createOpts) ([]string, error) {
 		{LabelManaged, "true"},
 		{pkgcfg.CondaLabel, ""},
 		{uvcache.Label, ""},
+		{uvcache.PythonLabel, ""},
 		{"agentbox.tool-arch", toolArch(o.ToolArch)},
 		{LabelHelperProtocol, strconv.Itoa(o.HelperProtocol)},
 		{LabelSchema, SchemaV2},
@@ -1206,7 +1218,11 @@ func createArgs(o createOpts) ([]string, error) {
 		args = append(args, "--mount", "type=bind,src="+paths.EmptyDir()+",dst="+filepath.Join(o.Home, sub)+",readonly")
 	}
 	if o.Grant.UV {
-		args = append(args, "--mount", uvcache.MountSpec(), "--label", uvcache.Label+"=true")
+		if o.UVPython == "" {
+			return nil, fmt.Errorf("uv = true: host uv python dir was not resolved")
+		}
+		args = append(args, "--mount", uvcache.MountSpec(), "--label", uvcache.Label+"=true",
+			"--mount", uvcache.PythonMountSpec(o.UVPython), "--label", uvcache.PythonLabel+"="+o.UVPython)
 	}
 	args = append(args, "-e", "PATH="+tools.GuestBin+":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
 	if o.Conda != nil {

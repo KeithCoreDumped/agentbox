@@ -66,6 +66,16 @@ func CheckShadow(old []LiveMount, g grants.Grant, workspace, runDir, home string
 			packageMounts[m.Path] = true
 		}
 	}
+	if g.UV {
+		dir, err := resolveUVPython()
+		if err != nil {
+			return nil, fmt.Errorf("uv = true: %w", err)
+		}
+		// Nested in the HOME volume by default; the check below still refuses to
+		// hide container-installed interpreters at that path without --allow-shadow.
+		newMounts = append(newMounts, LiveMount{Type: "bind", Source: dir, Destination: dir, Mode: "ro"})
+		packageMounts[path.Clean(dir)] = true
+	}
 	oldByDest := map[string]LiveMount{}
 	newByDest := map[string]LiveMount{}
 	for _, m := range newMounts {
