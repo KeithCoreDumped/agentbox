@@ -889,7 +889,7 @@ func (d *doctor) toolLayer(cfg config.Config) {
 		// RunDir tools.json is container-writable: every printed field is sanitized.
 		for name, e := range container.ToolRecords(c) {
 			shown := printable(name)
-			if e.Problem == tools.ProblemHostMissing || e.Reason == tools.HostMissingReason {
+			if e.Problem == tools.ProblemHostMissing {
 				d.info("%s %s: host tool not installed at the last refresh; unavailable in this container", c.Name, shown)
 			} else if e.Reason != "" {
 				d.warn("%s %s: %s%s", c.Name, shown, printable(e.Reason), networkHint(e))
