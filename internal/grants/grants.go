@@ -22,6 +22,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/tools"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -50,6 +51,9 @@ const SnapshotName = "grants.json"
 // hostHome supplies the container's HOME. Tests replace it to exercise
 // mount relationships without depending on the developer's home path.
 var hostOS = runtime.GOOS
+
+// hostUV finds the host uv the tool layer would reuse; uv = true requires it.
+var hostUV = func() string { return tools.HostCLI("uv") }
 
 var hostHome = func() (string, error) {
 	_, home, err := platform.HostUser()
@@ -284,6 +288,11 @@ func parseWithConda(data []byte, canonical, recordedPrefix string) (Grant, error
 	g := Grant{ShmSize: shm, UV: f.UV, Conda: f.Conda, GPU: f.GPU, Workspace: canonical, Permission: f.Permission, Network: f.Network}
 	if f.UV && hostOS != "linux" {
 		return Grant{}, errors.New("uv = true is only supported on Linux hosts")
+	}
+	if f.UV && hostUV() == "" {
+		// The tool layer only passes through the host uv and never
+		// downloads one; without it the shared cache has no uv to serve.
+		return Grant{}, errors.New("uv = true requires uv on the host PATH; install uv on the host or remove uv = true")
 	}
 	if f.Conda {
 		if hostOS != "linux" {

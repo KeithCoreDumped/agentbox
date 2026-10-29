@@ -25,6 +25,8 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/routing"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
+	"github.com/KeithCoreDumped/agentbox/internal/tools"
+	"github.com/KeithCoreDumped/agentbox/internal/uvcache"
 
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 	"golang.org/x/term"
@@ -41,12 +43,16 @@ const (
 	exitConfig         = 95
 	exitCannotExec     = 126
 	exitNotFound       = 127
+	exitInterrupted    = 130
 
 	// maxShimDepth bounds nested shim invocations (design 01 §4).
 	maxShimDepth = 3
 )
 
 var refreshManagedRuntime = container.RefreshRuntime
+
+// hostTool finds the host installation the tool layer would reuse.
+var hostTool = tools.HostCLI
 
 // Run executes a shim invocation: argv[0] is the managed CLI's name and
 // args is the full original argv. It returns the process exit code.
@@ -123,6 +129,14 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		record(name, argv, cwd, "reject", d.Mode.String(), string(d.Reason), "", "agentbox")
 		fmt.Fprintf(os.Stderr, "Agentbox: managed mode requested but no managed workspace matches %s\n", cwd)
 		return exitNotManaged
+	}
+
+	// The container only has CLIs the host has (unified tool layer): fail
+	// before provisioning anything when the requested one is missing.
+	if hostTool(name) == "" {
+		id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "provisioning", "host "+name+" not found")
+		fmt.Fprintf(os.Stderr, "Agentbox: host %s not found; managed sessions run the host installation\nhint: install %s on the host (on PATH after the Agentbox shim directory), then retry; run `agentbox doctor`\ndetails: agentbox logs %s\n", name, name, id)
+		return exitNotFound
 	}
 
 	profile := workspace.DefaultProfile
@@ -249,6 +263,10 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	}
 
 	toolTable, report, err := refreshManagedRuntime(*c)
+	if errors.Is(err, tools.ErrInterrupted) {
+		fmt.Fprintf(os.Stderr, "Agentbox: tool download interrupted; nothing was published\nhint: %s\n", tools.MirrorHint)
+		return exitInterrupted
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Agentbox: cannot refresh host tools and package configuration: %v\n", err)
 		return exitProvisioning
@@ -256,8 +274,13 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	configWarnings = append(configWarnings, report.Warnings...)
 	tool, ok := toolTable[name]
 	if !ok || tool.Reason != "" || tool.Directory == "" {
-		fmt.Fprintf(os.Stderr, "Agentbox: host %s is unavailable: %s\n", name, tool.Reason)
+		fmt.Fprintf(os.Stderr, "Agentbox: host %s is unavailable: %s\nhint: %s\n", name, tool.Reason, unavailableHint(name, tool))
 		return exitNotFound
+	}
+	if w := uvHostMissing(*c, toolTable); w != "" {
+		// Other CLIs still start; uv and the shared cache do not work.
+		fmt.Fprintf(os.Stderr, "Agentbox: error: %s\n", strings.TrimPrefix(w, uvHostMissingPrefix))
+		configWarnings = append(configWarnings, w)
 	}
 	if tool.Warning != "" {
 		configWarnings = append(configWarnings, tool.Warning)
@@ -496,6 +519,26 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	return code
 }
 
+// unavailableHint is the recovery step for a requested CLI the tool layer
+// could not provide.
+func unavailableHint(name string, e tools.Entry) string {
+	if e.Network {
+		return tools.MirrorHint
+	}
+	return "install or repair the host " + name + " installation, then retry; run `agentbox doctor`"
+}
+
+const uvHostMissingPrefix = "uv-host-missing: "
+
+// uvHostMissing reports a container created with uv = true whose host no
+// longer has uv. Grant validation rejects new generations in this state.
+func uvHostMissing(c container.Info, entries map[string]tools.Entry) string {
+	if c.Labels[uvcache.Label] != "true" || entries["uv"].Problem != tools.ProblemHostMissing {
+		return ""
+	}
+	return uvHostMissingPrefix + "workspace grant uv = true but the host has no uv; uv and the shared cache are unavailable in this container. Install uv on the host, or remove uv = true and run `agentbox upgrade`"
+}
+
 func collectNotices(c container.Info, cfg config.Config, dropped []string, settingsSkipped bool, warnings []string) []logging.Notice {
 	var out []logging.Notice
 	add := func(code, message string) { out = append(out, logging.Notice{Code: code, Message: message}) }
@@ -529,6 +572,8 @@ func collectNotices(c container.Info, cfg config.Config, dropped []string, setti
 			add("uv-link-unavailable", w)
 		case strings.HasPrefix(w, "uv-cache-unavailable: "):
 			add("uv-cache-unavailable", w)
+		case strings.HasPrefix(w, uvHostMissingPrefix):
+			add("uv-host-missing", w)
 		case strings.Contains(w, "previously generated"):
 			add("package-config-fallback", w)
 		case strings.Contains(w, "using currently published version"):

@@ -14,6 +14,14 @@ func TestUVGrant(t *testing.T) {
 		t.Fatalf("non-Linux uv grant: %v", e)
 	}
 	hostOS = "linux"
+	oldUV := hostUV
+	t.Cleanup(func() { hostUV = oldUV })
+	// The tool layer never downloads uv: a host without uv rejects the grant.
+	hostUV = func() string { return "" }
+	if _, e := Parse(doc, testWorkspace); e == nil || !strings.Contains(e.Error(), "requires uv on the host PATH") {
+		t.Fatalf("uv grant without host uv: %v", e)
+	}
+	hostUV = func() string { return "/usr/bin/uv" }
 	g, e := Parse(doc, testWorkspace)
 	if e != nil || !g.UV || g.Empty() || Digest(g) == EmptyDigest() {
 		t.Fatalf("%+v %v", g, e)
