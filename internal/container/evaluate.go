@@ -249,6 +249,9 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 		if c.GPUState() == GPUAll {
 			a.add(false, "GPU driver: "+GPUDriverState(*c))
 		}
+		if blocked, note := CUDAStateOf(*c, g).Note(); note != "" {
+			a.add(blocked, note)
+		}
 
 		if grants.Digest(g) != c.GrantsDigest() || len(grants.ReplacedMounts(paths.RunDir(c.Name))) > 0 {
 			a.Recreate = true
@@ -258,6 +261,7 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 			if g.Conda {
 				wanted = append(wanted, recordedCondaMounts(c)...)
 			}
+			wanted = append(wanted, recordedCUDAMounts(c)...)
 			if cuErr == nil && c.User != nil && *c.User != cu {
 				a.Recreate = true
 			}

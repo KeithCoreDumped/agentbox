@@ -217,6 +217,7 @@ func ensureCandidate(st *envstate.File, o createOpts, progress io.Writer) (*Info
 			_ = Stop(c.ID)
 			return nil, err
 		}
+		refreshCUDALinker(*c, progress)
 		cleanGPUPlaceholders(*c, o, progress)
 		op.CandidateID = c.ID
 		return c, nil

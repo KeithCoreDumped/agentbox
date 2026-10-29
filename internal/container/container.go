@@ -491,7 +491,7 @@ func runDocker(args ...string) ([]byte, error) {
 	var stdout, stderr bytes.Buffer
 	cmd := exec.Command(dockerBin, args...)
 	if len(args) > 0 && args[0] == "create" {
-		cmd.Env = withoutCondaRC(os.Environ())
+		cmd.Env = withoutClearedEnv(os.Environ())
 	}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -669,6 +669,8 @@ type createOpts struct {
 	HelperProtocol int
 	Conda          *pkgcfg.CondaInfo
 	ToolArch       string
+	// CUDA is the host Toolkit resolved at create; "" mounts none.
+	CUDA string
 }
 
 func createFirst(root, profile, id, imageTag string, g grants.Grant, st *envstate.File, progress io.Writer) (*Info, bool, error) {
@@ -817,6 +819,11 @@ func createWorkspaceContainer(o *createOpts) error {
 		}
 		o.Conda = info
 	}
+	cuda, err := cudaToolkit(o.Grant)
+	if err != nil {
+		return err
+	}
+	o.CUDA = cuda
 	if o.Grant.Network == "proxy" {
 		unlock, err := fslock.Lock(paths.ProxyLock())
 		if err != nil {
@@ -857,6 +864,7 @@ func finishGeneration(o createOpts, progress io.Writer) (*Info, error) {
 		_ = Remove(c.ID)
 		return nil, err
 	}
+	refreshCUDALinker(c, progress)
 	cleanGPUPlaceholders(c, o, progress)
 	c.State = "running"
 	refreshProxyInfo(&c)
@@ -977,6 +985,9 @@ func validateCandidate(c Info, o createOpts) error {
 	} else if c.Labels[pkgcfg.CondaLabel] != "" {
 		return bad("unexpected conda metadata")
 	}
+	if err := validateCUDACandidate(c, o); err != nil {
+		return bad(err.Error())
+	}
 	for _, got := range c.HostMounts {
 		if got.Type == "volume" && got.Source == homes.VolumeName && got.Target == o.Home {
 			continue
@@ -993,7 +1004,8 @@ func validateCandidate(c Info, o createOpts) error {
 		if o.Grant.Network == "proxy" && got.Source == filepath.Join(o.RunDir, "resolv.conf") && got.Target == "/etc/resolv.conf" && got.ReadOnly {
 			continue
 		}
-		allowed := internalToolMount(LiveMount{Type: got.Type, Source: got.Source, Destination: got.Target, Mode: map[bool]string{true: "ro", false: ""}[got.ReadOnly]}, o.Home)
+		live := LiveMount{Type: got.Type, Source: got.Source, Destination: got.Target, Mode: map[bool]string{true: "ro", false: ""}[got.ReadOnly]}
+		allowed := internalToolMount(live, o.Home) || cudaMount(live, c.Labels[LabelCUDA])
 		if o.Conda != nil {
 			for _, m := range o.Conda.Mounts {
 				if got.Source == m.Path && got.Target == m.Path && got.ReadOnly {
@@ -1150,6 +1162,7 @@ func createArgs(o createOpts) ([]string, error) {
 		{LabelManaged, "true"},
 		{pkgcfg.CondaLabel, ""},
 		{uvcache.Label, ""},
+		{LabelCUDA, o.CUDA},
 		{"agentbox.tool-arch", toolArch(o.ToolArch)},
 		{LabelHelperProtocol, strconv.Itoa(o.HelperProtocol)},
 		{LabelSchema, SchemaV2},
@@ -1208,7 +1221,8 @@ func createArgs(o createOpts) ([]string, error) {
 	if o.Grant.UV {
 		args = append(args, "--mount", uvcache.MountSpec(), "--label", uvcache.Label+"=true")
 	}
-	args = append(args, "-e", "PATH="+tools.GuestBin+":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	args = append(args, "-e", "PATH="+tools.GuestBin+":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"+cudaPath(o.CUDA))
+	args = append(args, cudaCreateArgs(o.CUDA)...)
 	if o.Conda != nil {
 		args = append(args, o.Conda.DockerArgs()...)
 	} else {
@@ -1714,13 +1728,15 @@ func checkWorkspaceDaemon(root, profile string) error {
 	return checkRootlessNetwork(network)
 }
 
-// A bare Docker --env CONDARC unsets image-inherited state only when the
-// variable is absent in the Docker client. Conda is an explicit grant, so host
-// CONDARC must never override either that unset or the generated grant config.
-func withoutCondaRC(environ []string) []string {
+// A bare Docker --env CONDARC or --env CUDA_HOME unsets image-inherited
+// state only when the variable is absent in the Docker client. Conda and CUDA
+// are explicit container settings, so host values must never override either
+// that unset or the generated configuration.
+func withoutClearedEnv(environ []string) []string {
 	out := make([]string, 0, len(environ))
 	for _, kv := range environ {
-		if kv != "CONDARC" && !strings.HasPrefix(kv, "CONDARC=") {
+		name, _, _ := strings.Cut(kv, "=")
+		if name != "CONDARC" && name != "CUDA_HOME" {
 			out = append(out, kv)
 		}
 	}

@@ -28,7 +28,7 @@ func TestCreateArgsRevokesCondaSnapshotMetadata(t *testing.T) {
 	if !label || !unset {
 		t.Fatalf("snapshot must explicitly clear both conda label and env: %v", args)
 	}
-	env := withoutCondaRC([]string{"HOME=/home/test", "CONDARC=/host/config", "PATH=/bin", "CONDARC"})
+	env := withoutClearedEnv([]string{"HOME=/home/test", "CONDARC=/host/config", "PATH=/bin", "CONDARC"})
 	if strings.Join(env, ";") != "HOME=/home/test;PATH=/bin" {
 		t.Fatalf("host conda config leaked to Docker: %v", env)
 	}

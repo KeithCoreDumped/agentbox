@@ -569,6 +569,11 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(tw, "current GPU request:\t%s\n", c.GPUState())
 		fmt.Fprintf(tw, "GPU driver:\t%s\n", container.GPUDriverState(*c))
+		if gerr == nil {
+			for _, line := range container.CUDAStateOf(*c, g).Lines() {
+				fmt.Fprintf(tw, "%s:\t%s\n", line[0], line[1])
+			}
+		}
 	} else {
 		fmt.Fprintln(tw, "current GPU request:\tunknown")
 	}

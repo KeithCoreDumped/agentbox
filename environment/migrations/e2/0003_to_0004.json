@@ -28,6 +28,22 @@
         "sh",
         "/etc/profile.d/agentbox.sh"
       ]
+    },
+    {
+      "id": "cuda-ld-conf",
+      "kind": "command",
+      "apply": [
+        "sh",
+        "-c",
+        "set -eu\ninstall -d -m 0755 /etc/ld.so.conf.d\ntmp=$(mktemp /etc/ld.so.conf.d/.zz-agentbox-cuda.conf.XXXXXX)\ncat > \"$tmp\" <<'AGENTBOX_EOF'\n# Agentbox: host CUDA Toolkit libraries for GPU workspaces. Agentbox runs\n# ldconfig once when it creates a container with the Toolkit mounted.\n/usr/local/cuda/lib64\nAGENTBOX_EOF\nchmod 0644 \"$tmp\"\nmv -f \"$tmp\" /etc/ld.so.conf.d/zz-agentbox-cuda.conf\n"
+      ],
+      "verify": [
+        "sh",
+        "-c",
+        "cmp -s /dev/stdin \"$1\" <<'AGENTBOX_EOF'\n# Agentbox: host CUDA Toolkit libraries for GPU workspaces. Agentbox runs\n# ldconfig once when it creates a container with the Toolkit mounted.\n/usr/local/cuda/lib64\nAGENTBOX_EOF\n",
+        "sh",
+        "/etc/ld.so.conf.d/zz-agentbox-cuda.conf"
+      ]
     }
   ]
 }

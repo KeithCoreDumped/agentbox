@@ -66,6 +66,7 @@ func CheckShadow(old []LiveMount, g grants.Grant, workspace, runDir, home string
 			packageMounts[m.Path] = true
 		}
 	}
+	newMounts = append(newMounts, cudaShadowMounts(old, g)...)
 	oldByDest := map[string]LiveMount{}
 	newByDest := map[string]LiveMount{}
 	for _, m := range newMounts {

@@ -32,6 +32,11 @@ workspace = %q
 # Changes require agentbox upgrade. Keep this key before every table.
 # gpu = true
 
+# With gpu = true the host default CUDA Toolkit (/usr/local/cuda, resolved)
+# is mounted read-only with CUDA_HOME set. Only to pick another installed
+# Toolkit, name its real directory (must contain bin/nvcc). Keep before tables.
+# cuda = "/usr/local/cuda-13.2"
+
 # Read-only host conda and package caches (Linux only). Base and prefix env
 # files are visible; host .condarc credentials are included. Keep before tables.
 # conda = true

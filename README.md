@@ -110,11 +110,15 @@ gpu = true
 
 已有失败的环境升级操作会保留 journal 并沿原操作重试；关闭 GPU 不会取消或绕过该日志。先通过 `agentbox status --details` 查看阶段并保留 journal，恢复原升级所需条件后重试，勿手工删除状态来跳过迁移。
 
-运行 `agentbox upgrade .` 后新代获得全部 NVIDIA GPU，与其他任务共享，不独占、不提供显存或算力配额。省略或 `false` 不请求 GPU。GPU 开关在创建时生效，编辑文件不会立即撤销旧容器权限；升级失败或回滚后旧代仍可能拥有 GPU。保留的旧代可被用户直接通过 Docker 启动。NVIDIA 设备不能经 `[[device]]` 单独授予。GPU 开关也不要求 CUDA 基础镜像；CUDA runtime、框架或 `nvcc` 由项目或派生镜像提供。
+运行 `agentbox upgrade .` 后新代获得全部 NVIDIA GPU，与其他任务共享，不独占、不提供显存或算力配额。省略或 `false` 不请求 GPU。GPU 开关在创建时生效，编辑文件不会立即撤销旧容器权限；升级失败或回滚后旧代仍可能拥有 GPU。保留的旧代可被用户直接通过 Docker 启动。NVIDIA 设备不能经 `[[device]]` 单独授予。GPU 开关也不要求 CUDA 基础镜像；CUDA runtime 与框架由项目或派生镜像提供，编译用的 CUDA Toolkit 见下文宿主透传。
 
 GPU 新容器默认使用 2 GiB 私有共享内存。grant 顶层可设置 `shm_size = "4g"`（须在所有表之前），与 GPU 开关无关；只接受正整数加小写 `m` / `g`，按二进制单位换算，至少 `64m`，Linux 上不能超过宿主 `/proc/meminfo` 的 `MemTotal`。非 Linux 只检查格式与下限。未设置且未启用 GPU 时沿用 Docker daemon 默认值。修改或删除该键后运行 `agentbox upgrade .`，通过快照重建生效并保留可写层。
 
 共享内存上限按实际使用消耗宿主 RAM，不预留内存，与 GPU 显存独立；2 GiB 不保证覆盖所有模型或并发规模。Agentbox 不支持宿主 IPC；grant 拒绝挂载 `/dev/shm`（与其他 `/dev` 路径相同）。旧容器不会自动迁移，stop/start 也不会改变容量。doctor 报告容量或 IPC 不符时，可显式设置 `shm_size` 后运行 `agentbox upgrade .`，或运行 `agentbox reset .` 放弃可写层并保留旧代。
+
+`gpu = true` 时，新容器自动只读挂载宿主默认 CUDA Toolkit：`/usr/local/cuda` 解析后的真实目录（须含 `bin/nvcc`）同时挂到容器内相同路径和 `/usr/local/cuda`，设置 `CUDA_HOME=/usr/local/cuda`，并把 `/usr/local/cuda/bin` 追加到 PATH 末尾（登录 shell 经 `/etc/profile.d/agentbox.sh` 同样处理）。库搜索路径经镜像的 `/etc/ld.so.conf.d/zz-agentbox-cuda.conf` 在创建容器时运行一次 `ldconfig`，不设置 `LD_LIBRARY_PATH`，因此 torch wheel 经 RUNPATH 引用的 `nvidia/*` 库优先于 Toolkit 库，与宿主经 `LD_LIBRARY_PATH` 的顺序不同；需要相同顺序时自行设置。宿主有多个 Toolkit 时，可在 grant 顶层（所有表之前）用 `cuda = "/usr/local/cuda-13.2"` 指定真实目录（不能是软链接）；该键要求 `gpu = true`、仅 Linux，修改后运行 `agentbox upgrade .`。Agentbox 不检查 Toolkit 与驱动、torch 或项目依赖的版本兼容性，编译器使用镜像 gcc，不透传宿主 gcc；不支持发行版 `nvidia-cuda-toolkit` 包（文件散装在 `/usr/bin` 等目录），也不透传 cuDNN、NCCL 等系统目录中的开发文件。宿主没有 Toolkit 时不挂载，`gpu = true` 只提供设备与驱动库，不含编译环境。
+
+挂载的 Toolkit 记录在容器 label `agentbox.cuda` 中，不进入 grant digest。宿主切换默认版本、新装或删除 Toolkit 后，`status` 与 `doctor` 提示 `agentbox upgrade --rebuild`，通过快照重建按宿主当前默认重新挂载并保留可写层；此前创建的 GPU 容器没有该 label，宿主有 Toolkit 时同样提示。宿主在同一目录内原地升级补丁版本时挂载立即反映新文件，不提示重建，正在进行的编译可能读到新旧混杂的文件。label 记录的目录被删除后容器无法启动，managed 调用前报错；运行 `agentbox upgrade --rebuild` 重建；若重建需要启动已停止的旧容器检查挂载遮蔽而启动失败，先恢复该目录，或用 `agentbox reset .` 放弃可写层重建。`status --details` 与 `doctor` 显示挂载的 Toolkit 路径与 `nvcc --version`、宿主当前默认及两者是否一致。
 
 任务可用 `CUDA_VISIBLE_DEVICES=0` 自行选卡；它不缩小容器授权。Agentbox 不自动转发宿主同名变量。容器保持独立 PID namespace，不挂载宿主 `/proc` 或 Docker socket；NVML 仍可能返回外部 GPU 进程信息。不要把这些外部 PID 直接作为容器内信号目标。
 

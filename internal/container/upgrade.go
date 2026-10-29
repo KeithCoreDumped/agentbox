@@ -122,7 +122,7 @@ func Upgrade(root, profile, imageTag string, opts UpgradeOptions, progress io.Wr
 		return nil, err
 	}
 	a := EvaluateExisting(root, profile, pinned, c, st)
-	if a.Recreate {
+	if a.Recreate || (opts.Rebuild && cudaRebuild(root, profile, c)) {
 		c, err = recreateLocked(root, profile, id, pinned, RecreateOptions{AllowShadow: opts.AllowShadow}, progress)
 	}
 	if err == nil {
@@ -261,7 +261,7 @@ func upgradeLocked(root, profile, id, imageTag string, opts UpgradeOptions, prog
 			return nil, err
 		}
 		fmt.Fprintf(progress, "agentbox: already at %s\n", current)
-		if !c.Running() && !EvaluateExisting(root, profile, imageTag, c, st).Recreate {
+		if !c.Running() && !EvaluateExisting(root, profile, imageTag, c, st).Recreate && !(opts.Rebuild && cudaRebuild(root, profile, c)) {
 			if err := Start(c.ID); err != nil {
 				return nil, err
 			}

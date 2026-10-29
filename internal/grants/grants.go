@@ -98,6 +98,9 @@ type Grant struct {
 	Permission string
 	Mounts     []Mount
 	Devices    []Device
+	// CUDA is the explicit Toolkit directory from the cuda key; "" selects
+	// the host default at create time (see CUDAToolkit).
+	CUDA string
 	// CondaPrefix is the resolved host prefix when Conda is set: the prefix
 	// recorded by the existing container, otherwise the discovered one. It is
 	// host state, not part of the digest.
@@ -114,7 +117,7 @@ func (g Grant) EffectivePermission() (permission, source string) {
 
 // Empty reports whether g requests no extra resources.
 func (g Grant) Empty() bool {
-	return len(g.Mounts) == 0 && len(g.Devices) == 0 && g.Network != "proxy" && !g.GPU && !g.Conda && !g.UV && g.ShmSize == 0
+	return len(g.Mounts) == 0 && len(g.Devices) == 0 && g.Network != "proxy" && !g.GPU && !g.Conda && !g.UV && g.ShmSize == 0 && g.CUDA == ""
 }
 
 // FilePath is ~/.config/agentbox/workspaces/<project>-<short-hash>.toml
@@ -190,6 +193,7 @@ func LoadNetwork(canonical, profile string) (string, error) {
 
 type fileTOML struct {
 	ShmSize    *string      `toml:"shm_size"`
+	CUDA       *string      `toml:"cuda"`
 	GPU        bool         `toml:"gpu"`
 	UV         bool         `toml:"uv"`
 	Conda      bool         `toml:"conda"`
@@ -217,9 +221,11 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 	// key without echoing potentially sensitive TOML source text.
 	var raw map[string]any
 	if _, err := toml.Decode(string(data), &raw); err == nil {
-		if value, exists := raw["shm_size"]; exists {
-			if _, ok := value.(string); !ok {
-				return fileTOML{}, fmt.Errorf("shm_size must be a string")
+		for _, resource := range []string{"shm_size", "cuda"} {
+			if value, exists := raw[resource]; exists {
+				if _, ok := value.(string); !ok {
+					return fileTOML{}, fmt.Errorf("%s must be a string", resource)
+				}
 			}
 		}
 		for _, resource := range []string{"gpu", "conda", "uv"} {
@@ -243,7 +249,7 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 		var problems []string
 		for _, key := range keys {
 			problem := "unknown grant key " + key.String()
-			if len(key) > 1 && (key[len(key)-1] == "gpu" || key[len(key)-1] == "conda" || key[len(key)-1] == "uv" || key[len(key)-1] == "shm_size") {
+			if len(key) > 1 && (key[len(key)-1] == "gpu" || key[len(key)-1] == "conda" || key[len(key)-1] == "uv" || key[len(key)-1] == "shm_size" || key[len(key)-1] == "cuda") {
 				problem += "; " + key[len(key)-1] + " 须移到所有表之前 (move " + key[len(key)-1] + " before all tables)"
 			}
 			problems = append(problems, problem)
@@ -318,6 +324,11 @@ func parseWithConda(data []byte, canonical, recordedPrefix string) (Grant, error
 		}
 		seenDev[norm.Path] = true
 		g.Devices = append(g.Devices, norm)
+	}
+	if f.CUDA != nil {
+		if g.CUDA, err = parseCUDA(*f.CUDA, g); err != nil {
+			return Grant{}, err
+		}
 	}
 	return g, nil
 }
@@ -450,6 +461,9 @@ func Digest(g Grant) string {
 	}
 	if g.GPU {
 		b.WriteString("gpu all\n")
+	}
+	if g.CUDA != "" {
+		fmt.Fprintf(&b, "cuda %s\n", g.CUDA)
 	}
 	if g.UV {
 		b.WriteString("uv host\n")

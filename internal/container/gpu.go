@@ -198,7 +198,7 @@ func gpuStartError(err error) error {
 }
 
 func hasNewMounts(old []LiveMount, g grants.Grant, root, runDir, home string) bool {
-	for _, want := range plannedMounts(g, root, runDir, home) {
+	for _, want := range append(plannedMounts(g, root, runDir, home), cudaShadowMounts(old, g)...) {
 		found := false
 		for _, have := range old {
 			if have.Destination == want.Destination && have.Source == want.Source && have.Type == want.Type {

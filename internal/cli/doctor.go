@@ -540,6 +540,13 @@ func (d *doctor) environmentState(cfg config.Config) {
 			} else {
 				d.ok("%s: current GPU request: %s", root, a.Container.GPUState())
 			}
+			if g, err := grants.LoadWithConda(root, entries[root].Profile, container.RecordedCondaPrefix(a.Container)); err == nil {
+				// Drift and a missing source are reported with the findings below.
+				if s := container.CUDAStateOf(*a.Container, g); s.Applicable {
+					lines := s.Lines()
+					d.ok("%s: %s: %s; %s: %s", root, lines[0][0], lines[0][1], lines[1][0], lines[1][1])
+				}
+			}
 			for _, kv := range a.Container.Env {
 				if strings.HasPrefix(kv, "NVIDIA_VISIBLE_DEVICES=") {
 					d.warn("%s: container image sets NVIDIA_VISIBLE_DEVICES: even gpu = false may expose GPUs through the NVIDIA runtime", root)
