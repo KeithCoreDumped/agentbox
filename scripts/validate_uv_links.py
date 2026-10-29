@@ -1,4 +1,7 @@
-"""Protocol-4 acceptance extension for validate-uv-cache-managed.py.
+"""Hardlink acceptance extension for validate-uv-cache-managed.py.
+
+The helper and link agent protocol versions are read from the Go sources of
+this checkout, so the checks follow protocol bumps.
 
 No direct writes to the real lower. Only explicitly selected requests and torch
 archives may gain temporary links. Every selected file is hashed and audited
@@ -9,6 +12,7 @@ import grp
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import signal
@@ -20,6 +24,19 @@ import time
 import zipfile
 
 GUEST = '/opt/agentbox/cache/uv/merged'
+REPO = Path(__file__).resolve().parents[1]
+
+
+def go_const(rel, name):
+    text = (REPO/rel).read_text()
+    m = re.search(r'^const '+name+r' = (\d+)$', text, re.M)
+    if not m:
+        raise RuntimeError('cannot read '+name+' from '+rel)
+    return int(m.group(1))
+
+
+HELPER_PROTOCOL = go_const('internal/auxfiles/auxfiles.go', 'ProtocolVersion')
+LINK_PROTOCOL = go_const('internal/linkagent/protocol.go', 'Protocol')
 
 
 def validate_upgrade(ctx):
@@ -41,7 +58,8 @@ def validate_upgrade(ctx):
             ctx['grant'](ws, enabled)
             run([args.legacy_cli.resolve(), 'start', ws], cwd=ws)
             info = current(ws)
-            check('i18_old_protocol_'+str(enabled), docker('exec', info['Id'], '/usr/local/bin/agentbox-exec', '--aux-protocol').stdout.strip() == '3')
+            old_protocol = docker('exec', info['Id'], '/usr/local/bin/agentbox-exec', '--aux-protocol').stdout.strip()
+            check('i18_old_protocol_'+str(enabled), old_protocol.isdigit() and int(old_protocol) < HELPER_PROTOCOL)
             old.append((ws, info['Id'], enabled))
     finally:
         config_path.write_bytes(saved_config)
@@ -51,7 +69,7 @@ def validate_upgrade(ctx):
         check('i18_old_managed_blocked_'+str(enabled), blocked.returncode != 0 and 'upgrade' in blocked.stderr)
         ab(ws, 'upgrade', ws)
         check('i18_helper_upgrade_without_rebuild_'+str(enabled), current(ws)['Id'] == cid and
-              docker('exec', cid, '/usr/local/bin/agentbox-exec', '--aux-protocol').stdout.strip() == '4')
+              docker('exec', cid, '/usr/local/bin/agentbox-exec', '--aux-protocol').stdout.strip() == str(HELPER_PROTOCOL))
         ctx['managed'](ws)
         output = ctx['guest'](cid, 'cat', '/etc/uv/uv.toml').stdout
         entry = ctx['guest'](cid, 'readlink', '/run/agentbox/tools/bin/uv').stdout.strip()
@@ -110,7 +128,7 @@ def validate(ctx):
         if not value:
             raise RuntimeError(message)
     check('i9_uv_097', run([uv, '--version']).stdout.split()[1] == '0.9.7')
-    check('i11_protocol_4', docker('exec', ca, '/usr/local/bin/agentbox-exec', '--aux-protocol').stdout.strip() == '4')
+    check('i11_helper_protocol', docker('exec', ca, '/usr/local/bin/agentbox-exec', '--aux-protocol').stdout.strip() == str(HELPER_PROTOCOL))
     check('i11_listener', docker('exec', ca, '/usr/local/bin/agentbox-exec', '--uv-check').returncode == 0)
     doctor = ab(wa, 'doctor', check=False)
     result['initial_uv_doctor'] = doctor.stdout+doctor.stderr
@@ -286,7 +304,7 @@ print(json.dumps({'files':len(expected),'bad':bad[:10],'failures':len(bad)}))
         # Direct socket requests must enforce the same host checks.
         request_code = '''import socket,json
 s=socket.socket(socket.AF_UNIX);s.connect('/run/agentbox/uv-link.sock')
-f=s.makefile('rw');f.write(json.dumps({'Version':4})+'\\n');f.flush();json.loads(f.readline())
+f=s.makefile('rw');f.write(json.dumps({'Version':LINK_PROTOCOL})+'\\n');f.flush();json.loads(f.readline())
 for q in REQUESTS:
  f.write(json.dumps(q)+'\\n');f.flush();print(f.readline().strip())
 '''
@@ -295,7 +313,7 @@ for q in REQUESTS:
                     dict(Source=rel, Target=str(root/'..'/'abx-unclean')),
                     dict(Source='../'+rel, Target=str(root/'bad-source')),
                     dict(Source='simple-v0/file', Target=str(root/'bad-layout'))]
-        replies = guest(ca, '/usr/bin/python3', '-c', request_code.replace('REQUESTS', repr(requests))).stdout.splitlines()
+        replies = guest(ca, '/usr/bin/python3', '-c', request_code.replace('LINK_PROTOCOL', str(LINK_PROTOCOL)).replace('REQUESTS', repr(requests))).stdout.splitlines()
         check('i16_direct_socket_rejects_paths', len(replies) == len(requests) and all(json.loads(x)['Errno'] != 0 for x in replies))
         # Socket removal must fail an invocation, doctor must report it, and a
         # non-uv managed session must recover it without replacing the container.
@@ -345,7 +363,7 @@ for q in REQUESTS:
         managed(wa)
         check('i17_after_kill_managed_recovers', guest(ca, 'uv', '--version').returncode == 0)
         fixture_checks(ctx, root, shell)
-        result['hardlink_pending'] = [] if args.legacy_cli else ['18: protocol-3 existing-container upgrade requires --legacy-cli']
+        result['hardlink_pending'] = [] if args.legacy_cli else ['18: previous-protocol existing-container upgrade requires --legacy-cli']
     finally:
         shell('rm -rf '+shlex.quote(str(root))+' /tmp/abx-hardlink-outside'+
               (' '+shlex.quote(home_root) if home_root else ''), check=False)
@@ -531,10 +549,10 @@ def fixture_checks(ctx, root, shell):
         ]
         code = '''import socket,json
 s=socket.socket(socket.AF_UNIX);s.connect('/run/agentbox/uv-link.sock');f=s.makefile('rw')
-f.write(json.dumps({'Version':4})+'\\n');f.flush();f.readline()
+f.write(json.dumps({'Version':LINK_PROTOCOL})+'\\n');f.flush();f.readline()
 for q in REQUESTS:
  f.write(json.dumps(q)+'\\n');f.flush();print(f.readline().strip())
-'''.replace('REQUESTS', repr(requests))
+'''.replace('LINK_PROTOCOL', str(LINK_PROTOCOL)).replace('REQUESTS', repr(requests))
         responses = guest(ca, '/usr/bin/python3', '-c', code).stdout.splitlines()
         check('i16_raw_socket_permission_symlinks_and_cache_target', len(responses) == len(requests) and
               all(json.loads(p)['Errno'] != 0 for p in responses))
@@ -647,8 +665,8 @@ for q in REQUESTS:
         (safe/'file').write_text('safe')
         query = {'Source': 'archive-v0/safe/file', 'Target': str(nested/'forbidden-link')}
         request = '''import socket,json
-s=socket.socket(socket.AF_UNIX);s.connect('/run/agentbox/uv-link.sock');f=s.makefile('rw');f.write(json.dumps({'Version':4})+'\\n');f.flush();f.readline();f.write(json.dumps(QUERY)+'\\n');f.flush();print(f.readline())
-'''.replace('QUERY', repr(query))
+s=socket.socket(socket.AF_UNIX);s.connect('/run/agentbox/uv-link.sock');f=s.makefile('rw');f.write(json.dumps({'Version':LINK_PROTOCOL})+'\\n');f.flush();f.readline();f.write(json.dumps(QUERY)+'\\n');f.flush();print(f.readline())
+'''.replace('LINK_PROTOCOL', str(LINK_PROTOCOL)).replace('QUERY', repr(query))
         answer = json.loads(guest(cc, '/usr/bin/python3', '-c', request).stdout)
         check('i16_nested_host_mount_link_refused', answer['Errno'] == 18 and not (nested/'forbidden-link').exists())
         group_query = {'Source': 'archive-v0/safe/file', 'Target': str(group_dir/'forbidden')}

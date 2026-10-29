@@ -98,11 +98,11 @@ def main():
     parser.add_argument('cli')
     parser.add_argument('image')
     parser.add_argument('--lower', required=True)
-    parser.add_argument('--hardlinks', action='store_true', help='run protocol-4 hardlink acceptance (items 11-20)')
+    parser.add_argument('--hardlinks', action='store_true', help='run hardlink acceptance (items 11-20)')
     parser.add_argument('--hardlink-phase', choices=('all', 'fixtures', 'upgrade'), default='all',
                         help='run all checks, private-fixture checks, or only item 18 upgrade checks')
     parser.add_argument('--only-hardlinks', action='store_true', help='skip the separate I1-I4 regression suite')
-    parser.add_argument('--legacy-cli', type=Path, help='protocol-3 CLI for genuine existing-container upgrade acceptance')
+    parser.add_argument('--legacy-cli', type=Path, help='previous-protocol CLI for genuine existing-container upgrade acceptance')
     parser.add_argument('--legacy-image', default='ghcr.io/keithcoredumped/agentbox-base:e2-r2')
     parser.add_argument('--allow-real-lower-links', action='store_true',
                         help='explicit authorization to temporarily link selected requests/torch archives')
@@ -532,7 +532,8 @@ def main():
                     with socket.socket(socket.AF_UNIX) as control:
                         control.settimeout(3)
                         control.connect(str(control_path))
-                        control.sendall(json.dumps({'Version': 4, 'Op': 'stop'}).encode()+b'\n')
+                        from validate_uv_links import LINK_PROTOCOL
+                        control.sendall(json.dumps({'Version': LINK_PROTOCOL, 'Op': 'stop'}).encode()+b'\n')
                         reply = json.loads(control.makefile('rb').readline())
                         require(not reply.get('Error'), 'cannot stop isolated link agent')
                     with (control_path.parent/'daemon.lock').open() as lock_file:
