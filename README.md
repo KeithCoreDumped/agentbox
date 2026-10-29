@@ -68,7 +68,7 @@ managed 容器的 hostname 是 `managed-<project>`(非 default profile 时为 `m
 
 Linux managed 调用会刷新宿主 uv/pip 的镜像源配置，生成文件经 `/etc/uv/uv.toml` 和 `/etc/pip.conf` 读取；宿主配置改变后下一次调用生效。含凭据的 uv/pip URL 会被省略，由 doctor 报告；宿主目录类设置（uv `cache-dir`、`python-install-dir`、`tool-dir`、`tool-bin-dir`）与本地路径 `find-links` 也不写入，doctor 只列键名。宿主配置文件无法解析时保留上一次生成的文件并警告，doctor 报错。不转发宿主代理设置。未启用缓存复用时，容器内 uv 使用 workspace HOME 中的私有缓存。macOS 不注入这些宿主配置。
 
-需要复用宿主 uv 缓存时，在 workspace grant 的所有 TOML 表之前添加 `uv = true`，再运行 `agentbox upgrade .`。本功能只支持 Linux rootless Docker，需要宿主已有 `/dev/fuse`、`fuse-overlayfs`、`fusermount3`，Docker ≥ 25，且缓存所在父挂载支持向 rootless daemon 传播子挂载。宿主缓存只读复用，新内容写入同一用户跨 workspace 共享的私有层；容器缓存路径固定为 `/opt/agentbox/cache/uv/merged`。宿主缓存更新可直接可见，失效挂载在下一次 managed 调用恢复。不可用时会话记录 `uv-cache-unavailable`，doctor 报错，uv 访问缓存失败。rootful Docker 拒绝 `uv = true`，macOS 不支持。
+需要复用宿主 uv 缓存时，在 workspace grant 的所有 TOML 表之前添加 `uv = true`，再运行 `agentbox upgrade .`。本功能只支持 Linux rootless Docker，需要宿主已安装 uv（没有时 grant 校验、创建与 upgrade 报错；已有容器的宿主随后移除 uv 时 doctor 报错），以及宿主已有 `/dev/fuse`、`fuse-overlayfs`、`fusermount3`，Docker ≥ 25，且缓存所在父挂载支持向 rootless daemon 传播子挂载。宿主缓存只读复用，新内容写入同一用户跨 workspace 共享的私有层；容器缓存路径固定为 `/opt/agentbox/cache/uv/merged`。宿主缓存更新可直接可见，失效挂载在下一次 managed 调用恢复。不可用时会话记录 `uv-cache-unavailable`，doctor 报错，uv 访问缓存失败。rootful Docker 拒绝 `uv = true`，macOS 不支持。
 
 宿主缓存应位于 workspace 之外，也不要通过其他 grant 将原目录暴露为可写。uv 的部分缓存元数据含绝对 archive 路径；若原目录另有可写入口，uv 可能沿该路径操作，联合视图的只读 lower 无法保护这个额外入口。
 
@@ -120,7 +120,7 @@ GPU 新容器默认使用 1 GiB 私有共享内存。grant 顶层可设置 `shm_
 
 GPU 容器每次启动记录宿主驱动版本，会话前发现变化时，空闲容器自动重启，有活动会话则要求先结束会话；也可手动 `agentbox stop` 后 `agentbox start`。无记录或读不到宿主驱动版本时不自动重启。真实驱动升级后的恢复仍待宿主维护窗口验收。`status --details` 和 `doctor` 只读报告期望/实际 GPU 请求与驱动记录，不执行 `nvidia-smi` 或 CUDA 计算；若默认 runtime 为 NVIDIA 或镜像设置 `NVIDIA_VISIBLE_DEVICES`，关闭 grant 后仍可能暴露 GPU，doctor 会警告。
 
-宿主工具通过统一工具层提供：Linux 优先硬链接当前宿主 CLI，跨文件系统或属主限制时本地复制；macOS 下载同版本 Linux 产物。ccstatusline 与平台无关，Linux 与 macOS 都复用宿主安装，只支持依赖已打包进 `dist/ccstatusline.js` 的版本（旧版本提示升级宿主 ccstatusline）。Linux 宿主与镜像架构必须一致。宿主没有的 Claude/Codex/Grok/ccstatusline 在容器内也没有；uv/uvx 和 gh 缺失时从 GitHub 下载 release manifest 固定版本。每次 managed 调用刷新工具与 PATH，宿主升级或移除工具无需重建；新版本发布后每个工具只保留当前与上一个版本。某个工具准备失败时沿用上次的版本并警告，不影响容器启动。`--version` 始终报告宿主版本。`XDG_DATA_HOME`、配置与状态路径应在不同启动方式之间保持稳定。
+宿主工具通过统一工具层提供：Linux 优先硬链接当前宿主 CLI，跨文件系统或属主限制时本地复制；macOS 下载同版本 Linux 产物。ccstatusline 与平台无关，Linux 与 macOS 都复用宿主安装，只支持依赖已打包进 `dist/ccstatusline.js` 的版本（旧版本提示升级宿主 ccstatusline）。Linux 宿主与镜像架构必须一致。宿主没有的工具（Claude/Codex/Grok/ccstatusline/uv/uvx/gh）在容器内也没有，不下载，agent 需要时可在容器内自行安装；macOS 上宿主已有 uv/gh 时下载 release manifest 固定版本的 Linux 产物。请求的 CLI 不可用时 managed 调用立即报错并给出恢复方式；`uv = true` 要求宿主已安装 uv。下载只在 macOS 上进行，stderr 显示来源主机与进度，不设时限，可按 Ctrl-C 中断（不留下不完整版本），之后配置代理或 `[tools.mirrors]` 重试。每次 managed 调用刷新工具与 PATH，宿主升级或移除工具无需重建；新版本发布后每个工具只保留当前与上一个版本。宿主有某个工具但准备失败时沿用上次的版本并警告，不影响容器启动；doctor 逐个报告宿主来源、已发布版本与各容器最近一次刷新结果。`--version` 始终报告宿主版本。`XDG_DATA_HOME`、配置与状态路径应在不同启动方式之间保持稳定。
 
 容器内更新器目标由只读空挂载保护，请在宿主更新 CLI。交互式终端会话中，若 Codex/Grok 在容器 HOME 留下的更新检查缓存显示有更新版本，会在 stderr 提示更新宿主 CLI；不联网检查，Claude 不提示，非终端会话不提示。`agentbox doctor` 报告来源、复制退回、退回旧版本、glibc 兼容性与影子安装。
 
