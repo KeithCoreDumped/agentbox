@@ -12,9 +12,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/testutil"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
@@ -128,6 +130,17 @@ func TestManageRejectsNonDirectory(t *testing.T) {
 }
 
 func TestExecUsesRequestedSubdirectoryAsWorkingDirectory(t *testing.T) {
+	originalRefresh := refreshExecRuntime
+	t.Cleanup(func() { refreshExecRuntime = originalRefresh })
+	refreshed := false
+	refreshExecRuntime = func(c container.Info) (map[string]tools.Entry, pkgcfg.Report, error) {
+		if c.ID != "cid123" {
+			t.Fatalf("refreshed wrong container: %s", c.ID)
+		}
+		refreshed = true
+		return nil, pkgcfg.Report{}, nil
+	}
+
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 
 	root := t.TempDir()
@@ -173,12 +186,34 @@ esac
 	if code := Run([]string{"exec", subdir, "--", "/bin/true"}, &out, &errb); code != 0 {
 		t.Fatalf("exec exit = %d, stderr = %s", code, errb.String())
 	}
+	if !refreshed {
+		t.Fatal("running exec skipped runtime refresh")
+	}
 	got, err := os.ReadFile(execArgs)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := "exec -i -w " + canonicalSubdir; !strings.Contains(string(got), want) {
 		t.Fatalf("docker args = %q, want %q", got, want)
+	}
+
+	for _, tc := range []struct {
+		err  error
+		code int
+	}{
+		{fmt.Errorf("runtime refresh failed"), 92},
+		{tools.ErrInterrupted, 130},
+	} {
+		os.Remove(execArgs)
+		refreshExecRuntime = func(container.Info) (map[string]tools.Entry, pkgcfg.Report, error) {
+			return nil, pkgcfg.Report{}, tc.err
+		}
+		if code := Run([]string{"exec", subdir, "--", "/bin/true"}, &out, &errb); code != tc.code {
+			t.Fatalf("refresh error exit = %d, want %d", code, tc.code)
+		}
+		if _, err := os.Stat(execArgs); !os.IsNotExist(err) {
+			t.Fatal("command executed after refresh failure")
+		}
 	}
 }
 

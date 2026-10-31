@@ -27,6 +27,8 @@ import (
 // version is overridden via -ldflags "-X .../cli.version=...".
 var version = "dev"
 
+var refreshExecRuntime = container.RefreshRuntime
+
 const usage = `agentbox — workspace-aware CLI-to-container runtime for coding agents
 
 Usage:
@@ -807,6 +809,25 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 			"Agentbox: failed to start managed workspace container\nworkspace: %s\ncontainer: %s\ncause: %v\nhint: run `agentbox doctor`\n",
 			root, workspace.ContainerName(root, entry.Profile), err)
 		return 92
+	}
+	// Running containers still need current host tools and Python broker settings.
+	// Match managed CLI invocations before launching the requested command.
+	entries, report, err := refreshExecRuntime(*c)
+	if errors.Is(err, tools.ErrInterrupted) {
+		fmt.Fprintf(stderr, "Agentbox: tool download interrupted; nothing was published\nhint: %s\n", tools.MirrorHint)
+		return 130
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: cannot refresh host tools and package configuration: %v\n", err)
+		return 92
+	}
+	for _, warning := range report.Warnings {
+		fmt.Fprintln(stderr, "agentbox: "+warning)
+	}
+	for _, name := range tools.Names {
+		if entry := entries[name]; entry.Warning != "" {
+			fmt.Fprintf(stderr, "agentbox: %s (using %s %s)\n", entry.Warning, name, entry.Version)
+		}
 	}
 	gw, e := session.PrepareGateway(*c, execID, "exec", os.Environ(), cfg.Session.EnvPassthrough, nil)
 	if e != nil {
