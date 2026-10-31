@@ -103,6 +103,7 @@ def main():
                         help='run all checks, private-fixture checks, or only item 18 upgrade checks')
     parser.add_argument('--only-hardlinks', action='store_true', help='skip the separate I1-I4 regression suite')
     parser.add_argument('--legacy-cli', type=Path, help='previous-protocol CLI for genuine existing-container upgrade acceptance')
+    parser.add_argument('--legacy-manifest', type=Path, help='cached manifest matching the previous-protocol image')
     parser.add_argument('--legacy-image', default='ghcr.io/keithcoredumped/agentbox-base:e2-r2')
     parser.add_argument('--allow-real-lower-links', action='store_true',
                         help='explicit authorization to temporarily link selected requests/torch archives')

@@ -44,11 +44,15 @@ def validate_upgrade(ctx):
     run, docker, ab, current, check = (ctx[k] for k in ('run', 'docker', 'ab', 'current', 'check'))
     config_path = cfg/'config.toml'
     binding = base/'state/agentbox/release/manifest.json.image'
+    manifest_path = binding.with_suffix('')
+    saved_manifest = manifest_path.read_bytes()
     saved_config, saved_binding = config_path.read_bytes(), binding.read_bytes()
     try:
         config_path.write_text('[image]\ntag = '+json.dumps(args.legacy_image)+'\n')
         image_id = docker('image', 'inspect', '--format', '{{.Id}}', args.legacy_image).stdout.strip()
         binding.write_text(json.dumps({'ref': args.legacy_image, 'id': image_id}))
+        if args.legacy_manifest:
+            manifest_path.write_bytes(args.legacy_manifest.read_bytes())
         old = []
         for enabled in (False, True):
             ws = base/('legacy-'+str(enabled).lower())
@@ -64,6 +68,7 @@ def validate_upgrade(ctx):
     finally:
         config_path.write_bytes(saved_config)
         binding.write_bytes(saved_binding)
+        manifest_path.write_bytes(saved_manifest)
     for ws, cid, enabled in old:
         blocked = run([base/'home/.local/lib/agentbox/bin/claude', '--print', 'cache-check'], cwd=ws, check=False)
         check('i18_old_managed_blocked_'+str(enabled), blocked.returncode != 0 and 'upgrade' in blocked.stderr)
@@ -84,7 +89,13 @@ def validate_broker_protocol(ctx):
     guest, check, managed = (ctx[k] for k in ('guest', 'check', 'managed'))
     info = ctx['current'](wa)
     run_dir = base/'state/agentbox/run'/info['Name'].lstrip('/')
-    (run_dir/'uv-link.sock').unlink()
+    # Other workspace calls may retire this workspace's idle broker socket.
+    # Re-establish its real wiring before replacing it for this fault probe.
+    managed(wa)
+    require_socket = run_dir/'uv-link.sock'
+    if not require_socket.is_socket():
+        raise RuntimeError('managed call did not establish the target broker socket')
+    require_socket.unlink()
     fake_socket = socket.socket(socket.AF_UNIX)
     directory_fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:

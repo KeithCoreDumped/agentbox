@@ -97,10 +97,21 @@ func scanVenvs(root, home, pythonDir string, inContainer func(string) string) []
 		} else if h := cfg["home"]; h != "" {
 			v.Interpreter = filepath.Join(h, "python")
 		}
+		// Standard-library venvs record the concrete base executable. A generic
+		// python3 symlink can exist on both sides but select different minors.
+		baseExecutable := cfg["executable"]
+		if filepath.IsAbs(baseExecutable) {
+			v.Interpreter = filepath.Clean(baseExecutable)
+		}
 		v.Location = venvLocation(v.Interpreter, root, home, pythonDir)
 		v.Host = VenvMissing
 		if fi, err := os.Stat(link); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
 			v.Host = VenvUsable
+		}
+		if filepath.IsAbs(baseExecutable) {
+			if fi, err := os.Stat(baseExecutable); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
+				v.Host = VenvMissing
+			}
 		}
 		switch {
 		case inContainer != nil:

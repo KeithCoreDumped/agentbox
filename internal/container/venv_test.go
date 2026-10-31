@@ -101,3 +101,21 @@ func TestWorkspaceVenvIgnoresUnreadableConfig(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestStandardVenvUsesRecordedBaseExecutable(t *testing.T) {
+	root := t.TempDir()
+	generic := filepath.Join(root, "generic-python")
+	if err := os.WriteFile(generic, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(t.TempDir(), "python3.13")
+	makeVenv(t, root, ".venv-system", generic, "3.13.5")
+	cfg := filepath.Join(root, ".venv-system", "pyvenv.cfg")
+	if err := os.WriteFile(cfg, []byte("home = /usr/bin\nversion = 3.13.5\nexecutable = "+missing+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := scanVenvs(root, "/home/test", "/host/python", func(string) string { return VenvUsable })
+	if len(got) != 1 || got[0].Portable() || got[0].Host != VenvMissing || got[0].Interpreter != missing {
+		t.Fatalf("reports = %+v", got)
+	}
+}

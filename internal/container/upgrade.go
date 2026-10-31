@@ -91,6 +91,16 @@ func Upgrade(root, profile, imageTag string, opts UpgradeOptions, progress io.Wr
 	if err != nil {
 		return nil, err
 	}
+	// Validate the current grant before any maintenance, including a no-op
+	// version upgrade. Evaluation alone can turn an invalid grant into findings
+	// without requesting a recreate, which must not report upgrade success.
+	currentContainer, err := Find(id)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := grants.LoadWithConda(root, profile, recordedCondaPrefix(currentContainer)); err != nil {
+		return nil, fmt.Errorf("workspace grant: %w", err)
+	}
 	// Revoke GPU authorization before migrations that may need to start the
 	// source container. Snapshotting a stopped container does not require its
 	// NVIDIA hook to work, and the new generation retains the applied version

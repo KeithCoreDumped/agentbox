@@ -289,3 +289,25 @@ func TestEnsureRewritesMetadataFromState(t *testing.T) {
 		t.Fatalf("container.json used create-time labels:\n%s", meta)
 	}
 }
+
+func TestUpgradeRejectsInvalidGrantBeforeMaintenance(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	fakeReaper(t)
+	root := "/Users/alice/src/demo-app"
+	id := workspace.ID(root, "default")
+	startEnsureDocker(t, id, root)
+	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	path := grants.FilePath(root, "default")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("workspace = \""+root+"\"\nuv = \"invalid\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard); err == nil || !strings.Contains(err.Error(), "workspace grant") {
+		t.Fatalf("err = %v", err)
+	}
+}
