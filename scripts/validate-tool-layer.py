@@ -152,8 +152,12 @@ finally:
     ids = docker('ps', '-aq', '--filter', 'label=agentbox.workspace='+str(ws), check=False).stdout.decode().split()
     for item in ids:
         docker('rm', '-f', item, check=False)
-    if home_id:
-        ab('home', 'rm', '--id', home_id, '--yes', check=False)
+    # Containers were removed directly, so the isolated state still points at
+    # the deleted active container and `home rm` would refuse; drop it first.
+    shutil.rmtree(base / 'state', ignore_errors=True)
+    home_removed = not home_id or ab('home', 'rm', '--id', home_id, '--yes', check=False).returncode == 0
     if not volume_existed:
         docker('volume', 'rm', 'agentbox-homes-v1', check=False)
     shutil.rmtree(base)
+    if not home_removed:
+        raise SystemExit('cleanup failed: isolated HOME ' + home_id + ' remains in agentbox-homes-v1')

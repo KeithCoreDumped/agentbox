@@ -78,6 +78,8 @@ def main():
     cid = home_id = None
     volume_existed = docker("volume", "inspect", "agentbox-homes-v1", check=False).returncode == 0
     try:
+        # A versioned image needs its env manifest in the isolated state for upgrade.
+        ab("image", "pull")
         ab("manage", ws)
         grants = list((config / "workspaces").glob("*.toml"))
         assert len(grants) == 1
@@ -155,12 +157,14 @@ def main():
                            "--filter", "label=agentbox.workspace=" + str(ws), check=False).stdout.decode().split()
         for image in snapshots:
             docker("image", "rm", image, check=False)
-        if home_id:
-            ab("home", "rm", "--id", home_id, "--yes", check=False)
+        # Containers were removed directly, so the isolated state still points at
+        # the deleted active container and `home rm` would refuse; drop it first.
+        shutil.rmtree(base / "state", ignore_errors=True)
+        home_removed = not home_id or ab("home", "rm", "--id", home_id, "--yes", check=False).returncode == 0
         if not volume_existed:
             docker("volume", "rm", "agentbox-homes-v1", check=False)
         shutil.rmtree(base)
-        print("CLEANUP=PASS")
+        print("CLEANUP=" + ("PASS" if home_removed else "FAIL isolated HOME " + home_id + " remains"))
 
 
 if __name__ == "__main__":

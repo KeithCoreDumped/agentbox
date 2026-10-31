@@ -66,7 +66,11 @@ def main():
             path.write_bytes(rendered)
 
         write_config(config_file)
-        base = ["docker", "run", "--rm", "--name", name, "--network", "none", "--user", "0:0",
+        # Match the product session user: rootless runs as container root (the
+        # host user), rootful as the host uid:gid so files stay removable.
+        options = subprocess.check_output(["docker", "info", "--format", "{{json .SecurityOptions}}"], text=True)
+        user = "0:0" if "name=rootless" in options else f"{os.getuid()}:{os.getgid()}"
+        base = ["docker", "run", "--rm", "--name", name, "--network", "none", "--user", user,
                 "--mount", f"type=bind,src={temp / 'home'},dst={home}",
                 "--mount", f"type=bind,src={temp / 'run'},dst=/run/agentbox",
                 "--mount", f"type=bind,src={prefix},dst={prefix},readonly",
