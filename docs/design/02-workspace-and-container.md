@@ -429,7 +429,7 @@ docker exec
 
 * 容器长期存在,会话退出不删除,idle 时保持 running;
 * 暂无自动 GC,用户手动 `agentbox stop/rm`;
-* `agentbox upgrade [PATH]` 在维护独占锁内停止旧容器、`docker commit` 可写层、用当前 grant/create 参数创建新代并验证后再切换 active;旧代保持停止并显示 stale,需 `agentbox prune --generation N` 显式删除。活动会话时拒绝。新增或改变的挂载会遮蔽已有文件时默认拒绝,`--allow-shadow` 显式接受。创建参数更新本身不推进 revision。hostname 是可延后的显示变化，不单独触发重建，随下一次必要的新代创建应用;
+* `agentbox upgrade [PATH]` 在维护独占锁内停止旧容器、`docker commit` 可写层、用当前 grant/create 参数创建新代并验证后再切换 active;旧代保持停止并显示 stale,需 `agentbox prune --generation N` 显式删除。活动会话时拒绝。新增或改变的挂载会遮蔽已有文件时默认拒绝,`--allow-shadow` 显式接受;HOME 内的其他子路径同样按此处理,目标在旧容器中不存在或为空目录时直接通过。替换 HOME、覆盖上述 HOME 保留路径或 `/run/agentbox` 的挂载始终拒绝。创建参数更新本身不推进 revision。hostname 是可延后的显示变化，不单独触发重建，随下一次必要的新代创建应用;
 * 兼容升级(`agentbox upgrade`)保留 apt 包、`/etc`、`/usr/local`、`/opt`;跨 epoch 的 `--rebuild` 从新镜像创建新代并保留旧代。回退是 `agentbox rollback --generation N`;
 * 保留:workspace、grant 挂载源内容、`agentbox-homes-v1` 中该 workspace 的 HOME 子目录(CLI 配置与会话历史)、grant 文件;`agentbox rm` 与 `unmanage` 也不删除这份 HOME。`rm` 拒绝在仍有 stale 代时删除 active;
 * workspace 改名或移动后 hash 变化,新路径生成新容器,旧容器 label 中的路径不再存在,`agentbox list` 标记为 `orphan`,由 `agentbox rm` 清理;旧 `homes/<id>/` 成为 volume 内孤立目录,`home list` 标 `home-orphan`,由 `agentbox home rm` 或 `home export` 处理,不自动合并;
@@ -546,7 +546,7 @@ edit it before first use if the agent needs extra mounts or devices
 * 源必须存在,且是目录或 regular file;socket、设备节点等其他类型拒绝(设备走 `[[device]]`);
 * macOS 上源须位于 Docker 可共享目录,与 workspace 同一检查;
 * **拒绝的源**:`/`;`$HOME` 本身;`~/.ssh`、`~/.claude`、`~/.codex`、`~/.grok`、`~/.config`、`~/.aws`、`~/.gnupg`、`~/.docker`、`~/.kube` 及其子路径;`/etc`、`/proc`、`/sys`、`/dev`、`/run`、`/var/run`、`/boot` 及其子路径;任意 `docker.sock`;深度不足 2 的路径(`/opt`、`/usr` 等整个顶层目录)。`$HOME` 下的其他子目录允许;
-* **拒绝的目标关系**:与 workspace root 相同、是其祖先或位于其内;等于宿主 HOME 或为其祖先(位于 HOME 内允许,嵌套在 home volume 之上);与 `/run/agentbox` 互为祖先;与同一文件中其他 `[[mount]]` 互为祖先;
+* **拒绝的目标关系**:与 workspace root 相同、是其祖先或位于其内;等于宿主 HOME 或为其祖先(位于 HOME 内允许,嵌套在 home volume 之上);与 HOME 内的保留路径相同、是其祖先或位于其内:CLI 状态 `~/.claude`、`~/.claude.json`、`~/.codex`、`~/.grok` 与工具更新屏蔽目录 `~/.local/share/claude`、`~/.codex/packages`、`~/.grok/downloads`,因此 `~/.local`、`~/.local/share` 同样拒绝,`config check` 即可报告;与 `/run/agentbox` 互为祖先;与同一文件中其他 `[[mount]]` 互为祖先;
 * 覆盖镜像中已存在的路径(例如 `/usr/local/lib/foo`)不拒绝,由 `doctor` 警告;
 * 默认 `ro`。容器内 root(第 6 节)仍无法写 `ro` 挂载;`rw` 挂载在 Linux rootful Docker 下会被 root 写入 root 属主文件,与 workspace 相同。
 

@@ -1242,7 +1242,7 @@ func createArgs(o createOpts) ([]string, error) {
 		args = append(args, "-v", spec)
 	}
 	args = append(args, "--mount", "type=bind,src="+paths.ToolsDir()+",dst="+tools.GuestRoot+",readonly")
-	for _, sub := range toolUpdateDirs {
+	for _, sub := range homes.ToolUpdateDirs {
 		args = append(args, "--mount", "type=bind,src="+paths.EmptyDir()+",dst="+filepath.Join(o.Home, sub)+",readonly")
 	}
 	if o.Grant.UV {

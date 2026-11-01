@@ -2,6 +2,7 @@ package container
 
 import (
 	"fmt"
+	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
 	"path"
@@ -9,14 +10,10 @@ import (
 	"strings"
 )
 
-// toolUpdateDirs are HOME-relative CLI self-update targets covered by
-// read-only empty mounts.
-var toolUpdateDirs = []string{".local/share/claude", ".codex/packages", ".grok/downloads"}
-
 func ensureToolMountSources() error { return tools.EnsureRoots() }
 func toolMounts(home string) []LiveMount {
 	out := []LiveMount{{Type: "bind", Source: paths.ToolsDir(), Destination: tools.GuestRoot, Mode: "ro"}}
-	for _, sub := range toolUpdateDirs {
+	for _, sub := range homes.ToolUpdateDirs {
 		out = append(out, LiveMount{Type: "bind", Source: paths.EmptyDir(), Destination: filepath.Join(home, sub), Mode: "ro"})
 	}
 	return out

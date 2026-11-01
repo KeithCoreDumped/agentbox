@@ -273,6 +273,12 @@ func checkRecreateShadow(c Info, g grants.Grant, root string, allowShadow bool) 
 	if err != nil {
 		return err
 	}
+	return shadowConflictError(conflicts, allowShadow)
+}
+
+// shadowConflictError refuses unsafe conflicts outright; --allow-shadow
+// accepts only mounts that hide existing files.
+func shadowConflictError(conflicts []ShadowConflict, allowShadow bool) error {
 	var hard, soft []ShadowConflict
 	for _, x := range conflicts {
 		if isUnsafeShadow(x) {
@@ -282,7 +288,7 @@ func checkRecreateShadow(c Info, g grants.Grant, root string, allowShadow bool) 
 		}
 	}
 	if len(hard) > 0 {
-		return shadowError("refusing recreate; mount would cover HOME or /run/agentbox", hard)
+		return shadowError("refusing recreate; mount would replace HOME, cover its CLI state or cover /run/agentbox", hard)
 	}
 	if len(soft) > 0 && !allowShadow {
 		return shadowError("refusing recreate; new mounts would hide existing files (pass --allow-shadow to accept)", soft)

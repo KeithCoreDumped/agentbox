@@ -19,6 +19,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
@@ -388,6 +389,11 @@ func validateMount(m mountTOML, workspaceRoot string, others []string) (Mount, e
 	// prohibited.
 	if workspace.Covers(m.Path, home) {
 		return Mount{}, fmt.Errorf("grant mount %q overlaps reserved path %s", m.Path, home)
+	}
+	// CLI state and the tool update mounts live in the HOME volume; a
+	// grant at, above or below them would hide them or clash with them.
+	if homes.CoversCLIState(m.Path, home) {
+		return Mount{}, fmt.Errorf("grant mount %q covers CLI state or a tool update directory under %s", m.Path, home)
 	}
 	if overlap(m.Path, paths.GuestRunDir) {
 		return Mount{}, fmt.Errorf("grant mount %q overlaps reserved path %s", m.Path, paths.GuestRunDir)

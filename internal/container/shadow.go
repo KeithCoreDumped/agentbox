@@ -170,8 +170,11 @@ func mountSafety(dest string, n LiveMount, home string) string {
 	if dest == home && (n.Type != "volume" || n.Source != homes.VolumeName) {
 		return "unsafe: replaces workspace HOME"
 	}
-	if dest != home && strings.HasPrefix(dest, home+"/") {
-		return "unsafe: mount covers workspace HOME"
+	// Other HOME subpaths are nested in the volume (CLI HOME plan §4) and
+	// go through the content check; only CLI state and the tool update
+	// mounts are reserved.
+	if dest != home && strings.HasPrefix(dest, home+"/") && homes.CoversCLIState(dest, home) {
+		return "unsafe: mount covers CLI state in workspace HOME"
 	}
 	if dest == guestRun && n.Type != "bind" {
 		return "unsafe: replaces /run/agentbox"
@@ -198,7 +201,8 @@ const hasContentScript = `test -e "$1" || test -L "$1" || exit 1
 if test -d "$1" && ! test -L "$1" && test -z "$(ls -A "$1")"; then exit 1; fi`
 
 func pathHasContentIn(nameOrID, guestPath string) (bool, error) {
-	_, err := runDocker("exec", nameOrID, "sh", "-c", hasContentScript, "sh", guestPath)
+	// As root: an unreadable parent must not look like a missing path.
+	_, err := runDocker("exec", "--user", "0", nameOrID, "sh", "-c", hasContentScript, "sh", guestPath)
 	if err == nil {
 		return true, nil
 	}

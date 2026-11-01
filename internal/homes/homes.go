@@ -177,16 +177,23 @@ func CheckVolumeLabels(labels map[string]string) error {
 // CLI state).
 var CLIStateNames = []string{".claude", ".claude.json", ".codex", ".grok"}
 
+// ToolUpdateDirs are HOME-relative CLI self-update targets covered by
+// read-only empty mounts.
+var ToolUpdateDirs = []string{".local/share/claude", ".codex/packages", ".grok/downloads"}
+
 // CoversCLIState reports whether p would hide this workspace's CLI HOME
-// state if bind-mounted at the same path inside the container.
+// state or a tool update mount if bind-mounted at the same path inside
+// the container. Ancestors and descendants of a reserved path both count.
 func CoversCLIState(p, home string) bool {
 	if home == "" || p == "" {
 		return false
 	}
-	for _, name := range CLIStateNames {
-		target := home + "/" + name
-		if workspace.Covers(p, target) || workspace.Covers(target, p) {
-			return true
+	for _, names := range [][]string{CLIStateNames, ToolUpdateDirs} {
+		for _, name := range names {
+			target := home + "/" + name
+			if workspace.Covers(p, target) || workspace.Covers(target, p) {
+				return true
+			}
 		}
 	}
 	return false

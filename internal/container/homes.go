@@ -99,7 +99,7 @@ func prepareToolMountPoints(id, image string) error {
 		"--mount", "type=volume,src=" + homes.VolumeName + ",dst=" + homes.GuestRoot,
 		"--entrypoint", "sh", image, "-c", toolMountPointScript, "sh",
 		path.Join(homes.GuestRoot, homes.HomeRel(id)), uid, gid}
-	if _, err := runDocker(append(args, toolUpdateDirs...)...); err != nil {
+	if _, err := runDocker(append(args, homes.ToolUpdateDirs...)...); err != nil {
 		return fmt.Errorf("preparing HOME tool mount points: %w", err)
 	}
 	return nil

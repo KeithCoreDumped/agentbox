@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
@@ -84,7 +85,7 @@ func TestToolMountPointScriptCreatesOwnedParents(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := func() ([]byte, error) {
-		args := append([]string{"-c", toolMountPointScript, "sh", home, fmt.Sprint(os.Getuid()), fmt.Sprint(os.Getgid())}, toolUpdateDirs...)
+		args := append([]string{"-c", toolMountPointScript, "sh", home, fmt.Sprint(os.Getuid()), fmt.Sprint(os.Getgid())}, homes.ToolUpdateDirs...)
 		return exec.Command("sh", args...).CombinedOutput()
 	}
 	for i := 0; i < 2; i++ {

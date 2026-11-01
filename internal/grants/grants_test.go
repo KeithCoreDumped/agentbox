@@ -184,29 +184,40 @@ func TestParseHomeMountRelationships(t *testing.T) {
 	home := filepath.Join(ancestor, "home")
 	child := filepath.Join(home, "toolchain")
 	sibling := filepath.Join(ancestor, "sibling")
-	for _, dir := range []string{child, sibling} {
+	for _, dir := range []string{child, sibling, filepath.Join(home, ".local/share/claude/versions"), filepath.Join(home, ".local/share/uv"), filepath.Join(home, ".claude/x")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	oldHostHome := hostHome
 	hostHome = func() (string, error) { return home, nil }
 	t.Cleanup(func() { hostHome = oldHostHome })
+	const reserved = "covers CLI state or a tool update directory"
 	for _, tc := range []struct {
 		name, path string
-		wantErr    bool
+		wantErr    string
 	}{
-		{"ancestor", ancestor, true},
-		{"home", home, true},
-		{"inside home", child, false},
-		{"sibling", sibling, false},
+		{"ancestor", ancestor, "overlaps reserved path " + home},
+		{"home", home, "path is the home directory"},
+		{"inside home", child, ""},
+		{"sibling", sibling, ""},
+		{"local", filepath.Join(home, ".local"), reserved},
+		{"local share", filepath.Join(home, ".local/share"), reserved},
+		{"claude update dir", filepath.Join(home, ".local/share/claude"), reserved},
+		{"below claude update dir", filepath.Join(home, ".local/share/claude/versions"), reserved},
+		{"claude json", filepath.Join(home, ".claude.json"), reserved},
+		{"claude state", filepath.Join(home, ".claude/x"), "~/.claude"},
+		{"uv data", filepath.Join(home, ".local/share/uv"), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doc := "workspace = \"" + testWorkspace + "\"\n\n[[mount]]\npath = \"" + tc.path + "\"\n"
 			g, err := Parse([]byte(doc), testWorkspace)
-			if tc.wantErr {
-				if err == nil || !strings.Contains(err.Error(), "overlaps reserved path "+home) {
-					t.Fatalf("Parse(%q) error = %v", tc.path, err)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Parse(%q) error = %v, want %q", tc.path, err, tc.wantErr)
 				}
 				return
 			}

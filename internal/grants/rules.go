@@ -1,11 +1,8 @@
 package grants
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
 // Rejected host sources for [[mount]] (design 02 §15.2). Devices use a
@@ -39,13 +36,9 @@ func rejectedSource(path string) string {
 	if filepath.Base(path) == "docker.sock" {
 		return "docker.sock cannot be granted"
 	}
-	home, err := os.UserHomeDir()
+	// hostHome is already canonical and is the container HOME.
+	home, err := hostHome()
 	if err == nil && home != "" {
-		if h, err := workspace.Canonicalize(home); err == nil {
-			home = h
-		} else {
-			home = filepath.Clean(home)
-		}
 		if path == home {
 			return "path is the home directory"
 		}

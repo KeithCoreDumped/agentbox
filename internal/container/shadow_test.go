@@ -46,17 +46,58 @@ func TestCheckShadowUnchangedMountOK(t *testing.T) {
 	}
 }
 
-func TestCheckShadowCoversHomeIsUnsafe(t *testing.T) {
-	old := []LiveMount{{Type: "volume", Source: homes.VolumeName, Destination: "/home/a"}}
-	g := grants.Grant{Mounts: []grants.Mount{{Path: "/home/a/secret", Mode: grants.MountModeRW}}}
-	exists := func(string) (bool, error) { return false, nil }
-	old = append(old, toolMounts("/home/a")...)
-	cs, err := CheckShadow(old, g, "/ws", "/run", "/home/a", exists)
-	if err != nil {
-		t.Fatal(err)
+func TestCheckShadowHomeSubpathIsSoft(t *testing.T) {
+	old := []LiveMount{
+		{Type: "bind", Source: "/ws", Destination: "/ws"},
+		{Type: "bind", Source: "/run", Destination: paths.GuestRunDir},
+		{Type: "volume", Source: homes.VolumeName, Destination: "/home/a"},
 	}
-	if len(cs) == 0 || !isUnsafeShadow(cs[0]) {
-		t.Fatalf("want unsafe HOME cover, got %+v", cs)
+	old = append(old, toolMounts("/home/a")...)
+	g := grants.Grant{Mounts: []grants.Mount{{Path: "/home/a/secret", Mode: grants.MountModeRW}}}
+	// Missing or empty in the old container: nothing is hidden.
+	cs, err := CheckShadow(old, g, "/ws", "/run", "/home/a", func(string) (bool, error) { return false, nil })
+	if err != nil || len(cs) != 0 {
+		t.Fatalf("empty HOME subpath: conflicts = %+v, %v", cs, err)
+	}
+	cs, err = CheckShadow(old, g, "/ws", "/run", "/home/a", func(p string) (bool, error) { return p == "/home/a/secret", nil })
+	if err != nil || len(cs) != 1 || isUnsafeShadow(cs[0]) || cs[0].Path != "/home/a/secret" {
+		t.Fatalf("HOME subpath with content: conflicts = %+v, %v", cs, err)
+	}
+	if err := shadowConflictError(cs, false); err == nil || !strings.Contains(err.Error(), "--allow-shadow") {
+		t.Fatalf("without --allow-shadow: %v", err)
+	}
+	if err := shadowConflictError(cs, true); err != nil {
+		t.Fatalf("with --allow-shadow: %v", err)
+	}
+}
+
+func TestCheckShadowReservedPathsAreUnsafe(t *testing.T) {
+	old := []LiveMount{
+		{Type: "bind", Source: "/ws", Destination: "/ws"},
+		{Type: "bind", Source: "/run", Destination: paths.GuestRunDir},
+		{Type: "volume", Source: homes.VolumeName, Destination: "/home/a"},
+	}
+	old = append(old, toolMounts("/home/a")...)
+	for _, p := range []string{"/home/a", "/home/a/.claude/x", "/home/a/.claude.json", "/home/a/.local", "/home/a/.local/share/claude", paths.GuestRunDir + "/x"} {
+		t.Run(p, func(t *testing.T) {
+			g := grants.Grant{Mounts: []grants.Mount{{Path: p, Mode: grants.MountModeRW}}}
+			cs, err := CheckShadow(old, g, "/ws", "/run", "/home/a", func(string) (bool, error) { return false, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, c := range cs {
+				if c.Path == p && isUnsafeShadow(c) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("want unsafe conflict at %s, got %+v", p, cs)
+			}
+			if err := shadowConflictError(cs, true); err == nil {
+				t.Fatal("--allow-shadow must not accept an unsafe mount")
+			}
+		})
 	}
 }
 
@@ -144,5 +185,19 @@ func TestHasContentScriptIgnoresEmptyDirectories(t *testing.T) {
 		if got := err == nil; got != want {
 			t.Fatalf("%s: content=%v, want %v (%v)", name, got, want, err)
 		}
+	}
+}
+
+func TestPathHasContentInRunsAsRoot(t *testing.T) {
+	fakeDocker(t, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"\n")
+	if ok, err := pathHasContentIn("c1", "/home/a/x"); err != nil || !ok {
+		t.Fatalf("pathHasContentIn = %v, %v", ok, err)
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "args"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(strings.Split(string(data), "\n")[:4], " "); got != "exec --user 0 c1" {
+		t.Fatalf("docker args = %q", got)
 	}
 }

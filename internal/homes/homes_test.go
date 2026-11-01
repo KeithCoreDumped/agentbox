@@ -109,11 +109,27 @@ func TestDockerSupportsSubpath(t *testing.T) {
 
 func TestCoversCLIState(t *testing.T) {
 	home := "/home/alice"
-	if !CoversCLIState("/home/alice/.claude", home) {
-		t.Fatal("workspace at ~/.claude must be rejected")
-	}
-	if CoversCLIState("/home/alice/src/foo", home) {
-		t.Fatal("normal workspace must not cover CLI state")
+	for p, want := range map[string]bool{
+		"/home/alice/.claude":                     true,
+		"/home/alice/.claude/projects":            true,
+		"/home/alice/.claude.json":                true,
+		"/home/alice/.codex/packages":             true,
+		"/home/alice/.grok/downloads/x":           true,
+		"/home/alice/.local":                      true,
+		"/home/alice/.local/share":                true,
+		"/home/alice/.local/share/claude":         true,
+		"/home/alice/.local/share/claude/version": true,
+		"/home":                              true,
+		"/home/alice/src/foo":                false,
+		"/home/alice/.local/bin":             false,
+		"/home/alice/.local/share/uv/python": false,
+		"/home/alice/.claude-old":            false,
+		"/home/alice/.codexrc":               false,
+		"/srv/data":                          false,
+	} {
+		if got := CoversCLIState(p, home); got != want {
+			t.Errorf("CoversCLIState(%q) = %v, want %v", p, got, want)
+		}
 	}
 }
 
