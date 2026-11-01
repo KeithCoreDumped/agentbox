@@ -554,7 +554,7 @@ edit it before first use if the agent needs extra mounts or devices
 
 * 仅 Linux 宿主;macOS 宿主上 Docker 运行在虚拟机内,宿主设备节点无法传入,存在 `[[device]]` 时拒绝创建并说明原因;
 * `path` 须为 canonical 的字符或块设备节点,以 `--device <path>` 同路径传入(默认 `rwm`);
-* 容器以 `--user <uid>:<gid>` 运行,只带主组。Agentbox 对每个设备节点的宿主属组追加 `--group-add <gid>`,使容器内用户拥有与宿主用户同组的访问权;宿主用户本身无权访问的设备,容器内同样无权(除非经 `sudo`);
+* 设备访问以 grant 为准:列入 `[[device]]` 即授予该设备。容器以 `--user <uid>:<gid>` 运行,只带主组;Agentbox 对每个设备节点的宿主属组追加 `--group-add <gid>`。rootful 下容器内用户由此获得该属组的访问权,与宿主用户是否在该组无关;容器内本有免密 `sudo`(第 6 节),宿主属组从来不是安全边界。rootless 下组映射到 subgid,容器内可能仍无法访问(未实测)。`doctor` 对宿主用户本身无权读写的已授权设备给出 info;
 * NVIDIA GPU 经顶层 `gpu = true` 授予,不经 `[[device]]`。拒绝 `/dev/nvidia*`、`/dev/nvidia-caps/*` 及字符设备主号 195(包括自定义路径),错误提示删除对应 device 并在所有表之前加入 `gpu = true`。动态主号的 UVM/caps 依路径拒绝,不读 `/proc/devices`。其他设备如 `/dev/dri/*` 沿用一般规则。
 
 #### 全量 GPU 授权

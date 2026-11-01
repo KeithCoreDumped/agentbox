@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/KeithCoreDumped/agentbox/internal/config"
+	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
@@ -778,6 +779,23 @@ func TestDoctorGrantParses(t *testing.T) {
 	_ = Run([]string{"doctor"}, &out, &out)
 	if !strings.Contains(out.String(), "grant "+path+" parses") {
 		t.Fatalf("want grant parse ok:\n%s", out.String())
+	}
+}
+
+func TestDoctorGrantDeviceHostAccess(t *testing.T) {
+	old := hostCanAccessDevice
+	t.Cleanup(func() { hostCanAccessDevice = old })
+	hostCanAccessDevice = func(path string) bool { return path == "/dev/ttyUSB0" }
+	g := grants.Grant{Devices: []grants.Device{{Path: "/dev/ttyUSB0", GID: 20}, {Path: "/dev/ttyS0", GID: 18}}}
+	var out bytes.Buffer
+	d := &doctor{out: &out}
+	d.grantWorkspace(config.Config{}, "/ws", "/grant.toml", g, nil, container.Info{}, false, false, nil)
+	got := out.String()
+	if !strings.Contains(got, "[info] grant device /dev/ttyS0 is not read-write for the host user; rootful containers still get access through its group (gid 18)") {
+		t.Fatalf("missing device info:\n%s", got)
+	}
+	if strings.Contains(got, "/dev/ttyUSB0") || strings.Contains(got, "[warn]") || d.failed {
+		t.Fatalf("unexpected report:\n%s", got)
 	}
 }
 
