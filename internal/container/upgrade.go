@@ -482,6 +482,8 @@ func resumeRebuild(root, profile, id, imageTag string, old Info, st *envstate.Fi
 		if err := setOpPhase(id, st, envstate.PhaseCreating); err != nil {
 			return nil, failMaintenance(id, st, &old, wasRunning, err)
 		}
+	} else if err := stopOldForResume(id, st, &old, wasRunning); err != nil {
+		return nil, err
 	}
 
 	fmt.Fprintf(progress, "agentbox: rebuilding %s at %s; previous generation %d is kept for rollback\n", name, target, old.Generation())

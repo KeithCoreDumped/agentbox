@@ -138,6 +138,8 @@ func resumeRecreate(root, profile, id, imageTag string, old Info, st *envstate.F
 		if err := setOpPhase(id, st, envstate.PhaseCommit); err != nil {
 			return nil, failMaintenance(id, st, &old, wasRunning, err)
 		}
+	} else if err := stopOldForResume(id, st, &old, wasRunning); err != nil {
+		return nil, err
 	}
 
 	if !phaseAtLeast(op, envstate.PhaseCreating) {

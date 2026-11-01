@@ -73,6 +73,25 @@ func failMaintenance(id string, st *envstate.File, old *Info, wasRunning bool, e
 	return err
 }
 
+// stopOldForResume stops the source generation when an operation resumes
+// past Stopping. A failed attempt restarts it when it was running, so it
+// must not be committed while running or left running beside the
+// candidate. Failure restores it like any other maintenance failure.
+func stopOldForResume(id string, st *envstate.File, old *Info, wasRunning bool) error {
+	current, err := inspectByNameOrID(old.ID)
+	if err != nil {
+		return failMaintenance(id, st, old, wasRunning, err)
+	}
+	if current == nil || !current.Running() {
+		return nil
+	}
+	if err := Stop(old.ID); err != nil {
+		return failMaintenance(id, st, old, wasRunning, err)
+	}
+	old.State = "exited"
+	return nil
+}
+
 func attachManifest(op *envstate.Operation, man *release.Manifest) error {
 	if op == nil {
 		return fmt.Errorf("nil operation")
