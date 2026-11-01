@@ -89,8 +89,10 @@ func Rollback(root, profile string, generation int, progress io.Writer) (*Info, 
 	}
 	// An active container removed outside Agentbox has nothing to stop;
 	// switching to a retained generation is the recovery.
-	if current, err := Find(id); err != nil && !errors.Is(err, ErrActiveMissing) {
-		return nil, err
+	current, findErr := Find(id)
+	sourceMissing := errors.Is(findErr, ErrActiveMissing)
+	if findErr != nil && !sourceMissing {
+		return nil, findErr
 	} else if current != nil {
 		if held, err := heldExecLocks(current.Name); err != nil {
 			return nil, err
@@ -98,7 +100,6 @@ func Rollback(root, profile string, generation int, progress io.Writer) (*Info, 
 			return nil, ErrActiveExec
 		}
 	}
-	current, _ := Find(id)
 	wasRunning := current != nil && current.Running()
 	if op == nil {
 		st.Operation = &envstate.Operation{
@@ -123,6 +124,17 @@ func Rollback(root, profile string, generation int, progress io.Writer) (*Info, 
 	}
 	if err := Start(dest.ID); err != nil {
 		return nil, failMaintenance(id, st, current, wasRunning, err)
+	}
+	// The source generation's container is gone and cannot be rolled back
+	// to; drop its record and run directory. Its snapshot, if any, becomes
+	// an orphan that status reports and prune collects.
+	source := st.ActiveGeneration
+	if sourceMissing && source != generation {
+		if g, ok := st.Generation(source); ok && g.Name != "" && filepath.Base(g.Name) == g.Name && g.Name != "." && g.Name != ".." {
+			_ = os.RemoveAll(paths.RunDir(g.Name))
+		}
+		st.DeleteGeneration(source)
+		fmt.Fprintf(progress, "agentbox: generation %d's container was removed outside Agentbox; dropped it from workspace state\n", source)
 	}
 	st.HelperProtocol = target.HelperProtocol
 	st.ActiveGeneration = generation
