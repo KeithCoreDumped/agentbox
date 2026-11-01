@@ -173,20 +173,20 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 	g, grantErr := grants.LoadWithConda(root, profile, recordedCondaPrefix(c))
 	grantInvalid := grantErr != nil
 	if grantErr != nil {
-		a.add(true, fmt.Sprintf("invalid grant: %v; fix the grant file and run `agentbox config check`", grantErr))
+		a.add(true, fmt.Sprintf("invalid grant: %v; fix the grant file and run `agentbox grant check`", grantErr))
 	}
 	if grantErr == nil && g.Network == "proxy" {
 		if err := checkRootlessNetwork(g.Network); err != nil {
 			var proxyErr *ProxyConfigError
 			if errors.As(err, &proxyErr) {
 				grantInvalid = true
-				a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox config check`", err))
+				a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox grant check`", err))
 			} else {
 				a.add(false, err.Error())
 			}
 		} else if err := CheckGrantRequirements(g); err != nil {
 			grantInvalid = true
-			a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox config check`", err))
+			a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox grant check`", err))
 		}
 	}
 	// pending reports a change that upgrade would apply. upgrade, reset and
@@ -194,7 +194,7 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 	// anything, so while it is invalid the hint points at the grant instead.
 	pending := func(blocked bool, change, hint string) {
 		if grantInvalid {
-			a.add(blocked, change+"; fix the workspace grant first (`agentbox config check`)")
+			a.add(blocked, change+"; fix the workspace grant first (`agentbox grant check`)")
 			return
 		}
 		a.add(blocked, change+"; "+hint)

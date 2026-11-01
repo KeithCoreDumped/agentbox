@@ -112,7 +112,7 @@ func TestRootlessProxyExpectedGrantDiagnostic(t *testing.T) {
 		if !found {
 			t.Fatalf("missing unsupported expected proxy: %+v", a.Findings)
 		}
-		if !a.Blocked || !strings.Contains(a.Messages(), "invalid grant:") || !strings.Contains(a.Messages(), "agentbox config check") {
+		if !a.Blocked || !strings.Contains(a.Messages(), "invalid grant:") || !strings.Contains(a.Messages(), "agentbox grant check") {
 			t.Fatalf("unsupported proxy must block and explain how to fix the grant: %+v", a.Findings)
 		}
 		for _, f := range a.Findings {

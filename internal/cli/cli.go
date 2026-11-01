@@ -12,6 +12,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/KeithCoreDumped/agentbox/internal/config"
+	"github.com/KeithCoreDumped/agentbox/internal/confighint"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
@@ -50,10 +51,13 @@ Usage:
   agentbox exec [PATH] -- CMD run a command inside the workspace container
   agentbox image pull  pull the managed image and environment manifest
   agentbox setup              link shims to this binary and write the config template
-  agentbox config init|path|show|check  manage and validate configuration
-  agentbox grant init [PATH]   create a workspace grant template
-  agentbox logs               show execution logs
-  agentbox proxy status|check|restart|stop|logs  shared network proxy
+  agentbox config path|show|edit|check|apply
+                              global configuration
+  agentbox grant path|show|edit|check|apply [PATH|--all]
+                              workspace grant
+  agentbox logs [--last|-f|--proxy|ID]
+                              show execution logs, or proxy logs with --proxy
+  agentbox proxy status|stop  shared network proxy
   agentbox doctor             check environment health
   agentbox home ...           workspace CLI HOME volume (list, export, backup)
   agentbox version            print version
@@ -134,11 +138,13 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
+// configFailure reports a configuration error (exit 95) and names the check
+// command for the file at fault: grant check or config check.
 func configFailure(err error, root string, stderr io.Writer) int {
 	id := session.NewExecID()
 	cat := "config"
 	_ = logging.Append(logging.Event{Event: "reject", CLI: "agentbox", Mode: "managed", Reason: "management-command", Workspace: root, ExecID: id, Error: err.Error(), ErrorCategory: &cat})
-	fmt.Fprintf(stderr, "Agentbox: config error: %v\nhint: run `agentbox config check` or `agentbox status --details`\ndetails: agentbox logs %s\n", err, id)
+	fmt.Fprintf(stderr, "Agentbox: config error: %v\nhint: run `%s`\ndetails: agentbox logs %s\n", err, confighint.Command(err), id)
 	return 95
 }
 

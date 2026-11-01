@@ -3,13 +3,25 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"io"
+
+	"github.com/KeithCoreDumped/agentbox/internal/container"
 )
 
+const proxyUsage = "usage: agentbox proxy status|stop [--force]"
+
+// cmdProxy keeps only status and stop; `config check|apply` validate and
+// apply [proxy], and `agentbox logs --proxy` shows the sidecar logs.
 func cmdProxy(args []string, out, errout io.Writer) int {
 	if len(args) < 1 {
-		fmt.Fprintln(errout, "usage: agentbox proxy status|check|restart|stop [--force]|logs [-f]")
+		fmt.Fprintln(errout, proxyUsage)
+		return 2
+	}
+	switch {
+	case args[0] == "status" && len(args) == 1:
+	case args[0] == "stop" && (len(args) == 1 || len(args) == 2 && args[1] == "--force"):
+	default:
+		fmt.Fprintln(errout, proxyUsage)
 		return 2
 	}
 	if err := container.CheckProxySupport(); err != nil {
@@ -17,46 +29,22 @@ func cmdProxy(args []string, out, errout io.Writer) int {
 		return 95
 	}
 	var e error
-	switch args[0] {
-	case "status":
-		if len(args) != 1 {
-			return 2
-		}
+	if args[0] == "status" {
 		e = container.ProxyStatus(out)
-	case "check":
-		if len(args) != 1 {
-			return 2
-		}
-		e = container.ProxyCheck()
-		if e == nil {
-			fmt.Fprintln(out, "proxy configuration valid")
-		}
-	case "restart":
-		if len(args) != 1 {
-			return 2
-		}
-		e = container.ProxyRestart()
-	case "stop":
-		if len(args) > 2 || len(args) == 2 && args[1] != "--force" {
-			return 2
-		}
+	} else {
 		e = container.ProxyStop(len(args) == 2)
-	case "logs":
-		if len(args) > 2 || len(args) == 2 && args[1] != "-f" {
-			return 2
-		}
-		e = container.ProxyLogs(len(args) == 2, out, errout)
-	default:
-		fmt.Fprintln(errout, "unknown proxy command")
-		return 2
 	}
-	if e != nil {
-		fmt.Fprintln(errout, "Agentbox:", e)
-		var configErr *container.ProxyConfigError
-		if errors.As(e, &configErr) {
-			return 95
-		}
-		return 92
+	return proxyExit(e, errout)
+}
+
+func proxyExit(e error, errout io.Writer) int {
+	if e == nil {
+		return 0
 	}
-	return 0
+	fmt.Fprintln(errout, "Agentbox:", e)
+	var configErr *container.ProxyConfigError
+	if errors.As(e, &configErr) {
+		return 95
+	}
+	return 92
 }

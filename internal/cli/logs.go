@@ -12,9 +12,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/logging"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
+
+const logsUsage = "usage: agentbox logs [EXEC-ID|--last] [--errors] [--workspace PATH] [-f] [--json]\n       agentbox logs --proxy [-f]"
+
+// proxyLogs prints the sidecar and keeper logs; tests replace it.
+var proxyLogs = container.ProxyLogs
 
 type logLine struct {
 	event logging.Event
@@ -82,12 +88,20 @@ func cmdLogs(args []string, stdout, stderr io.Writer) int {
 	follow := fs.Bool("f", false, "follow")
 	asJSON := fs.Bool("json", false, "JSONL")
 	last := fs.Bool("last", false, "last record")
+	sidecar := fs.Bool("proxy", false, "proxy sidecar and keeper logs")
 	if err := fs.Parse(flags); err != nil {
 		return 2
 	}
-	if len(positional) > 1 {
-		fmt.Fprintln(stderr, "usage: agentbox logs [EXEC-ID|--last] [--errors] [--workspace PATH] [-f] [--json]")
+	if len(positional) > 1 || *sidecar && (len(positional) > 0 || *errorsOnly || *ws != "" || *asJSON || *last) {
+		fmt.Fprintln(stderr, logsUsage)
 		return 2
+	}
+	if *sidecar {
+		if err := proxySupport(); err != nil {
+			fmt.Fprintln(stderr, "Agentbox:", err)
+			return 95
+		}
+		return proxyExit(proxyLogs(*follow, stdout, stderr), stderr)
 	}
 	id := ""
 	if len(positional) == 1 {
@@ -276,7 +290,7 @@ func logAdvice(e logging.Event) string {
 		switch *e.ErrorCategory {
 		case "config":
 			if strings.Contains(e.Error, "workspace grant") || strings.Contains(e.Error, "/workspaces/") {
-				return "run `agentbox status --details` and fix the workspace grant"
+				return "run `agentbox grant check` and fix the workspace grant"
 			}
 			if strings.Contains(e.Error, "Codex") || strings.Contains(e.Error, "/.codex/") || strings.Contains(e.Error, "profile-based provider") {
 				return "run `agentbox doctor` and fix host Codex config"
@@ -291,14 +305,16 @@ func logAdvice(e logging.Event) string {
 	}
 	for _, n := range e.Notices {
 		switch n.Code {
-		case "stale-grant", "stale-image", "aux-protocol":
+		case "stale-grant":
+			return "run `agentbox grant apply`"
+		case "stale-image", "aux-protocol":
 			return "run `agentbox upgrade`"
 		case "legacy-shared-home":
 			return "run `agentbox upgrade` to use isolated HOME; old history will not carry over"
 		case "home-error", "package-config-fallback", "tool-fallback", "uv-cache-unavailable", "uv-link-unavailable":
 			return "run `agentbox doctor`"
 		case "grant-error":
-			return "run `agentbox status --details`"
+			return "run `agentbox grant check`"
 		case "statusline-dropped":
 			if strings.Contains(n.Message, "ui.status_line") {
 				return "review host Grok config"

@@ -356,7 +356,7 @@ func ensureProxyLocked(restart bool) (proxy.Snapshot, error) {
 	}
 	if sidecar != nil && sidecar.Running() && !restart {
 		if ae != nil {
-			return active, fmt.Errorf("proxy active state is inconsistent; run agentbox proxy restart")
+			return active, fmt.Errorf("proxy active state is inconsistent; run `agentbox config apply`")
 		}
 		// Recover the deployed version even if pending configuration is broken.
 		t, err := ensureProxyNetworks(active.Config)
@@ -459,7 +459,7 @@ func ensureProxyLocked(restart bool) (proxy.Snapshot, error) {
 // deployed snapshot. The caller holds the exclusive proxy lock.
 func ensureRunningProxy(a proxy.Active, s proxy.Snapshot, sidecar Info, t proxyTopology) (proxy.Snapshot, error) {
 	if (a.Status != "ready" && a.Status != "applying") || s.Digest != a.Digest || sidecar.Labels["agentbox.proxy-digest"] != a.Digest || s.Topology != t.Digest() {
-		return s, fmt.Errorf("proxy active state is inconsistent; run agentbox proxy restart")
+		return s, fmt.Errorf("proxy active state is inconsistent; run `agentbox config apply`")
 	}
 	if e := proxyL2(s.Config); e != nil {
 		return s, e
@@ -497,7 +497,7 @@ func waitProxyDNS(s proxy.Snapshot) error {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if running, e := Running(proxyName); e != nil || !running {
-			return fmt.Errorf("proxy sidecar failed to start; inspect agentbox proxy logs")
+			return fmt.Errorf("proxy sidecar failed to start; inspect `agentbox logs --proxy`")
 		}
 		if _, e := runDocker("exec", proxyName, "/bin/sh", "-c", `test -e /sys/class/net/Meta && awk '$2 ~ /:0035$/ && $4 == "0A" { found=1 } END { exit !found }' /proc/net/tcp /proc/net/tcp6`); e == nil {
 			return nil
@@ -689,7 +689,7 @@ func ProxyNoteMessage(note string) string {
 	case "route-missing":
 		return "route-missing: default route not injected since the last start; the next session restores it"
 	case "stale-proxy":
-		return "stale-proxy: proxy configuration changed; run `agentbox proxy restart` to apply"
+		return "stale-proxy: proxy configuration changed; run `agentbox config apply` to apply"
 	}
 	return note
 }

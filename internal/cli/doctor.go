@@ -171,11 +171,22 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 
 	// A corrupt config.toml must not silently degrade to defaults —
 	// doctor exists precisely to surface a broken environment.
+	// Doctor summarises every configuration file: config.toml here (as
+	// `config check` without the Docker-side proxy test, which the Proxy
+	// section covers) and each workspace grant below (as `grant check`).
 	d.begin("Config")
 	if cfgErr != nil {
 		d.fail("cannot read %s: %v (checks below run on defaults)",
 			filepath.Join(paths.ConfigDir(), "config.toml"), cfgErr)
 		cfg = config.Default()
+	} else if cfg.Proxy != nil {
+		if _, err := proxy.Render(*cfg.Proxy); err != nil {
+			d.fail("%s: [proxy]: %v", configPath(), err)
+		} else {
+			d.ok("%s valid", configPath())
+		}
+	} else {
+		d.ok("%s valid", configPath())
 	}
 
 	// 1. Docker CLI + daemon.
@@ -598,7 +609,13 @@ func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool, hostHome 
 		glibc.host, _ = hostGlibcVersion()
 	}
 
-	for root, e := range entries {
+	roots := make([]string, 0, len(entries))
+	for root := range entries {
+		roots = append(roots, root)
+	}
+	sort.Strings(roots)
+	for _, root := range roots {
+		e := entries[root]
 		if hostHome != "" && workspace.Covers(root, hostHome) {
 			d.fail("workspace %s covers host HOME %s", root, hostHome)
 		}
@@ -673,6 +690,14 @@ func (d *doctor) grantWorkspace(cfg config.Config, root, path string, g grants.G
 	if gerr != nil {
 		d.fail("grant %s: %v", path, gerr)
 		return
+	}
+	if err := container.CheckGrantPlatform(g); err != nil {
+		var proxyErr *container.ProxyConfigError
+		if errors.As(err, &proxyErr) {
+			d.fail("grant %s: %v", path, err)
+			return
+		}
+		d.warn("grant %s: cannot check platform support: %v", path, err)
 	}
 	d.ok("grant %s parses", path)
 	if imagePresent {
