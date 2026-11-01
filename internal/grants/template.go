@@ -14,11 +14,11 @@ func Template(canonical, goos string) string {
 		goos = runtime.GOOS
 	}
 	s := fmt.Sprintf(`# Agentbox workspace grants. Edit before the first managed session.
-# Mounts are read-only unless mode = "rw". Changes require agentbox upgrade.
+# Mounts are read-only unless mode = "rw". Changes require agentbox grant apply.
 workspace = %q
 
 # Starting approval mode for managed sessions, read on every session (no
-# recreate). "full" (default): Claude bypassPermissions, Codex
+# grant apply needed). "full" (default): Claude bypassPermissions, Codex
 # approval_policy=never, Grok always-approve. "ask": each CLI's own default.
 # CLI flags such as --permission-mode still override it.
 # permission = "full"
@@ -29,7 +29,7 @@ workspace = %q
 	if goos == "linux" {
 		s += `
 # Share all NVIDIA GPUs, without reservations or memory/compute quotas.
-# Changes require agentbox upgrade. Keep this key before every table.
+# Changes require agentbox grant apply. Keep this key before every table.
 # gpu = true
 
 # With gpu = true the host default CUDA Toolkit (/usr/local/cuda, resolved)

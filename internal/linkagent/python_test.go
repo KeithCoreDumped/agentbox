@@ -87,7 +87,7 @@ func TestPythonAdmission(t *testing.T) {
 		if err == nil {
 			t.Errorf("%s admitted", name)
 		} else if name == "no label" || name == "changed host" || name == "missing dir" {
-			if !strings.Contains(err.Error(), "agentbox upgrade --rebuild") {
+			if !strings.Contains(err.Error(), "agentbox grant apply") {
 				t.Errorf("%s: %v", name, err)
 			}
 		}

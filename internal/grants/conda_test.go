@@ -39,7 +39,7 @@ func TestCondaGrant(t *testing.T) {
 	if g, e = parseWithConda(doc, testWorkspace, prefix); e != nil || g.CondaPrefix != prefix {
 		t.Fatalf("recorded prefix must survive discovery environment changes: %v", e)
 	}
-	if _, e = parseWithConda(doc, testWorkspace, filepath.Join(t.TempDir(), "gone")); e == nil || !strings.Contains(e.Error(), "agentbox upgrade --rebuild") {
+	if _, e = parseWithConda(doc, testWorkspace, filepath.Join(t.TempDir(), "gone")); e == nil || !strings.Contains(e.Error(), "agentbox grant apply") {
 		t.Fatalf("missing recorded prefix must not fall back to discovery: %v", e)
 	}
 	hostOS = "darwin"
