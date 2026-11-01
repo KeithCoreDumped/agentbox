@@ -4,6 +4,7 @@ package container
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -309,5 +310,72 @@ func TestUpgradeRejectsInvalidGrantBeforeMaintenance(t *testing.T) {
 	}
 	if _, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard); err == nil || !strings.Contains(err.Error(), "workspace grant") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// network = "proxy" without [proxy] fails before maintenance writes an
+// operation, allocates a generation or commits a snapshot.
+func TestMaintenanceRejectsProxyGrantWithoutConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(root string) error
+	}{
+		{"recreate", func(root string) error { _, err := Recreate(root, "default", "img:tag", io.Discard); return err }},
+		{"reset", func(root string) error {
+			_, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard)
+			return err
+		}},
+		{"upgrade", func(root string) error {
+			_, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard)
+			return err
+		}},
+		{"rebuild", func(root string) error {
+			_, err := Upgrade(root, "default", "img:tag", UpgradeOptions{Rebuild: true}, io.Discard)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			fakeReaper(t)
+			root := "/Users/alice/src/demo-app"
+			id := workspace.ID(root, "default")
+			startEnsureDocker(t, id, root)
+			c, _, err := Ensure(root, "default", "img:tag", io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := envstate.Load(id)
+			if err != nil || before == nil {
+				t.Fatal(err)
+			}
+			path := grants.FilePath(root, "default")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("workspace = \""+root+"\"\nnetwork = \"proxy\"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			a := EvaluateExisting(root, "default", "img:tag", c, before)
+			if !a.Blocked || !strings.Contains(a.Messages(), "invalid grant: network=proxy requires [proxy] configuration") {
+				t.Fatalf("status = %+v", a.Findings)
+			}
+			err = tc.run(root)
+			var proxyErr *ProxyConfigError
+			if err == nil || !errors.As(err, &proxyErr) || !strings.Contains(err.Error(), "requires [proxy]") {
+				t.Fatalf("err = %v", err)
+			}
+			st, err := envstate.Load(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.Operation != nil || st.NextAlloc != before.NextAlloc || st.ActiveGeneration != before.ActiveGeneration {
+				t.Fatalf("state changed: op=%+v next=%d/%d", st.Operation, st.NextAlloc, before.NextAlloc)
+			}
+			calls, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
+			if strings.Contains(string(calls), "\ncommit ") || strings.Contains(string(calls), "stop "+c.ID) {
+				t.Fatalf("maintenance touched the container:\n%s", calls)
+			}
+		})
 	}
 }

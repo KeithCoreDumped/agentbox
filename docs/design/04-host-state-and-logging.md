@@ -127,7 +127,7 @@ agentbox home list|export|import|rm|backup|restore
 | `config init` | 生成带说明的模板;文件已存在时不覆盖,打印路径与修改时间,退出码 0(重装是正常操作)。`agentbox setup` 在最后调用,`make install` 与 `install.sh` 均经由 setup |
 | `config path` | 打印配置文件路径 |
 | `config show` | 打印合并默认值后的生效配置,每项标注来源 `default` 或 `file` |
-| `config check` | 静态校验,列出全部错误,有错误时退出码 95 |
+| `config check` | 静态校验,并逐个校验已 manage workspace 的 grant(与创建时同一校验,含 `network = "proxy"` 所需的 `[proxy]` 段与平台支持;docker 不可用时平台检查降为警告),列出全部错误,有错误时退出码 95 |
 
 不提供 `edit`、`set`、`get`:`set` 需要改写 TOML,会丢失模板中的注释;编辑用 `$EDITOR "$(agentbox config path)"` 后运行 `config check`。
 

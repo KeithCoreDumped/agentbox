@@ -2,18 +2,23 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/BurntSushi/toml"
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
+	"github.com/KeithCoreDumped/agentbox/internal/container"
+	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/proxy"
+	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
 // initConfig writes the commented template once; an existing file is kept.
@@ -39,6 +44,44 @@ func initConfig(path string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout, path)
 	return 0
+}
+
+// checkManagedGrants validates the grant of every managed workspace the way
+// create does. Docker is only consulted for the recorded conda prefix and the
+// proxy platform; when it is unavailable the platform check is a warning.
+func checkManagedGrants(stderr io.Writer) bool {
+	entries, err := workspace.Entries()
+	if err != nil {
+		fmt.Fprintf(stderr, "Agentbox: workspace registry: %v\n", err)
+		return false
+	}
+	roots := make([]string, 0, len(entries))
+	for root := range entries {
+		roots = append(roots, root)
+	}
+	sort.Strings(roots)
+	ok := true
+	for _, root := range roots {
+		profile := entries[root].Profile
+		if profile == "" {
+			profile = workspace.DefaultProfile
+		}
+		c, _ := container.Find(workspace.ID(root, profile))
+		g, err := grants.LoadWithConda(root, profile, container.RecordedCondaPrefix(c))
+		if err == nil {
+			err = container.CheckGrantRequirements(g)
+			var proxyErr *container.ProxyConfigError
+			if err != nil && !errors.As(err, &proxyErr) {
+				fmt.Fprintf(stderr, "workspace %s (profile %s): grant warning: cannot check proxy platform: %v\n", root, profile, err)
+				continue
+			}
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "workspace %s (profile %s): grant error: %v\n", root, profile, err)
+			ok = false
+		}
+	}
+	return ok
 }
 
 func cmdConfig(args []string, stdout, stderr io.Writer) int {
@@ -89,6 +132,9 @@ func cmdConfig(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "required auxiliary file %s: %v\n", f.Host, err)
 				bad = true
 			}
+		}
+		if !checkManagedGrants(stderr) {
+			bad = true
 		}
 		if bad {
 			return 95

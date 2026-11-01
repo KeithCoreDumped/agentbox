@@ -7,6 +7,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
+	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/linkagent"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/proxy"
@@ -89,6 +90,21 @@ func proxyPlatform() (string, error) {
 		return "", &ProxyConfigError{fmt.Errorf("Docker Desktop/OrbStack proxy networking is not yet supported; Linux Engine/WSL2 mirrored is required")}
 	}
 	return "linux-engine", nil
+}
+
+// CheckGrantRequirements checks host configuration a valid grant depends
+// on: network = "proxy" needs a valid [proxy] section, checked first and
+// without Docker, then a supported Docker platform. Unsupported settings
+// are ProxyConfigError; a Docker query failure is returned as is.
+func CheckGrantRequirements(g grants.Grant) error {
+	if g.Network != "proxy" {
+		return nil
+	}
+	if _, err := proxyConfig(); err != nil {
+		return err
+	}
+	_, err := proxyPlatform()
+	return err
 }
 func readProxyNetwork(name string) (*proxyNetwork, error) {
 	b, e := runDocker("network", "inspect", name)
