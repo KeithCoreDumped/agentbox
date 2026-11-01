@@ -13,7 +13,6 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
-	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
 // DeviceRequest is Docker's GPU device authorization, read independently of labels.
@@ -72,7 +71,7 @@ var readGPUDriver = func() (string, error) {
 	return strings.TrimSpace(strings.SplitN(string(b), "\n", 2)[0]), nil
 }
 
-func driverPath(c Info) string { return filepath.Join(paths.RunDir(c.Name), "gpu-driver") }
+func driverPath(c Info) string { return filepath.Join(c.RunDir(), "gpu-driver") }
 
 func recordGPUDriver(c Info) {
 	if c.GPUState() != GPUAll {
@@ -113,7 +112,7 @@ func recoverGPUDriver(c *Info, w io.Writer) error {
 	if !c.Running() || GPUDriverState(*c) != "driver changed; container restart required" {
 		return nil
 	}
-	held, err := heldExecLocks(c.Name)
+	held, err := heldExecLocks(*c)
 	if err != nil {
 		return err
 	}
@@ -139,7 +138,7 @@ func recoverGPUDriver(c *Info, w io.Writer) error {
 			source = g.SnapshotSource
 		}
 	}
-	if err := writeRunMetadata(paths.RunDir(c.Name), c.Workspace(), c.Profile(), c.WorkspaceID(), image, c.Generation(), ver, source); err != nil {
+	if err := writeRunMetadata(c.RunDir(), c.Workspace(), c.Profile(), c.WorkspaceID(), image, c.Generation(), ver, source); err != nil {
 		return err
 	}
 	if err := startContainer(*c, w); err != nil {
@@ -150,7 +149,7 @@ func recoverGPUDriver(c *Info, w io.Writer) error {
 	}
 	c.State = "running"
 	refreshProxyInfo(c)
-	startReaper(c.Name, w)
+	startReaper(*c, w)
 	return nil
 }
 
@@ -194,7 +193,7 @@ func cleanGPUPlaceholders(c Info, o createOpts, w io.Writer) {
 }
 
 func gpuStartError(err error) error {
-	return fmt.Errorf("%w; host must install and configure NVIDIA Container Toolkit; or set `gpu = false` and run `agentbox upgrade`", err)
+	return fmt.Errorf("%w; host must install and configure NVIDIA Container Toolkit; or set `gpu = false` and run `agentbox grant apply`", err)
 }
 
 func hasNewMounts(old []LiveMount, g grants.Grant, root, runDir, home string) bool {

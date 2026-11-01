@@ -13,12 +13,13 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
-	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/release"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
-func TestUpgradeWritesGenerationRevision(t *testing.T) {
+// A same-epoch upgrade migrates in the existing container: the container ID
+// is kept and the applied revision is written.
+func TestUpgradeSameEpochKeepsContainer(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	fakeReaper(t)
@@ -26,7 +27,8 @@ func TestUpgradeWritesGenerationRevision(t *testing.T) {
 	id := workspace.ID(root, "default")
 	startEnsureDocker(t, id, root)
 	setImageVersion(t, 2)
-	if _, _, err := Ensure(root, "default", testPublishedImage, io.Discard); err != nil {
+	old, _, err := Ensure(root, "default", testPublishedImage, io.Discard)
+	if err != nil {
 		t.Fatal(err)
 	}
 	st, err := envstate.Load(id)
@@ -48,8 +50,12 @@ func TestUpgradeWritesGenerationRevision(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Upgrade(root, "default", testPublishedImage, UpgradeOptions{}, io.Discard); err != nil {
+	c, err := Upgrade(root, "default", testPublishedImage, Options{}, io.Discard)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if c.ID != old.ID {
+		t.Fatalf("same-epoch upgrade replaced the container: %s -> %s", old.ID, c.ID)
 	}
 	st, err = envstate.Load(id)
 	if err != nil {
@@ -116,7 +122,7 @@ func TestUpgradeRetryUsesStoredManifest(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Upgrade(root, "default", "img:tag", UpgradeOptions{Retry: true}, io.Discard); err != nil {
+	if _, err := Upgrade(root, "default", "img:tag", Options{}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	st, err = envstate.Load(id)
@@ -128,7 +134,7 @@ func TestUpgradeRetryUsesStoredManifest(t *testing.T) {
 	}
 }
 
-func TestRecreateRefusesOtherOperation(t *testing.T) {
+func TestApplyGrantRefusesOtherOperation(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	fakeReaper(t)
@@ -146,8 +152,8 @@ func TestRecreateRefusesOtherOperation(t *testing.T) {
 	if err := envstate.Save(id, st); err != nil {
 		t.Fatal(err)
 	}
-	_, err = Recreate(root, "default", "img:tag", io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "unfinished upgrade") {
+	_, err = ApplyGrant(root, "default", "img:tag", Options{Yes: true}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "unfinished upgrade") || !strings.Contains(err.Error(), "agentbox upgrade") {
 		t.Fatalf("err = %v", err)
 	}
 	st, err = envstate.Load(id)
@@ -159,165 +165,87 @@ func TestRecreateRefusesOtherOperation(t *testing.T) {
 	}
 }
 
-func TestRecreateResumesRecordedGeneration(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	fakeReaper(t)
-	root := "/Users/alice/src/demo-app"
-	id := workspace.ID(root, "default")
-	startEnsureDocker(t, id, root)
-	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	st, err := envstate.Load(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A failed creating attempt restarted the old generation (OldRunning);
-	// the resume must stop it again rather than leave it running.
-	old, err := Find(id)
-	if err != nil || old == nil || !old.Running() {
-		t.Fatalf("old = %+v, %v", old, err)
-	}
-	st.NextAlloc = 3
-	st.Operation = &envstate.Operation{
-		Kind:                envstate.OpRecreate,
-		Status:              envstate.StatusFailed,
-		Phase:               envstate.PhaseCreating,
-		SourceGeneration:    1,
-		CandidateGeneration: 2,
-		CandidateName:       workspace.GenerationName(root, "default", 2),
-		SnapshotImageID:     "sha256:snapshot1",
-		OldRunning:          true,
-	}
-	if err := envstate.Save(id, st); err != nil {
-		t.Fatal(err)
-	}
-	c, err := Recreate(root, "default", "img:tag", io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := workspace.GenerationName(root, "default", 2)
-	if c.Name != want {
-		t.Fatalf("name = %s, want resumed generation 2 (%s)", c.Name, want)
-	}
-	st, err = envstate.Load(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.ActiveGeneration != 2 || st.NextAlloc != 3 {
-		t.Fatalf("active=%d next=%d", st.ActiveGeneration, st.NextAlloc)
-	}
-	assertOldStopped(t, old.ID)
-}
-
-// assertOldStopped checks the resumed maintenance stopped the source
-// generation and left it stopped.
-func assertOldStopped(t *testing.T, oldID string) {
-	t.Helper()
-	calls, err := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(calls), "stop "+oldID+"\n") {
-		t.Fatalf("old generation %s was not stopped:\n%s", oldID, calls)
-	}
-	got, err := inspectByNameOrID(oldID)
-	if err != nil || got == nil {
-		t.Fatalf("inspect old = %+v, %v", got, err)
-	}
-	if got.Running() {
-		t.Fatalf("old generation %s left running after resume", oldID)
+// A replacement journal written by an earlier Agentbox version is settled
+// by upgrade: its never-activated new container is removed and the active
+// container is kept (and restarted when the journal recorded it running).
+func TestUpgradeSettlesLegacyReplacementJournal(t *testing.T) {
+	for _, kind := range []string{envstate.OpRecreate, envstate.OpRebuild, envstate.OpReset} {
+		t.Run(kind, func(t *testing.T) {
+			root, id, old := unifiedFixture(t)
+			// The earlier CLI created its candidate (cid2) under a
+			// generation-suffixed name.
+			legacyName := workspace.LegacyContainerName(root, "default") + "-g2"
+			dir := filepath.Dir(dockerBin)
+			tmpl, _ := os.ReadFile(filepath.Join(dir, "template.json"))
+			body := strings.NewReplacer("__CID__", "cid2", "__NAME__", legacyName, "__GEN__", "2", "__STATE__", "exited").Replace(string(tmpl))
+			os.WriteFile(filepath.Join(dir, "json", "cid2"), []byte(body), 0o644)
+			os.WriteFile(filepath.Join(dir, "names", legacyName), []byte("cid2"), 0o644)
+			f, _ := os.OpenFile(filepath.Join(dir, "ps"), os.O_APPEND|os.O_WRONLY, 0o644)
+			f.WriteString("cid2\n")
+			f.Close()
+			os.WriteFile(filepath.Join(dir, "seq"), []byte("2"), 0o644)
+			if err := Stop(old.ID); err != nil {
+				t.Fatal(err)
+			}
+			st, _ := envstate.Load(id)
+			st.NextAlloc = 3
+			st.Operation = &envstate.Operation{Kind: kind, Status: envstate.StatusFailed, Phase: envstate.PhaseCreating,
+				SourceGeneration: 1, CandidateGeneration: 2, CandidateID: "cid2", CandidateName: legacyName, OldRunning: true}
+			if err := envstate.Save(id, st); err != nil {
+				t.Fatal(err)
+			}
+			a := Evaluate(root, "default", "img:tag")
+			if !a.Blocked || !strings.Contains(a.Messages(), "earlier Agentbox version; run `agentbox upgrade`") || strings.Contains(a.Messages(), "recreate") || strings.Contains(a.Messages(), "rebuild") {
+				t.Fatalf("assessment %+v", a.Findings)
+			}
+			if _, err := ApplyGrant(root, "default", "img:tag", Options{Yes: true}, io.Discard); err == nil || !strings.Contains(err.Error(), "agentbox upgrade") {
+				t.Fatalf("grant apply over a legacy journal: %v", err)
+			}
+			c, err := Upgrade(root, "default", "img:tag", Options{}, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.ID != old.ID {
+				t.Fatalf("active container changed: %+v", c)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "json", "cid2")); !os.IsNotExist(err) {
+				t.Fatal("never-activated container kept")
+			}
+			got := onlyContainer(t, root, id)
+			if !got.Running() {
+				t.Fatal("active container not restarted")
+			}
+		})
 	}
 }
 
-// Resuming at Commit without a recorded snapshot must stop a running old
-// generation before committing it.
-func TestRecreateResumeAtCommitStopsOldBeforeCommit(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	fakeReaper(t)
-	root := "/Users/alice/src/demo-app"
-	id := workspace.ID(root, "default")
-	startEnsureDocker(t, id, root)
-	old, _, err := Ensure(root, "default", "img:tag", io.Discard)
+// A failed reset keeps the old container and resumes on the next reset.
+func TestResetFailureResumes(t *testing.T) {
+	root, id, old := unifiedFixture(t)
+	dir := filepath.Dir(dockerBin)
+	os.WriteFile(filepath.Join(dir, "fail-start-cid2"), nil, 0o600)
+	if _, err := Reset(root, "default", "img:tag", Options{Yes: true}, io.Discard); err == nil {
+		t.Fatal("injected start failure ignored")
+	}
+	st, _ := envstate.Load(id)
+	if st.Operation == nil || st.Operation.Command != "reset" || st.ContainerID != old.ID {
+		t.Fatalf("journal %+v", st.Operation)
+	}
+	if c, _ := inspectByNameOrID(old.ID); c == nil || !c.Running() {
+		t.Fatal("old container not kept running")
+	}
+	os.Remove(filepath.Join(dir, "fail-start-cid2"))
+	// Resuming needs no new confirmation: it was given when the reset began.
+	c, err := Reset(root, "default", "img:tag", Options{}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := envstate.Load(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st.NextAlloc = 3
-	st.Operation = &envstate.Operation{
-		Kind:                envstate.OpRecreate,
-		Status:              envstate.StatusFailed,
-		Phase:               envstate.PhaseCommit,
-		SourceGeneration:    1,
-		CandidateGeneration: 2,
-		CandidateName:       workspace.GenerationName(root, "default", 2),
-		OldRunning:          true,
-	}
-	if err := envstate.Save(id, st); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Recreate(root, "default", "img:tag", io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	assertOldStopped(t, old.ID)
-	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
-	s := string(calls)
-	stopAt := strings.LastIndex(s, "stop "+old.ID+"\n")
-	commitAt := strings.Index(s, "commit ")
-	if commitAt < 0 || stopAt < 0 || stopAt > commitAt {
-		t.Fatalf("want stop before commit:\n%s", s)
+	if got := onlyContainer(t, root, id); got.ID != c.ID || c.ID == old.ID {
+		t.Fatalf("resume %+v", c)
 	}
 }
 
-// A reset resumed at Creating (resumeRebuild) stops an old generation that a
-// failed attempt restarted.
-func TestResetResumeStopsRestartedOld(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	fakeReaper(t)
-	root := "/Users/alice/src/demo-app"
-	id := workspace.ID(root, "default")
-	startEnsureDocker(t, id, root)
-	old, _, err := Ensure(root, "default", "img:tag", io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st, err := envstate.Load(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	target := ImageVersion("img:tag")
-	st.NextAlloc = 3
-	st.Operation = &envstate.Operation{
-		Kind:                envstate.OpReset,
-		Status:              envstate.StatusFailed,
-		Phase:               envstate.PhaseCreating,
-		SourceGeneration:    1,
-		CandidateGeneration: 2,
-		CandidateName:       workspace.GenerationName(root, "default", 2),
-		OldRunning:          true,
-		TargetEpoch:         target.Epoch,
-		TargetRevision:      target.Revision,
-	}
-	if err := envstate.Save(id, st); err != nil {
-		t.Fatal(err)
-	}
-	c, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.Name != workspace.GenerationName(root, "default", 2) {
-		t.Fatalf("name = %s", c.Name)
-	}
-	assertOldStopped(t, old.ID)
-}
-
-func TestRecreateShadowRestoresStoppedContainer(t *testing.T) {
+func TestApplyGrantShadowCheckRestoresStoppedContainer(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	fakeReaper(t)
@@ -343,8 +271,9 @@ func TestRecreateShadowRestoresStoppedContainer(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(filepath.Dir(dockerBin), "exists-yes"), []byte("1"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err = Recreate(root, "default", "img:tag", io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "hide") {
+	_, err = ApplyGrant(root, "default", "img:tag", Options{}, io.Discard)
+	var need *ConfirmationRequiredError
+	if !errors.As(err, &need) || !strings.Contains(err.Error(), "hide") {
 		t.Fatalf("err = %v", err)
 	}
 	calls, err := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
@@ -372,7 +301,6 @@ func TestEnsureRewritesMetadataFromState(t *testing.T) {
 	fakeReaper(t)
 	root := "/Users/alice/src/demo-app"
 	id := workspace.ID(root, "default")
-	name := workspace.GenerationName(root, "default", 1)
 	startEnsureDocker(t, id, root)
 	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
 		t.Fatal(err)
@@ -395,7 +323,7 @@ func TestEnsureRewritesMetadataFromState(t *testing.T) {
 	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	meta, err := os.ReadFile(filepath.Join(paths.RunDir(name), "container.json"))
+	meta, err := os.ReadFile(filepath.Join(c.RunDir(), "container.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +349,7 @@ func TestUpgradeRejectsInvalidGrantBeforeMaintenance(t *testing.T) {
 	if err := os.WriteFile(path, []byte("workspace = \""+root+"\"\nuv = \"invalid\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard); err == nil || !strings.Contains(err.Error(), "workspace grant") {
+	if _, err := Upgrade(root, "default", "img:tag", Options{}, io.Discard); err == nil || !strings.Contains(err.Error(), "workspace grant") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -433,17 +361,16 @@ func TestMaintenanceRejectsProxyGrantWithoutConfig(t *testing.T) {
 		name string
 		run  func(root string) error
 	}{
-		{"recreate", func(root string) error { _, err := Recreate(root, "default", "img:tag", io.Discard); return err }},
+		{"grant apply", func(root string) error {
+			_, err := ApplyGrant(root, "default", "img:tag", Options{Yes: true}, io.Discard)
+			return err
+		}},
 		{"reset", func(root string) error {
-			_, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard)
+			_, err := Reset(root, "default", "img:tag", Options{Yes: true}, io.Discard)
 			return err
 		}},
 		{"upgrade", func(root string) error {
-			_, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard)
-			return err
-		}},
-		{"rebuild", func(root string) error {
-			_, err := Upgrade(root, "default", "img:tag", UpgradeOptions{Rebuild: true}, io.Discard)
+			_, err := Upgrade(root, "default", "img:tag", Options{Yes: true}, io.Discard)
 			return err
 		}},
 	} {
@@ -511,15 +438,15 @@ func TestStatusInvalidGrantDoesNotSuggestUpgrade(t *testing.T) {
 			}
 			st, _ := envstate.Load(id)
 			a := EvaluateExisting(root, "default", "img:tag", c, st)
-			if !a.Blocked || !strings.Contains(a.Messages(), tc.want) || !strings.Contains(a.Messages(), "agentbox config check") {
+			if !a.Blocked || !strings.Contains(a.Messages(), tc.want) || !strings.Contains(a.Messages(), "agentbox grant check") {
 				t.Fatalf("findings = %+v", a.Findings)
 			}
 			for _, f := range a.Findings {
-				if strings.Contains(f.Message, "agentbox upgrade") || strings.Contains(f.Message, "agentbox reset") {
+				if strings.Contains(f.Message, "agentbox upgrade") || strings.Contains(f.Message, "agentbox reset") || strings.Contains(f.Message, "agentbox grant apply") {
 					t.Fatalf("suggests maintenance that must fail: %q", f.Message)
 				}
 			}
-			if a.Upgrade || a.Rebuild {
+			if a.Upgrade || a.Rebuild || a.GrantApply {
 				t.Fatalf("upgrade notice requested: %+v", a)
 			}
 		})

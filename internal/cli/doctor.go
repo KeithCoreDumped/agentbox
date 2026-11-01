@@ -870,7 +870,7 @@ func (d *doctor) toolLayer(cfg config.Config) {
 			}
 			s := *uvState
 			if !c.UVCacheMountValid {
-				d.fail("%s uv: invalid cache mount; run agentbox upgrade --rebuild", c.Name)
+				d.fail("%s uv: invalid cache mount; run `agentbox grant apply`", c.Name)
 			}
 			d.uvPython(c)
 			if s.Active {
@@ -1009,7 +1009,7 @@ func (d *doctor) hostTools(uvGranted []string) {
 		host := doctorHostTool(name)
 		if host == "" {
 			if name == "uv" && len(uvGranted) > 0 {
-				d.fail("host uv not found but %s use grant uv = true; install uv on the host, or remove uv = true and run `agentbox upgrade`", strings.Join(uvGranted, ", "))
+				d.fail("host uv not found but %s use grant uv = true; install uv on the host, or remove uv = true and run `agentbox grant apply`", strings.Join(uvGranted, ", "))
 				continue
 			}
 			d.info("host %s not installed (optional): unavailable in managed sessions and not downloaded; agents may install it in the container (%s)", name, published)

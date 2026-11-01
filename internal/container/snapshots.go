@@ -3,35 +3,53 @@ package container
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
+	"github.com/KeithCoreDumped/agentbox/internal/flatten"
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
-// Image labels written by Commit. Other labels (workspace ID, managed,
-// generation) are inherited from the committed container.
+// Image labels written by Commit and by flattening. Other labels
+// (workspace ID, managed, ...) are inherited from the committed container.
 const (
 	labelSnapshotMark      = "io.agentbox.snapshot"
 	labelSnapshotOperation = "io.agentbox.operation"
+	// labelSnapshotFlattened carries the operation token on the flattened
+	// image so a resumed replacement adopts the image an interrupted load
+	// produced.
+	labelSnapshotFlattened = "io.agentbox.flattened"
+	// labelBaseLayers records how many leading layers belong to the base
+	// image, so a later flatten works even if the base tag was removed.
+	labelBaseLayers = "io.agentbox.base-layers"
 )
 
-// snapshotScan is the result of classifying a workspace's snapshots.
-// Undetermined snapshots are kept because some state file that could
-// reference them cannot be read; Reason names the first such file.
-type snapshotScan struct {
-	Orphans      []string
-	Undetermined int
-	Reason       string
+// SnapshotRepo is the repository of the per-workspace snapshot tag.
+const SnapshotRepo = "agentbox-snapshot"
+
+// SnapshotTag is the display tag of a workspace's saved container changes:
+// agentbox-snapshot:<id12>.
+func SnapshotTag(workspaceID string) string {
+	short := workspaceID
+	if len(short) > 12 {
+		short = short[:12]
+	}
+	return SnapshotRepo + ":" + short
 }
 
 // workspaceSnapshots lists images marked by Agentbox's commit path for
-// one workspace, with their labels verified. Snapshots are untagged, so
-// --all is required: Docker 29 hides untagged images by default, and the
-// classic store hides a snapshot that a later commit was layered on.
+// one workspace, with their labels verified. Commit results are untagged,
+// so --all is required: Docker 29 hides untagged images by default, and
+// the classic store hides a snapshot that a later commit was layered on.
 func workspaceSnapshots(id string, filters ...string) ([]string, []map[string]string, error) {
 	args := []string{"image", "ls", "--all", "-q", "--no-trunc", "--filter", "label=" + labelSnapshotMark + "=true", "--filter", "label=" + LabelWorkspaceID + "=" + id}
 	for _, f := range filters {
@@ -62,60 +80,113 @@ func workspaceSnapshots(id string, filters ...string) ([]string, []map[string]st
 	return ids, all, nil
 }
 
-// orphanSnapshots discovers only images marked by Agentbox's commit path.
-// A live container, generation or operation anywhere can protect an image.
-func orphanSnapshots(id string) (snapshotScan, error) {
-	var scan snapshotScan
-	ids, labels, err := workspaceSnapshots(id)
+// snapshotProtected reports whether snap is still referenced by a live
+// container, by a state record or by an operation. token is the image's
+// operation label, matched against operations whose commit has not
+// recorded an image ID yet. When some state file cannot be read, the
+// snapshot is kept and unknown names the reason.
+func snapshotProtected(snap, token string) (protected bool, unknown string, err error) {
+	infos, err := List()
 	if err != nil {
-		return scan, err
+		return false, "", err
 	}
-	for i, snap := range ids {
-		protected, unknown, err := snapshotProtected(id, 0, snap, labels[i][labelSnapshotOperation])
-		if err != nil {
-			return scan, err
+	for _, c := range infos {
+		if c.Image == snap || c.ImageID == snap || c.SnapshotImage() == snap {
+			return true, "", nil
 		}
-		if unknown != "" {
-			scan.Undetermined++
-			if scan.Reason == "" {
-				scan.Reason = unknown
+	}
+	files, err := filepath.Glob(filepath.Join(paths.StateDir(), "environments", "*.json"))
+	if err != nil {
+		return false, "", err
+	}
+	for _, file := range files {
+		other := strings.TrimSuffix(filepath.Base(file), ".json")
+		// Another workspace may come from a newer CLI; read its references
+		// without migrating, and keep the snapshot when they cannot be read.
+		st, err := envstate.LoadReferences(other)
+		if err != nil {
+			if unknown == "" {
+				unknown = fmt.Sprintf("state %s cannot be read: %v", file, err)
 			}
 			continue
 		}
-		if !protected {
-			scan.Orphans = append(scan.Orphans, snap)
+		if st == nil {
+			continue
 		}
-	}
-	return scan, nil
-}
-
-// undeterminedNote explains snapshots kept because references are unknown.
-func (s snapshotScan) undeterminedNote() string {
-	if s.Undetermined == 0 {
-		return ""
-	}
-	return fmt.Sprintf("%d snapshots cannot be classified and are kept: %s", s.Undetermined, s.Reason)
-}
-
-func pruneOrphanSnapshots(id string, w io.Writer) error {
-	scan, err := orphanSnapshots(id)
-	if err != nil {
-		return err
-	}
-	for _, snap := range scan.Orphans {
-		if err := RemoveImage(snap); err != nil {
-			if dependentImageError(err) {
-				fmt.Fprintf(w, "agentbox: snapshot %s is a parent of a newer snapshot; kept\n", snap)
-				continue
+		for _, g := range st.Generations {
+			if g.SnapshotImageID == snap || g.BaseImageDigest == snap {
+				return true, "", nil
 			}
-			return fmt.Errorf("prune snapshot %s: %w; retry `agentbox prune`", snap, err)
 		}
-		fmt.Fprintf(w, "agentbox: pruned unreferenced snapshot %s\n", snap)
+		if op := st.Operation; op != nil && (op.SnapshotImageID == snap || op.CommitImageID == snap || op.TargetImage == snap || (token != "" && op.SnapshotToken == token)) {
+			return true, "", nil
+		}
 	}
-	if note := scan.undeterminedNote(); note != "" {
-		fmt.Fprintf(w, "agentbox: %s\n", note)
+	return unknown != "", unknown, nil
+}
+
+// dependentImageError reports the classic image store refusing to delete
+// an image that a later commit was layered on.
+func dependentImageError(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "dependent child images")
+}
+
+func noSuchImage(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no such image")
+}
+
+// pruneWorkspaceSnapshots removes this workspace's snapshot and commit
+// images that no container, state or operation references. Legacy
+// snapshot chains are removed child first: an image refused because a
+// child still exists is retried after the other removals. Failures are
+// warnings; the next replacement retries.
+func pruneWorkspaceSnapshots(id string, w io.Writer) {
+	ids, labels, err := workspaceSnapshots(id)
+	if err != nil {
+		fmt.Fprintf(w, "agentbox: warning: cannot list saved container images: %v\n", err)
+		return
 	}
-	return nil
+	var pending []string
+	for i, snap := range ids {
+		protected, unknown, err := snapshotProtected(snap, labels[i][labelSnapshotOperation])
+		if err != nil {
+			fmt.Fprintf(w, "agentbox: warning: %v\n", err)
+			return
+		}
+		if unknown != "" {
+			fmt.Fprintf(w, "agentbox: warning: keeping unreferenced image %s: %s\n", shortImageID(snap), unknown)
+			continue
+		}
+		if !protected {
+			pending = append(pending, snap)
+		}
+	}
+	for len(pending) > 0 {
+		var retry []string
+		for _, snap := range pending {
+			err := RemoveImage(snap)
+			switch {
+			case err == nil || noSuchImage(err):
+			case dependentImageError(err):
+				retry = append(retry, snap)
+			default:
+				fmt.Fprintf(w, "agentbox: warning: cannot remove old image %s: %v\n", shortImageID(snap), err)
+			}
+		}
+		if len(retry) == len(pending) {
+			fmt.Fprintf(w, "agentbox: warning: %d old images are still used by other images and were kept\n", len(retry))
+			return
+		}
+		pending = retry
+	}
+}
+
+func shortImageID(id string) string {
+	id = strings.TrimPrefix(id, "sha256:")
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
 }
 
 // newSnapshotToken returns a random operation token for Commit.
@@ -127,12 +198,12 @@ func newSnapshotToken() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-// commitSnapshot returns the snapshot of source for the in-flight
-// operation. The token is saved before docker commit and attached as a
-// label, so a resume after a crash mid-commit adopts the image the daemon
-// finished instead of committing a second one. Only the token is trusted:
-// the generation label also matches older snapshots of the same source.
-func commitSnapshot(id string, st *envstate.File, source string, progress io.Writer) (string, error) {
+// commitSnapshot returns the `docker commit` image of source for the
+// in-flight operation. The token is saved before docker commit and attached
+// as a label, so a resume after a crash mid-commit adopts the image the
+// daemon finished instead of committing a second one. docker commit pauses
+// a running container while it runs; the container is not stopped.
+func commitSnapshot(id string, st *envstate.File, source string) (string, error) {
 	op := st.Operation
 	if op.SnapshotToken != "" {
 		ids, labels, err := workspaceSnapshots(id, "label="+labelSnapshotOperation+"="+op.SnapshotToken)
@@ -140,8 +211,7 @@ func commitSnapshot(id string, st *envstate.File, source string, progress io.Wri
 			return "", err
 		}
 		for i, snap := range ids {
-			if labels[i][labelSnapshotOperation] == op.SnapshotToken {
-				fmt.Fprintf(progress, "agentbox: adopting snapshot %s from the interrupted commit\n", snap)
+			if labels[i][labelSnapshotOperation] == op.SnapshotToken && labels[i][labelSnapshotFlattened] == "" {
 				return snap, nil
 			}
 		}
@@ -155,17 +225,199 @@ func commitSnapshot(id string, st *envstate.File, source string, progress io.Wri
 			return "", err
 		}
 	}
-	fmt.Fprintln(progress, "agentbox: saving writable-layer snapshot (this may take several minutes)")
-	started := time.Now()
-	snap, err := Commit(source, op.SnapshotToken)
-	fmt.Fprintf(progress, "agentbox: snapshot phase took %s\n", time.Since(started).Round(time.Second))
-	return snap, err
+	return Commit(source, op.SnapshotToken)
 }
-func imageSize(id string) int64 {
-	out, err := runDocker("image", "inspect", "--format", "{{.Size}}", id)
-	if err != nil {
-		return 0
+
+// adoptFlattened finds the flattened image an interrupted load of this
+// operation produced.
+func adoptFlattened(id, token string) (string, error) {
+	if token == "" {
+		return "", nil
 	}
-	n, _ := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
-	return n
+	ids, labels, err := workspaceSnapshots(id, "label="+labelSnapshotFlattened+"="+token)
+	if err != nil {
+		return "", err
+	}
+	for i, snap := range ids {
+		if labels[i][labelSnapshotFlattened] == token {
+			return snap, nil
+		}
+	}
+	return "", nil
+}
+
+// imageRootFS returns an image's layer diff IDs.
+func imageRootFS(ref string) ([]string, error) {
+	out, err := runDocker("image", "inspect", "--format", "{{json .RootFS.Layers}}", ref)
+	if err != nil {
+		return nil, err
+	}
+	var layers []string
+	if err := json.Unmarshal(out, &layers); err != nil {
+		return nil, fmt.Errorf("parsing image layers: %w", err)
+	}
+	return layers, nil
+}
+
+// baseLayersOf resolves the base diff IDs of commitID: the base image's
+// RootFS when it is still present locally, else the base-layer count the
+// previous flatten recorded on the image.
+func baseLayersOf(commitID, baseImage string, commitLabels map[string]string) ([]string, error) {
+	committed, err := imageRootFS(commitID)
+	if err != nil {
+		return nil, err
+	}
+	if baseImage != "" {
+		if base, err := imageRootFS(baseImage); err == nil {
+			if len(base) >= len(committed) {
+				return nil, fmt.Errorf("saved image has no layers above base %s", baseImage)
+			}
+			for i := range base {
+				if committed[i] != base[i] {
+					return nil, fmt.Errorf("saved image does not start with the layers of base %s", baseImage)
+				}
+			}
+			return base, nil
+		}
+	}
+	if n, err := strconv.Atoi(commitLabels[labelBaseLayers]); err == nil && n > 0 && n < len(committed) {
+		return committed[:n], nil
+	}
+	return nil, fmt.Errorf("base image %s is not present locally and the saved image does not record its base layers; pull the base image and retry", baseImage)
+}
+
+// flattenImage turns the `docker commit` result into base + 1 layer and
+// loads it under tag, returning the loaded image ID. It is a variable so
+// tests can stub the docker save/load round trip.
+var flattenImage = func(commitID string, baseLayers []string, tag string, labels map[string]string) (string, error) {
+	res, err := flattenRoundTrip(commitID, baseLayers, tag, labels, false)
+	if errors.Is(err, errLoadRejected) {
+		// Stores that refuse an archive without the base layers (the
+		// containerd image store) need every layer in the archive.
+		res, err = flattenRoundTrip(commitID, baseLayers, tag, labels, true)
+	}
+	if err != nil {
+		return "", err
+	}
+	return res.ImageID, nil
+}
+
+var errLoadRejected = errors.New("docker load rejected the archive")
+
+func flattenRoundTrip(commitID string, baseLayers []string, tag string, labels map[string]string, includeBase bool) (flatten.Result, error) {
+	tmp, err := os.CreateTemp("", "agentbox-flatten-*.tar")
+	if err != nil {
+		return flatten.Result{}, err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	var stderr strings.Builder
+	save := exec.Command(dockerBin, "save", commitID)
+	save.Stderr = &stderr
+	stdout, err := save.StdoutPipe()
+	if err != nil {
+		return flatten.Result{}, err
+	}
+	if err := save.Start(); err != nil {
+		return flatten.Result{}, dockerError(err, "")
+	}
+	res, ferr := flatten.Flatten(stdout, tmp, flatten.Options{
+		BaseDiffIDs: baseLayers,
+		RepoTag:     tag,
+		Labels:      labels,
+		CreatedBy:   "agentbox: saved container changes",
+		IncludeBase: includeBase,
+	})
+	if ferr != nil {
+		_, _ = io.Copy(io.Discard, stdout)
+	}
+	if werr := save.Wait(); werr != nil {
+		return res, fmt.Errorf("docker save: %w", dockerError(werr, stderr.String()))
+	}
+	if ferr != nil {
+		return res, fmt.Errorf("saving container changes: %w", ferr)
+	}
+	if err := tmp.Close(); err != nil {
+		return res, err
+	}
+	if _, err := runDocker("load", "-q", "-i", tmp.Name()); err != nil {
+		if !includeBase {
+			return res, fmt.Errorf("%w: %v", errLoadRejected, err)
+		}
+		return res, fmt.Errorf("loading saved container changes: %w", err)
+	}
+	if got := ImageDigest(tag); got != res.ImageID {
+		return res, fmt.Errorf("loaded image %s is %s, want %s", tag, got, res.ImageID)
+	}
+	return res, nil
+}
+
+// saveContainerChanges commits source and flattens the result to base + 1
+// layer tagged SnapshotTag(id); it returns the new image ID. Interrupted
+// attempts are adopted through the operation token.
+func saveContainerChanges(id string, st *envstate.File, source Info, progress io.Writer) (string, error) {
+	op := st.Operation
+	if snap, err := adoptFlattened(id, op.SnapshotToken); err != nil {
+		return "", err
+	} else if snap != "" {
+		return snap, nil
+	}
+	started := time.Now()
+	if op.CommitImageID != "" {
+		if ok, err := ImagePresent(op.CommitImageID); err != nil {
+			return "", err
+		} else if !ok {
+			op.CommitImageID = ""
+		}
+	}
+	if op.CommitImageID == "" {
+		commitID, err := commitSnapshot(id, st, source.ID)
+		if err != nil {
+			return "", err
+		}
+		op.CommitImageID = commitID
+		if err := envstate.Save(id, st); err != nil {
+			return "", err
+		}
+	}
+	commitLabels, err := ImageLabels(op.CommitImageID)
+	if err != nil {
+		return "", err
+	}
+	base := st.BaseImageDigest
+	if base == "" {
+		base = st.BaseImage
+	}
+	baseLayers, err := baseLayersOf(op.CommitImageID, base, commitLabels)
+	if err != nil {
+		return "", err
+	}
+	fmt.Fprintf(progress, "agentbox: saving container changes (base %s + 1 layer)\n", displayImage(st.BaseImage))
+	labels := map[string]string{
+		labelSnapshotFlattened: op.SnapshotToken,
+		labelSnapshotOperation: "",
+		labelBaseLayers:        strconv.Itoa(len(baseLayers)),
+	}
+	snap, err := flattenImage(op.CommitImageID, baseLayers, SnapshotTag(id), labels)
+	if err != nil {
+		return "", err
+	}
+	if d := time.Since(started); d >= 10*time.Second {
+		fmt.Fprintf(progress, "agentbox: container changes saved (%s)\n", d.Round(time.Second))
+	}
+	return snap, nil
+}
+
+// displayImage shortens an image reference to its final path element.
+func displayImage(ref string) string {
+	if ref == "" {
+		return "the base image"
+	}
+	if strings.HasPrefix(ref, "sha256:") {
+		return shortImageID(ref)
+	}
+	if i := strings.LastIndexByte(ref, '/'); i >= 0 {
+		return ref[i+1:]
+	}
+	return ref
 }

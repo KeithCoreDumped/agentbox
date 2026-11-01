@@ -52,11 +52,11 @@ func FindCondaPrefix(recorded string) (string, error) {
 		p := filepath.Clean(recorded)
 		if canonical := condaPrefix(filepath.Join(p, "condabin", "conda")); canonical != "" {
 			if canonical != p {
-				return "", fmt.Errorf("host conda prefix %s resolves to %s; rebuild with the canonical prefix", p, canonical)
+				return "", fmt.Errorf("host conda prefix %s resolves to %s; run `agentbox grant apply` to record the canonical prefix", p, canonical)
 			}
 			return p, nil
 		}
-		return "", fmt.Errorf("host conda %s recorded by this container was not found; restore it, or remove `conda = true` from the workspace grant, run `agentbox upgrade --rebuild`, then re-add the grant and run `agentbox upgrade --rebuild` again", p)
+		return "", fmt.Errorf("host conda %s recorded by this container was not found; restore it, or run `agentbox grant apply` to record the current host conda", p)
 	}
 	var candidates []string
 	if p := os.Getenv("CONDA_EXE"); p != "" {
@@ -225,9 +225,9 @@ func CompareConda(recorded *CondaInfo) ([]string, error) {
 	for _, m := range recorded.Mounts {
 		live, e := identity(m.Path)
 		if e != nil {
-			changed = append(changed, "conda mount missing: "+m.Path+"; rebuild the container")
+			changed = append(changed, "conda mount missing: "+m.Path+"; run `agentbox grant apply`")
 		} else if live != m {
-			changed = append(changed, "conda mount changed: "+m.Path+"; rebuild the container")
+			changed = append(changed, "conda mount changed: "+m.Path+"; run `agentbox grant apply`")
 		}
 	}
 	return changed, nil

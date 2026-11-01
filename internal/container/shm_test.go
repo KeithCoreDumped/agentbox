@@ -12,7 +12,6 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
-	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
 func TestSharedMemoryContract(t *testing.T) {
@@ -56,10 +55,10 @@ func TestShmLifecycle(t *testing.T) {
 		if err := os.WriteFile(grants.FilePath(root, "default"), []byte(fmt.Sprintf("workspace=%q\n%s\n", root, tc.grant)), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if a := Evaluate(root, "default", "img:tag"); !a.Recreate {
-			t.Fatalf("grant %q did not request rebuild: %+v", tc.grant, a)
+		if a := Evaluate(root, "default", "img:tag"); !a.GrantApply {
+			t.Fatalf("grant %q did not request grant apply: %+v", tc.grant, a)
 		}
-		next, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard)
+		next, err := applyGrant(root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -79,7 +78,7 @@ func TestShmLifecycle(t *testing.T) {
 	}
 	o.BaseImage = c.Labels[LabelImage]
 	o.BaseDigest = c.Labels[LabelImageDigest]
-	o.RunDir = paths.RunDir(c.Name)
+	o.RunDir = c.RunDir()
 	small := int64(64 << 20)
 	c.ShmSize = &small
 	if err := validateCandidate(*c, o); !isShmError(err) {
@@ -110,7 +109,7 @@ func TestShmCandidateCleanupRetry(t *testing.T) {
 			}
 			o.BaseImage = c.Labels[LabelImage]
 			o.BaseDigest = c.Labels[LabelImageDigest]
-			o.RunDir = paths.RunDir(c.Name)
+			o.RunDir = c.RunDir()
 			file := filepath.Join(filepath.Dir(dockerBin), "json", c.ID)
 			data, e := os.ReadFile(file)
 			if e != nil {
@@ -126,8 +125,8 @@ func TestShmCandidateCleanupRetry(t *testing.T) {
 			if e = os.WriteFile(file, data, 0600); e != nil {
 				t.Fatal(e)
 			}
-			if a := Evaluate(root, "default", "img:tag"); a.Recreate {
-				t.Fatal("shared memory drift requested automatic recreation")
+			if a := Evaluate(root, "default", "img:tag"); a.GrantApply {
+				t.Fatal("shared memory drift requested automatic replacement")
 			}
 			st, e := envstate.Load(id)
 			if e != nil {

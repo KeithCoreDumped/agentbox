@@ -6,6 +6,7 @@ package paths
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 )
 
 func home() string {
@@ -93,21 +94,36 @@ const (
 	GuestFilesDir     = GuestRunDir + "/" + GuestFilesDirName
 )
 
-// RunDir is StateDir()/run/<container>, the host directory bind-mounted
-// at GuestRunDir. It carries container.json, reaper.lock, and the exec/
-// and files/ subdirectories.
+// RunDir is StateDir()/run/<container>, the run directory layout used by
+// containers created before plan 261102-container-replacement. Only
+// legacy containers (without a run-serial label) still use it.
 func RunDir(container string) string {
 	return filepath.Join(StateDir(), "run", container)
 }
 
-// RunExecDir is RunDir(container)/exec, bind-mounted at GuestExecDir.
-func RunExecDir(container string) string {
-	return filepath.Join(RunDir(container), GuestExecDirName)
+// WorkspaceRunDir is StateDir()/run/<id12>/<serial>, the host directory
+// bind-mounted at GuestRunDir. It carries container.json, reaper.lock, and
+// the exec/ and files/ subdirectories. serial is an internal counter
+// recorded in the environment state, so renaming a container never moves
+// its bind source.
+func WorkspaceRunDir(id12 string, serial int) string {
+	return filepath.Join(StateDir(), "run", id12, strconv.Itoa(serial))
 }
 
-// RunFilesDir is RunDir(container)/files, bind-mounted at GuestFilesDir.
-func RunFilesDir(container string) string {
-	return filepath.Join(RunDir(container), GuestFilesDirName)
+// WorkspaceRunRoot is StateDir()/run/<id12>, the parent of every run
+// directory of one workspace.
+func WorkspaceRunRoot(id12 string) string {
+	return filepath.Join(StateDir(), "run", id12)
+}
+
+// RunExecDir is runDir/exec, bind-mounted at GuestExecDir.
+func RunExecDir(runDir string) string {
+	return filepath.Join(runDir, GuestExecDirName)
+}
+
+// RunFilesDir is runDir/files, bind-mounted at GuestFilesDir.
+func RunFilesDir(runDir string) string {
+	return filepath.Join(runDir, GuestFilesDirName)
 }
 
 // LogFile is StateDir()/logs/agentbox.jsonl (design 04 §4).

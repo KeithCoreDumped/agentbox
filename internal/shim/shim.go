@@ -238,7 +238,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	var releaseExec func()
 	c, created, err := container.EnsureHeldRegister(root, profile, cfg.Image.Ref(), os.Stderr, func(c *container.Info) error {
 		var err error
-		releaseExec, err = session.LockExec(c.Name, execID)
+		releaseExec, err = session.LockExec(c.RunDir(), execID)
 		return err
 	})
 	if releaseExec != nil {
@@ -353,7 +353,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 
 	// Auxiliary config files: snapshot on the host, manifest for the
 	// in-container installer (design 02 §8.4). Applies to both CLIs.
-	runDir := paths.RunDir(c.Name)
+	runDir := c.RunDir()
 	var install, remove []string
 	var optionalMissing []string
 	requiredAux := false
@@ -542,7 +542,7 @@ func uvHostMissing(c container.Info, entries map[string]tools.Entry) string {
 	if c.Labels[uvcache.Label] != "true" || entries["uv"].Problem != tools.ProblemHostMissing {
 		return ""
 	}
-	return uvHostMissingPrefix + "workspace grant uv = true but the host has no uv; uv and the shared cache are unavailable in this container. Install uv on the host, or remove uv = true and run `agentbox upgrade`"
+	return uvHostMissingPrefix + "workspace grant uv = true but the host has no uv; uv and the shared cache are unavailable in this container. Install uv on the host, or remove uv = true and run `agentbox grant apply`"
 }
 
 func collectNotices(c container.Info, cfg config.Config, dropped []string, settingsSkipped bool, warnings []string) []logging.Notice {
@@ -550,7 +550,7 @@ func collectNotices(c container.Info, cfg config.Config, dropped []string, setti
 	add := func(code, message string) { out = append(out, logging.Notice{Code: code, Message: message}) }
 	st, _ := envstate.Load(c.WorkspaceID())
 	a := container.EvaluateExisting(c.Workspace(), c.Profile(), cfg.Image.Ref(), &c, st)
-	if a.Upgrade {
+	if a.Pending() {
 		add("upgrade", a.UpgradeHint())
 	}
 	for _, name := range dropped {

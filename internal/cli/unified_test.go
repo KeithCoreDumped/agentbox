@@ -68,9 +68,9 @@ func TestUnifiedAllContinuesAfterFailure(t *testing.T) {
 	}
 	var visited []string
 	var out bytes.Buffer
-	code, handled := runAll([]string{"--all", "--allow-shadow"}, &out, &out, func(args []string, _ io.Writer, _ io.Writer) int {
+	code, handled := runAll([]string{"--all", "--yes"}, &out, &out, func(args []string, _ io.Writer, _ io.Writer) int {
 		visited = append(visited, args[len(args)-1])
-		if args[0] != "--allow-shadow" {
+		if args[0] != "--yes" {
 			t.Fatal("lost flags")
 		}
 		if len(visited) == 1 {
@@ -116,7 +116,7 @@ func TestRmClearsStateOfExternallyRemovedContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errb bytes.Buffer
-	if code := Run([]string{"status", root}, &out, &errb); code != 1 || !strings.Contains(out.String(), "run `agentbox rm`") {
+	if code := Run([]string{"status", root}, &out, &errb); code != 1 || !strings.Contains(out.String(), "Run `agentbox reset`") {
 		t.Fatalf("status exit %d:\n%s%s", code, out.String(), errb.String())
 	}
 	out.Reset()

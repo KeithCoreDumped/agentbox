@@ -314,7 +314,7 @@ func setupManaged(t *testing.T, h *helperEnv) (ws, canonical, id, name, stubDir 
 		t.Fatal(err)
 	}
 	id = workspace.ID(canonical, "default")
-	name = workspace.GenerationName(canonical, "default", 1)
+	name = workspace.ContainerName(canonical, "default")
 
 	// Register the workspace.
 	stateDir := filepath.Join(h.home, "state", "agentbox")
@@ -636,7 +636,7 @@ func TestManagedGrokSession(t *testing.T) {
 		t.Errorf("docker exec forwarded GROK_HOME:\n%s", got)
 	}
 	matches, err := filepath.Glob(filepath.Join(
-		h.home, "state", "agentbox", "run", name, "exec", "*.grok-config.toml"))
+		h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "exec", "*.grok-config.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -762,7 +762,7 @@ func TestManagedClaudeSettingsProjection(t *testing.T) {
 	}
 	// The projection file must be removed once the session ends.
 	matches, err := filepath.Glob(filepath.Join(
-		h.home, "state", "agentbox", "run", name, "exec", "*.claude-settings.json"))
+		h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "exec", "*.claude-settings.json"))
 	if err != nil || len(matches) != 0 {
 		t.Fatalf("settings file not cleaned up: %v (err %v)", matches, err)
 	}
@@ -801,7 +801,7 @@ func TestManagedClaudeSettingsCallerWins(t *testing.T) {
 		t.Fatalf("caller's --settings must pass through untouched:\n%s", execArgs)
 	}
 	matches, err := filepath.Glob(filepath.Join(
-		h.home, "state", "agentbox", "run", name, "exec", "*.claude-settings.json"))
+		h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "exec", "*.claude-settings.json"))
 	if err != nil || len(matches) != 0 {
 		t.Fatalf("projection file must not be written when caller yields: %v (err %v)", matches, err)
 	}
@@ -838,7 +838,7 @@ func TestManagedClaudeSettingsBadJSONBlocks(t *testing.T) {
 		t.Fatal("docker exec ran despite invalid settings")
 	}
 	matches, err := filepath.Glob(filepath.Join(
-		h.home, "state", "agentbox", "run", name, "exec", "*.claude-settings.json"))
+		h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "exec", "*.claude-settings.json"))
 	if err != nil || len(matches) != 0 {
 		t.Fatalf("projection file written from bad JSON: %v (err %v)", matches, err)
 	}
@@ -943,7 +943,7 @@ func TestManagedAuxFilesDelivered(t *testing.T) {
 	if code != 0 || !strings.Contains(stdout, "in-container") {
 		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
 	}
-	runDir := filepath.Join(h.home, "state", "agentbox", "run", name)
+	runDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1")
 	if matches, err := filepath.Glob(filepath.Join(runDir, "files", "snapshots", "*")); err != nil || len(matches) != 0 {
 		t.Fatalf("per-exec snapshots not cleaned up: %v (err %v)", matches, err)
 	}
@@ -993,7 +993,7 @@ func TestManagedAuxRemoveConfirmed(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
 	ws, _, _, name, stubDir := setupManaged(t, &h)
 	hostFile := writeAuxConfig(t, &h)
-	runDir := filepath.Join(h.home, "state", "agentbox", "run", name)
+	runDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1")
 
 	if _, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"}); code != 0 {
 		t.Fatalf("first session: exit %d, stderr %s", code, stderr)
@@ -1028,7 +1028,7 @@ func TestManagedAuxOldWrapperKeepsMarker(t *testing.T) {
 	if _, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"}); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
-	runDir := filepath.Join(h.home, "state", "agentbox", "run", name)
+	runDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1")
 	t.Setenv("XDG_STATE_HOME", filepath.Join(h.home, "state"))
 	st, err := envstate.Load(id)
 	if err != nil {
@@ -1146,7 +1146,7 @@ exit 0
 	if err != nil {
 		t.Fatal(err)
 	}
-	runDir := filepath.Join(h.home, "state", "agentbox", "run", name, "exec")
+	runDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "exec")
 	capture := `    "$cat" "` + runDir + `"/*.claude-settings.json > "$dir/settings"` + "\n" + `    echo "$@" > "$dir/execargs"`
 	patched := strings.Replace(string(stub), `    echo "$@" > "$dir/execargs"`, capture, 1)
 	if err := os.WriteFile(filepath.Join(stubDir, "docker"), []byte(patched), 0o755); err != nil {

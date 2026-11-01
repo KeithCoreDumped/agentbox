@@ -5,6 +5,7 @@ package container
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -45,62 +46,110 @@ func canonicalTempDir(t *testing.T) string {
 	}
 	return dir
 }
-func TestUnifiedResetAndPrune(t *testing.T) {
-	root, id, old := unifiedFixture(t)
-	c, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard)
+
+// applyGrant runs grant apply accepting every confirmation.
+func applyGrant(root string) (*Info, error) {
+	res, err := ApplyGrant(root, "default", "img:tag", Options{Yes: true}, io.Discard)
+	if err != nil {
+		return nil, err
+	}
+	return res.Container, nil
+}
+
+func writeGrantFile(t *testing.T, root, body string) {
+	t.Helper()
+	path := grants.FilePath(root, "default")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("workspace = "+strconv.Quote(root)+"\n"+body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mountGrant(paths ...string) string {
+	var b strings.Builder
+	for _, p := range paths {
+		b.WriteString("[[mount]]\npath = " + strconv.Quote(p) + "\nmode = \"ro\"\n")
+	}
+	return b.String()
+}
+
+func readCalls(t *testing.T) string {
+	t.Helper()
+	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
+	return string(calls)
+}
+
+func clearCalls(t *testing.T) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(filepath.Dir(dockerBin), "calls"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// onlyContainer asserts the workspace has exactly one container, the
+// active one, named <project>-<id12>, and one state record.
+func onlyContainer(t *testing.T, root, id string) *Info {
+	t.Helper()
+	infos, err := ListWorkspace(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.ID == old.ID || c.HomeID() != old.HomeID() {
-		t.Fatalf("reset failed to retain HOME and replace layer: %+v", c)
-	}
 	st, _ := envstate.Load(id)
-	if len(st.Generations) != 2 || st.ActiveGeneration != 2 {
-		t.Fatalf("reset state %+v", st)
+	if len(infos) != 1 || st == nil || len(st.Generations) != 1 || st.Operation != nil || !infos[0].SameID(st.ContainerID) {
+		t.Fatalf("want exactly one active container: %d containers, state %+v", len(infos), st)
 	}
-	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
-	if strings.Contains(string(calls), "commit ") {
-		t.Fatal("reset committed the writable layer")
+	if want := workspace.ContainerName(root, "default"); infos[0].Name != want {
+		t.Fatalf("container name %s, want %s", infos[0].Name, want)
 	}
-	if err := Prune(root, "default", 0, 2, io.Discard); err == nil {
-		t.Fatal("pruned active generation")
-	}
-	if err := Prune(root, "default", 0, 1, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	st, _ = envstate.Load(id)
-	if len(st.Generations) != 1 || st.ActiveGeneration != 2 {
-		t.Fatalf("prune state %+v", st)
-	}
+	return &infos[0]
 }
-func TestUnifiedPruneKeepsNewestAndProtectsOperation(t *testing.T) {
-	root, id, _ := unifiedFixture(t)
-	for i := 0; i < 3; i++ {
-		if _, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard); err != nil {
-			t.Fatal(err)
+
+func TestResetDiscardsWritableLayerAfterConfirmation(t *testing.T) {
+	root, id, old := unifiedFixture(t)
+	clearCalls(t)
+	// Non-interactive without --yes: refused before anything changes.
+	_, err := Reset(root, "default", "img:tag", Options{}, io.Discard)
+	var need *ConfirmationRequiredError
+	if !errors.As(err, &need) || need.Prompt.Kind != "reset" {
+		t.Fatalf("reset without confirmation = %v", err)
+	}
+	declined := Options{Confirm: func(Prompt) (bool, error) { return false, nil }}
+	if _, err := Reset(root, "default", "img:tag", declined, io.Discard); !errors.Is(err, ErrDeclined) {
+		t.Fatalf("declined reset = %v", err)
+	}
+	for _, line := range strings.Split(readCalls(t), "\n") {
+		if strings.HasPrefix(line, "create ") || strings.HasPrefix(line, "rm ") || strings.HasPrefix(line, "commit ") {
+			t.Fatalf("unconfirmed reset changed Docker: %s", line)
 		}
 	}
-	st, _ := envstate.Load(id)
-	st.Operation = &envstate.Operation{Kind: envstate.OpUpgrade, Status: envstate.StatusFailed, SourceGeneration: 1}
-	if err := envstate.Save(id, st); err != nil {
+	if st, _ := envstate.Load(id); st.Operation != nil || st.ContainerID != old.ID {
+		t.Fatalf("unconfirmed reset changed state: %+v", st)
+	}
+	c, err := Reset(root, "default", "img:tag", Options{Yes: true}, io.Discard)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Prune(root, "default", 0, 1, io.Discard); err == nil {
-		t.Fatal("pruned while upgrade pending")
+	if c.ID == old.ID || c.HomeID() != old.HomeID() || c.SnapshotImage() != "" {
+		t.Fatalf("reset did not create a clean container with the same HOME: %+v", c)
 	}
-	st.Operation = nil
-	envstate.Save(id, st)
-	if err := Prune(root, "default", 1, 0, io.Discard); err != nil {
-		t.Fatal(err)
+	got := onlyContainer(t, root, id)
+	if got.ID != c.ID {
+		t.Fatalf("active %s, want %s", got.ID, c.ID)
 	}
-	st, _ = envstate.Load(id)
-	if len(st.Generations) != 2 {
-		t.Fatalf("keep retained %d generations", len(st.Generations))
+	calls := readCalls(t)
+	if strings.Contains(calls, "commit ") || !strings.Contains(calls, "rm -f "+old.ID) {
+		t.Fatalf("reset calls:\n%s", calls)
 	}
-	if _, ok := st.Generation(3); !ok {
-		t.Fatal("did not keep newest retained generation")
+	if _, err := os.Stat(old.RunDir()); !os.IsNotExist(err) {
+		t.Fatalf("old run dir kept: %v", err)
+	}
+	if c.RunDir() == old.RunDir() || !strings.HasPrefix(c.RunDir(), paths.WorkspaceRunRoot(id[:12])) {
+		t.Fatalf("run dir %s (old %s)", c.RunDir(), old.RunDir())
 	}
 }
+
 func TestUnifiedBusyMaintenanceDoesNotTouchContainers(t *testing.T) {
 	root, id, _ := unifiedFixture(t)
 	unlock, err := LockSession(id)
@@ -110,14 +159,14 @@ func TestUnifiedBusyMaintenanceDoesNotTouchContainers(t *testing.T) {
 	defer unlock()
 	callfile := filepath.Join(filepath.Dir(dockerBin), "calls")
 	before, _ := os.ReadFile(callfile)
-	if _, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard); err != ErrActiveExec {
+	if _, err := Reset(root, "default", "img:tag", Options{Yes: true}, io.Discard); err != ErrActiveExec {
 		t.Fatalf("reset busy: %v", err)
 	}
-	if _, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard); err != ErrActiveExec {
+	if _, err := Upgrade(root, "default", "img:tag", Options{Yes: true}, io.Discard); err != ErrActiveExec {
 		t.Fatalf("upgrade busy: %v", err)
 	}
-	if err := Prune(root, "default", 0, 0, io.Discard); err != ErrActiveExec {
-		t.Fatalf("prune busy: %v", err)
+	if _, err := ApplyGrant(root, "default", "img:tag", Options{Yes: true}, io.Discard); err != ErrActiveExec {
+		t.Fatalf("grant apply busy: %v", err)
 	}
 	after, _ := os.ReadFile(callfile)
 	if !bytes.Equal(before, after) {
@@ -133,7 +182,7 @@ func TestUnifiedEvaluationIsReadOnly(t *testing.T) {
 	callfile := filepath.Join(filepath.Dir(dockerBin), "calls")
 	os.WriteFile(callfile, nil, 0600)
 	a := Evaluate(root, "default", "img:tag")
-	if a.Blocked || a.Recreate {
+	if a.Blocked || a.GrantApply || a.Migrate {
 		t.Fatalf("current environment: %+v", a)
 	}
 	after, _ := os.ReadFile(paths.EnvStateFile(id))
@@ -154,7 +203,7 @@ func TestUnifiedMetadataMigratesBeforeMissingImage(t *testing.T) {
 	old, _ := json.Marshal(st)
 	os.WriteFile(paths.EnvStateFile(id), old, 0600)
 	fakeDocker(t, "#!/bin/sh\necho 'Error: No such image' >&2\nexit 1\n")
-	if _, err := Upgrade(root, "default", "absent", UpgradeOptions{}, io.Discard); err == nil || !strings.Contains(err.Error(), "agentbox image pull") {
+	if _, err := Upgrade(root, "default", "absent", Options{}, io.Discard); err == nil || !strings.Contains(err.Error(), "agentbox upgrade") {
 		t.Fatalf("missing image: %v", err)
 	}
 	migrated, err := envstate.Load(id)
@@ -172,14 +221,15 @@ func TestUnifiedFutureProtocolRefusesWrites(t *testing.T) {
 	st.HelperProtocol = auxfiles.ProtocolVersion + 1
 	envstate.Save(id, st)
 	before, _ := os.ReadFile(paths.EnvStateFile(id))
-	if _, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard); err == nil {
+	if _, err := Upgrade(root, "default", "img:tag", Options{Yes: true}, io.Discard); err == nil {
 		t.Fatal("upgrade accepted newer protocol")
 	}
-	if _, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard); err == nil {
+	if _, err := Reset(root, "default", "img:tag", Options{Yes: true}, io.Discard); err == nil {
 		t.Fatal("reset accepted newer protocol")
 	}
-	if err := Prune(root, "default", 0, 0, io.Discard); err == nil {
-		t.Fatal("prune accepted newer protocol")
+	writeGrantFile(t, root, mountGrant(canonicalTempDir(t)))
+	if _, err := ApplyGrant(root, "default", "img:tag", Options{Yes: true}, io.Discard); err == nil {
+		t.Fatal("grant apply accepted newer protocol")
 	}
 	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err == nil {
 		t.Fatal("session accepted newer protocol")
@@ -189,29 +239,163 @@ func TestUnifiedFutureProtocolRefusesWrites(t *testing.T) {
 		t.Fatal("downgraded CLI wrote state")
 	}
 }
-func TestUnifiedUpgradeCreationParametersPreservesLayer(t *testing.T) {
+
+// grant apply saves the writable layer as base + 1 layer, creates the new
+// container under a temporary name, removes the old one and renames the
+// new one; upgrade does not apply grant changes.
+func TestApplyGrantReplacesContainerKeepingWritableLayer(t *testing.T) {
 	root, id, old := unifiedFixture(t)
 	mount := canonicalTempDir(t)
-	gpath := grants.FilePath(root, "default")
-	os.MkdirAll(filepath.Dir(gpath), 0700)
-	os.WriteFile(gpath, []byte("workspace = "+strconv.Quote(root)+"\n[[mount]]\npath = "+strconv.Quote(mount)+"\nmode = \"ro\"\n"), 0600)
+	writeGrantFile(t, root, mountGrant(mount))
 	a := Evaluate(root, "default", "img:tag")
-	if !a.Recreate {
-		t.Fatal("grant change not planned")
+	if !a.GrantApply || !strings.Contains(findingsText(a), "agentbox grant apply") || strings.Contains(findingsText(a), "agentbox upgrade") {
+		t.Fatalf("grant change not reported for grant apply: %+v", a.Findings)
 	}
-	c, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard)
+	if c, err := Upgrade(root, "default", "img:tag", Options{}, io.Discard); err != nil || c.ID != old.ID {
+		t.Fatalf("upgrade applied the grant: %v %+v", err, c)
+	}
+	clearCalls(t)
+	var out bytes.Buffer
+	res, err := ApplyGrant(root, "default", "img:tag", Options{Yes: true}, &out)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.ID == old.ID || c.SnapshotImage() == "" {
-		t.Fatal("grant upgrade did not use snapshot")
+	c := res.Container
+	if !res.Replaced || c.ID == old.ID || c.SnapshotImage() != "sha256:flat1" || c.Image != "sha256:flat1" {
+		t.Fatalf("grant apply did not create from the flattened snapshot: %+v", c)
+	}
+	onlyContainer(t, root, id)
+	calls := readCalls(t)
+	commit := strings.Index(calls, "commit ")
+	flat := strings.Index(calls, "flatten sha256:snapshot1 base=1 tag="+SnapshotTag(id))
+	create := strings.Index(calls, "create --name "+workspace.CandidateName(root, "default"))
+	rm := strings.Index(calls, "rm -f "+old.ID)
+	rename := strings.Index(calls, "rename ")
+	if commit < 0 || flat < commit || create < flat || rm < create || rename < rm {
+		t.Fatalf("replacement order wrong:\n%s", calls)
+	}
+	for _, line := range strings.Split(calls, "\n") {
+		if strings.HasPrefix(line, "stop "+old.ID) {
+			t.Fatalf("old container was stopped before the new one was ready:\n%s", calls)
+		}
+	}
+	text := out.String()
+	for _, want := range []string{"applying grant ", "1 mount added", "saving container changes (base img:tag + 1 layer)", "creating new container " + old.Name, "removing old container", "grant applied"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("output lacks %q:\n%s", want, text)
+		}
+	}
+	for _, banned := range []string{"recreat", "rebuil", "generation"} {
+		if strings.Contains(strings.ToLower(text), banned) {
+			t.Fatalf("output mentions %q:\n%s", banned, text)
+		}
+	}
+	if a := Evaluate(root, "default", "img:tag"); a.GrantApply {
+		t.Fatalf("creation parameters still differ: %+v", a.Findings)
+	}
+	// Nothing left to apply: no Docker changes.
+	clearCalls(t)
+	res, err = ApplyGrant(root, "default", "img:tag", Options{}, io.Discard)
+	if err != nil || res.Replaced || strings.Contains(readCalls(t), "commit ") {
+		t.Fatalf("second grant apply: %v %+v\n%s", err, res, readCalls(t))
+	}
+}
+
+// Only session-level keys changed: the container is left alone.
+func TestApplyGrantPermissionOnlyKeepsContainer(t *testing.T) {
+	root, _, old := unifiedFixture(t)
+	writeGrantFile(t, root, "permission = \"ask\"\n")
+	clearCalls(t)
+	res, err := ApplyGrant(root, "default", "img:tag", Options{}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Replaced || res.Container.ID != old.ID || strings.Contains(readCalls(t), "create ") {
+		t.Fatalf("permission change replaced the container: %+v\n%s", res, readCalls(t))
+	}
+}
+
+func TestApplyGrantNotCreated(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	id := workspace.ID(root, "default")
+	startEnsureDocker(t, id, root)
+	var out bytes.Buffer
+	res, err := ApplyGrant(root, "default", "img:tag", Options{}, &out)
+	if err != nil || !res.NotCreated || res.Container != nil || !strings.Contains(out.String(), "applies when the container is created") {
+		t.Fatalf("not created: %+v %v\n%s", res, err, out.String())
+	}
+}
+
+// Failures keep the old container running and the journal; rerunning the
+// same command resumes.
+func TestApplyGrantFailureResumes(t *testing.T) {
+	for _, tc := range []struct{ name, flag, phase string }{
+		{"commit", "fail-commit", envstate.PhaseCommit},
+		{"flatten", "fail-flatten", envstate.PhaseCommit},
+		{"creating", "fail-start-" + "cid2", envstate.PhaseCreating},
+		{"rename", "fail-rename", envstate.PhaseSwitching},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, id, old := unifiedFixture(t)
+			writeGrantFile(t, root, mountGrant(canonicalTempDir(t)))
+			dir := filepath.Dir(dockerBin)
+			os.WriteFile(filepath.Join(dir, tc.flag), nil, 0o600)
+			if _, err := applyGrant(root); err == nil {
+				t.Fatal("injected failure ignored")
+			}
+			st, _ := envstate.Load(id)
+			if st.Operation == nil || st.Operation.Kind != envstate.OpReplace || st.Operation.Command != "grant apply" || st.Operation.Status != envstate.StatusFailed || st.Operation.Phase != tc.phase {
+				t.Fatalf("journal %+v", st.Operation)
+			}
+			if tc.phase != envstate.PhaseSwitching {
+				if c, err := inspectByNameOrID(old.ID); err != nil || c == nil || !c.Running() || st.ContainerID != old.ID {
+					t.Fatalf("old container not kept running: %+v %v", c, err)
+				}
+			}
+			a := Evaluate(root, "default", "img:tag")
+			if !a.Blocked || !strings.Contains(a.Messages(), "agentbox grant apply") {
+				t.Fatalf("assessment %+v", a.Findings)
+			}
+			if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err == nil || !strings.Contains(err.Error(), "agentbox grant apply") {
+				t.Fatalf("session during failed grant apply: %v", err)
+			}
+			if _, err := Upgrade(root, "default", "img:tag", Options{Yes: true}, io.Discard); err == nil {
+				t.Fatal("upgrade overwrote the grant apply journal")
+			}
+			os.Remove(filepath.Join(dir, tc.flag))
+			c, err := applyGrant(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := onlyContainer(t, root, id)
+			if got.ID != c.ID || c.SnapshotImage() == "" {
+				t.Fatalf("resume result %+v", c)
+			}
+		})
+	}
+}
+
+func TestApplyGrantShadowNeedsConfirmation(t *testing.T) {
+	root, id, old := unifiedFixture(t)
+	dir := filepath.Dir(dockerBin)
+	mount := canonicalTempDir(t)
+	writeGrantFile(t, root, "[[mount]]\npath = "+strconv.Quote(mount)+"\n")
+	os.WriteFile(filepath.Join(dir, "exists-yes"), nil, 0600)
+	_, err := ApplyGrant(root, "default", "img:tag", Options{}, io.Discard)
+	var need *ConfirmationRequiredError
+	if !errors.As(err, &need) || need.Prompt.Kind != "shadow" || len(need.Prompt.Items) != 1 || !strings.Contains(need.Prompt.Items[0], mount) || need.Prompt.Question != "Continue?" {
+		t.Fatalf("shadow without confirmation: %v", err)
 	}
 	st, _ := envstate.Load(id)
-	if len(st.Generations) != 2 {
-		t.Fatal("old generation not retained")
+	if len(st.Generations) != 1 || st.Operation != nil || st.ContainerID != old.ID {
+		t.Fatal("unconfirmed shadow changed state")
 	}
-	if a := Evaluate(root, "default", "img:tag"); a.Recreate {
-		t.Fatalf("creation parameters still differ: %+v", a)
+	asked := 0
+	opts := Options{Confirm: func(p Prompt) (bool, error) { asked++; return p.Kind == "shadow", nil }}
+	if _, err := ApplyGrant(root, "default", "img:tag", opts, io.Discard); err != nil || asked != 1 {
+		t.Fatalf("confirmed shadow: %v (asked %d)", err, asked)
 	}
 }
 
@@ -221,7 +405,7 @@ func TestUnifiedHelperFailureIsRecoverable(t *testing.T) {
 	st.HelperProtocol = 1
 	envstate.Save(id, st)
 	// The stub cannot copy a binary: failure must preserve its helper operation.
-	if _, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard); err == nil {
+	if _, err := Upgrade(root, "default", "img:tag", Options{}, io.Discard); err == nil {
 		t.Fatal("empty helper copy succeeded")
 	}
 	st, _ = envstate.Load(id)
@@ -234,7 +418,7 @@ func TestUnifiedHelperFailureIsRecoverable(t *testing.T) {
 	// Model successful installation followed by interruption before clearing the operation.
 	st.HelperProtocol = auxfiles.ProtocolVersion
 	envstate.Save(id, st)
-	if _, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard); err != nil {
+	if _, err := Upgrade(root, "default", "img:tag", Options{}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	st, _ = envstate.Load(id)
@@ -242,45 +426,40 @@ func TestUnifiedHelperFailureIsRecoverable(t *testing.T) {
 		t.Fatal("helper retry did not clear operation")
 	}
 }
-func TestUnifiedEpochRequiresExplicitRebuild(t *testing.T) {
+
+// Across epochs upgrade discards the writable layer, so it asks first.
+func TestCrossEpochUpgradeAsksBeforeDiscarding(t *testing.T) {
 	root, id, old := unifiedFixture(t)
 	dir := filepath.Dir(dockerBin)
 	os.WriteFile(filepath.Join(dir, "image-labels.json"), []byte(`{"io.agentbox.helper-protocol":"5","io.agentbox.compat-epoch":"2","io.agentbox.revision":"1"}`), 0600)
 	if err := cacheRelease(testPublishedImage, &release.Manifest{SchemaVersion: 1, CompatEpoch: 2, Revision: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Upgrade(root, "default", testPublishedImage, UpgradeOptions{}, io.Discard); err == nil || !strings.Contains(err.Error(), "--rebuild") {
-		t.Fatalf("implicit epoch rebuild: %v", err)
+	if a := Evaluate(root, "default", testPublishedImage); !a.Upgrade || !a.Rebuild || strings.Contains(findingsText(a), "--rebuild") {
+		t.Fatalf("assessment %+v", a.Findings)
 	}
-	c, err := Upgrade(root, "default", testPublishedImage, UpgradeOptions{Rebuild: true}, io.Discard)
+	_, err := Upgrade(root, "default", testPublishedImage, Options{}, io.Discard)
+	var need *ConfirmationRequiredError
+	if !errors.As(err, &need) || need.Prompt.Kind != "cross-epoch" || !strings.Contains(need.Prompt.Summary, "creates a new system environment") {
+		t.Fatalf("implicit cross-epoch upgrade: %v", err)
+	}
+	if st, _ := envstate.Load(id); st.Operation != nil || st.ContainerID != old.ID {
+		t.Fatalf("unconfirmed upgrade changed state: %+v", st)
+	}
+	c, err := Upgrade(root, "default", testPublishedImage, Options{Yes: true}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.ID == old.ID || c.SnapshotImage() != "" {
-		t.Fatal("epoch rebuild merged old writable layer")
+		t.Fatal("cross-epoch upgrade merged the old writable layer")
 	}
+	onlyContainer(t, root, id)
 	st, _ := envstate.Load(id)
-	if len(st.Generations) != 2 || st.CompatEpoch != 2 {
+	if st.CompatEpoch != 2 || st.BaseImage != testPublishedImage {
 		t.Fatalf("epoch state %+v", st)
 	}
-}
-func TestUnifiedShadowRequiresExplicitOption(t *testing.T) {
-	root, id, _ := unifiedFixture(t)
-	dir := filepath.Dir(dockerBin)
-	mount := canonicalTempDir(t)
-	path := grants.FilePath(root, "default")
-	os.MkdirAll(filepath.Dir(path), 0700)
-	os.WriteFile(path, []byte("workspace = "+strconv.Quote(root)+"\n[[mount]]\npath = "+strconv.Quote(mount)+"\n"), 0600)
-	os.WriteFile(filepath.Join(dir, "exists-yes"), nil, 0600)
-	if _, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard); err == nil || !strings.Contains(err.Error(), "--allow-shadow") {
-		t.Fatalf("implicit shadow allowed: %v", err)
-	}
-	st, _ := envstate.Load(id)
-	if len(st.Generations) != 1 || st.Operation != nil {
-		t.Fatal("shadow rejection allocated a generation")
-	}
-	if _, err := Upgrade(root, "default", "img:tag", UpgradeOptions{AllowShadow: true}, io.Discard); err != nil {
-		t.Fatal(err)
+	if strings.Contains(readCalls(t), "commit ") {
+		t.Fatal("cross-epoch upgrade committed the writable layer")
 	}
 }
 func TestUnifiedFutureSchemaRefusesWrites(t *testing.T) {
@@ -289,14 +468,14 @@ func TestUnifiedFutureSchemaRefusesWrites(t *testing.T) {
 	st.SchemaVersion = envstate.SchemaVersion + 1
 	before, _ := json.Marshal(st)
 	os.WriteFile(paths.EnvStateFile(id), before, 0600)
-	if _, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard); err == nil {
+	if _, err := Upgrade(root, "default", "img:tag", Options{Yes: true}, io.Discard); err == nil {
 		t.Fatal("future schema upgrade allowed")
 	}
-	if _, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard); err == nil {
+	if _, err := Reset(root, "default", "img:tag", Options{Yes: true}, io.Discard); err == nil {
 		t.Fatal("future schema reset allowed")
 	}
-	if err := Prune(root, "default", 0, 0, io.Discard); err == nil {
-		t.Fatal("future schema prune allowed")
+	if _, err := ApplyGrant(root, "default", "img:tag", Options{Yes: true}, io.Discard); err == nil {
+		t.Fatal("future schema grant apply allowed")
 	}
 	if a := Evaluate(root, "default", "img:tag"); !a.Blocked || !strings.Contains(a.Messages(), "newer Agentbox CLI") {
 		t.Fatalf("future schema assessment: %+v", a)
@@ -307,79 +486,50 @@ func TestUnifiedFutureSchemaRefusesWrites(t *testing.T) {
 	}
 }
 
-func TestUnifiedPruneFailureCanRetry(t *testing.T) {
+// After a replacement only images still referenced survive: the previous
+// snapshot goes, the new one and other workspaces' references stay.
+func TestReplacementPrunesUnreferencedSnapshots(t *testing.T) {
 	root, id, _ := unifiedFixture(t)
-	if _, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard); err != nil {
+	writeGrantFile(t, root, mountGrant(canonicalTempDir(t)))
+	if _, err := applyGrant(root); err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Dir(dockerBin)
-	body, _ := os.ReadFile(dockerBin)
-	body = bytes.Replace(body, []byte("  rm)\n"), []byte("  rm)\n    [ -f \"$dir/fail-remove\" ] && { echo remove-failed >&2; exit 1; }\n"), 1)
-	os.WriteFile(dockerBin, body, 0755)
-	os.WriteFile(filepath.Join(dir, "fail-remove"), nil, 0600)
-	if err := Prune(root, "default", 0, 1, io.Discard); err == nil {
-		t.Fatal("remove failure ignored")
-	}
-	st, _ := envstate.Load(id)
-	if st.Operation == nil || st.Operation.Kind != envstate.OpRemove || st.Operation.Status != envstate.StatusFailed {
-		t.Fatalf("prune journal %+v", st.Operation)
-	}
-	if _, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard); err == nil || !strings.Contains(err.Error(), "agentbox prune --generation 1") {
-		t.Fatalf("reset overwrote prune operation: %v", err)
-	}
-	os.Remove(filepath.Join(dir, "fail-remove"))
-	if err := Prune(root, "default", 0, 1, io.Discard); err != nil {
+	// Another workspace's interrupted operation references sha256:other.
+	envstate.Save("other", &envstate.File{Operation: &envstate.Operation{Kind: envstate.OpReplace, Status: envstate.StatusFailed, SnapshotImageID: "sha256:other"}})
+	fakeSnapshots(t, id, map[string]string{"sha256:flat1": "", "sha256:flat2": "", "sha256:other": ""})
+	writeGrantFile(t, root, mountGrant(canonicalTempDir(t), canonicalTempDir(t)))
+	clearCalls(t)
+	c, err := applyGrant(root)
+	if err != nil {
 		t.Fatal(err)
 	}
-	st, _ = envstate.Load(id)
-	if st.Operation != nil || len(st.Generations) != 1 {
-		t.Fatal("prune retry did not finish")
+	if c.SnapshotImage() != "sha256:flat2" {
+		t.Fatalf("snapshot %s", c.SnapshotImage())
 	}
-}
-func TestUnifiedSnapshotDependenciesAreProtected(t *testing.T) {
-	root, id, _ := unifiedFixture(t)
-	if _, err := Recreate(root, "default", "img:tag", io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	// Another workspace's interrupted operation references generation 2's snapshot.
-	other := &envstate.File{Operation: &envstate.Operation{Kind: envstate.OpUpgrade, Status: envstate.StatusFailed, SnapshotImageID: "sha256:snapshot1"}}
-	envstate.Save("other", other)
-	callfile := filepath.Join(filepath.Dir(dockerBin), "calls")
-	os.WriteFile(callfile, nil, 0600)
-	if err := Prune(root, "default", 0, 2, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	calls, _ := os.ReadFile(callfile)
-	if strings.Contains(string(calls), "image rm sha256:snapshot1") {
-		t.Fatal("deleted snapshot referenced by another operation")
-	}
-	st, _ := envstate.Load(id)
-	if _, ok := st.Generation(2); ok {
-		t.Fatal("container was not pruned")
+	calls := readCalls(t)
+	if !strings.Contains(calls, "image rm sha256:flat1") || strings.Contains(calls, "image rm sha256:flat2") || strings.Contains(calls, "image rm sha256:other") {
+		t.Fatalf("pruned the wrong images:\n%s", calls)
 	}
 }
 
 // Real Docker reports the HOME volume as Mode "z"; a freshly created
-// container must not look like it needs a recreate, and upgrade must not
-// snapshot it.
+// container must not look like it needs grant apply, and upgrade must not
+// save it.
 func TestUnifiedFreshContainerConverges(t *testing.T) {
 	root, id, c := unifiedFixture(t)
 	st, _ := envstate.Load(id)
-	if a := EvaluateExisting(root, "default", "img:tag", c, st); a.Recreate || a.Upgrade {
+	if a := EvaluateExisting(root, "default", "img:tag", c, st); a.GrantApply || a.Upgrade {
 		t.Fatalf("fresh container reports pending changes: %+v", a.Findings)
 	}
 	callfile := filepath.Join(filepath.Dir(dockerBin), "calls")
 	os.WriteFile(callfile, nil, 0o600)
-	got, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard)
+	got, err := Upgrade(root, "default", "img:tag", Options{}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	calls, _ := os.ReadFile(callfile)
 	if strings.Contains(string(calls), "commit ") || got.ID != c.ID {
-		t.Fatalf("upgrade recreated a current container: id %s -> %s\n%s", c.ID, got.ID, calls)
+		t.Fatalf("upgrade replaced a current container: id %s -> %s\n%s", c.ID, got.ID, calls)
 	}
 }
 
@@ -416,9 +566,9 @@ func TestLiveModeNormalizesDockerMode(t *testing.T) {
 }
 
 // Another workspace still on schema 1 (or from a newer CLI) must not
-// make prune fail; its references are honoured or the snapshot is kept.
+// make pruning fail; its references are honoured or the snapshot is kept.
 func TestSnapshotProtectedReadsOtherWorkspaceSchemas(t *testing.T) {
-	_, id, _ := unifiedFixture(t)
+	unifiedFixture(t)
 	// No live container references the snapshot.
 	os.WriteFile(filepath.Join(filepath.Dir(dockerBin), "ps"), nil, 0o600)
 	for _, tc := range []struct {
@@ -429,47 +579,41 @@ func TestSnapshotProtectedReadsOtherWorkspaceSchemas(t *testing.T) {
 		{`{"schemaVersion":1,"generations":{"1":{"snapshotImageId":"sha256:snap"}}}`, true, false},
 		{`{"schemaVersion":1,"generations":{"1":{"snapshotImageId":"sha256:else"}}}`, false, false},
 		{`{"schemaVersion":2,"generations":{"1":{"snapshotImageId":"sha256:snap"}}}`, true, false},
+		{`{"schemaVersion":4,"operation":{"kind":"replace","commitImageId":"sha256:snap"}}`, true, false},
 		{`{"schemaVersion":99}`, true, true},
 	} {
 		if err := os.WriteFile(paths.EnvStateFile("other"), []byte(tc.other), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		got, unknown, err := snapshotProtected(id, 2, "sha256:snap", "")
+		got, unknown, err := snapshotProtected("sha256:snap", "")
 		if err != nil || got != tc.protected || (unknown != "") != tc.unknown {
 			t.Errorf("%s: protected = %v, %q, %v; want %v", tc.other, got, unknown, err, tc.protected)
 		}
 	}
 }
 
-// The classic image store refuses to delete a snapshot with child
-// images; prune keeps it and completes instead of failing forever.
-func TestUnifiedPruneKeepsParentSnapshot(t *testing.T) {
-	root, id, _ := unifiedFixture(t)
-	if _, err := Recreate(root, "default", "img:tag", io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard); err != nil {
-		t.Fatal(err)
-	}
+// The classic image store refuses to delete an image with child images;
+// pruning retries child first and gives up with a warning, not an error.
+func TestPruneKeepsImagesWithChildren(t *testing.T) {
+	_, id, _ := unifiedFixture(t)
+	os.WriteFile(filepath.Join(filepath.Dir(dockerBin), "ps"), nil, 0o600)
+	fakeSnapshots(t, id, map[string]string{"sha256:parent": "", "sha256:child": ""})
 	os.WriteFile(filepath.Join(filepath.Dir(dockerBin), "rmi-dependent"), nil, 0o600)
 	var out bytes.Buffer
-	if err := Prune(root, "default", 0, 2, &out); err != nil {
-		t.Fatal(err)
-	}
-	st, _ := envstate.Load(id)
-	if st.Operation != nil {
-		t.Fatalf("prune left an operation: %+v", st.Operation)
-	}
-	if _, ok := st.Generation(2); ok || !strings.Contains(out.String(), "kept") {
-		t.Fatalf("generation not pruned or snapshot not reported kept:\n%s", out.String())
+	pruneWorkspaceSnapshots(id, &out)
+	if !strings.Contains(out.String(), "2 old images are still used by other images and were kept") {
+		t.Fatalf("output:\n%s", out.String())
 	}
 }
 
-func TestUpgradeHintNamesRequiredFlag(t *testing.T) {
+func TestUpgradeHintNamesOneCommand(t *testing.T) {
 	if h := (Assessment{Upgrade: true}).UpgradeHint(); !strings.HasSuffix(h, "run `agentbox upgrade`") {
 		t.Errorf("hint = %q", h)
 	}
-	if h := (Assessment{Upgrade: true, Rebuild: true}).UpgradeHint(); !strings.Contains(h, "agentbox upgrade --rebuild") {
+	if h := (Assessment{GrantApply: true}).UpgradeHint(); !strings.HasSuffix(h, "run `agentbox grant apply`") {
+		t.Errorf("grant hint = %q", h)
+	}
+	if h := (Assessment{Upgrade: true, Rebuild: true}).UpgradeHint(); strings.Contains(h, "--rebuild") {
 		t.Errorf("rebuild hint = %q", h)
 	}
 }

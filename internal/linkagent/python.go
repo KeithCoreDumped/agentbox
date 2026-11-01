@@ -84,19 +84,19 @@ func PythonEnv(environ []string) []string {
 // CheckPythonConfig is the admission check for one container's request.
 func CheckPythonConfig(p PythonConfig) error {
 	if p.Dir == "" {
-		return errors.New("this container does not mount the host uv-managed Python directory; run `agentbox upgrade --rebuild`")
+		return errors.New("this container does not mount the host uv-managed Python directory; run `agentbox grant apply`")
 	}
 	if p.Problem != "" {
 		return errors.New(p.Problem)
 	}
 	if p.HostDir != p.Dir {
-		return fmt.Errorf("host uv python dir is now %s but this container mounts %s; run `agentbox upgrade --rebuild`", p.HostDir, p.Dir)
+		return fmt.Errorf("host uv python dir is now %s but this container mounts %s; run `agentbox grant apply`", p.HostDir, p.Dir)
 	}
 	if !filepath.IsAbs(p.UV) {
 		return errors.New("host uv is unavailable")
 	}
 	if fi, err := os.Stat(p.Dir); err != nil || !fi.IsDir() {
-		return fmt.Errorf("host uv python dir %s is missing; run `agentbox upgrade --rebuild`", p.Dir)
+		return fmt.Errorf("host uv python dir %s is missing; restore it or run `agentbox grant apply`", p.Dir)
 	}
 	return nil
 }

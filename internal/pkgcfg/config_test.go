@@ -215,7 +215,7 @@ func TestCondaDetectionConfigurationAndReplacement(t *testing.T) {
 	if e = os.Remove(exe); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = DetectConda(prefix); e == nil || !strings.Contains(e.Error(), "agentbox upgrade --rebuild") {
+	if _, e = DetectConda(prefix); e == nil || !strings.Contains(e.Error(), "agentbox grant apply") {
 		t.Fatal(e)
 	}
 }

@@ -137,7 +137,7 @@ func TestUVGrantChangesRequireRecreate(t *testing.T) {
 		t.Fatal(e)
 	}
 	a := EvaluateExisting(root, "default", "img:tag", c, nil)
-	if !a.Recreate {
+	if !a.GrantApply {
 		t.Fatalf("uv grant did not require rebuild: %+v", a)
 	}
 	c.Labels[LabelGrantsDigest] = grants.Digest(grants.Grant{UV: true})
@@ -145,7 +145,7 @@ func TestUVGrantChangesRequireRecreate(t *testing.T) {
 		t.Fatal(e)
 	}
 	a = EvaluateExisting(root, "default", "img:tag", c, nil)
-	if !a.Recreate {
+	if !a.GrantApply {
 		t.Fatalf("revocation did not require rebuild: %+v", a)
 	}
 }
@@ -387,7 +387,7 @@ func TestUVPythonFindingsAndExpectedMount(t *testing.T) {
 
 	stubUVPython(t, py, nil)
 	f := UVPythonFindings(*c)
-	if len(f) != 1 || f[0].Blocked || !strings.Contains(f[0].Message, "--rebuild") {
+	if len(f) != 1 || f[0].Blocked || !strings.Contains(f[0].Message, "agentbox grant apply") {
 		t.Fatalf("container without label: %+v", f)
 	}
 	c.Labels[uvcache.PythonLabel] = py
@@ -395,7 +395,7 @@ func TestUVPythonFindingsAndExpectedMount(t *testing.T) {
 	c.live = append(c.live, LiveMount{Type: "bind", Source: py, Destination: py, Mode: "ro"})
 	// py is not uv's default for the container HOME: a container without the
 	// variable (created before agentbox set it) is told to rebuild.
-	if f = UVPythonFindings(*c); len(f) != 1 || f[0].Blocked || !strings.Contains(f[0].Message, "UV_PYTHON_INSTALL_DIR") || !strings.Contains(f[0].Message, "--rebuild") {
+	if f = UVPythonFindings(*c); len(f) != 1 || f[0].Blocked || !strings.Contains(f[0].Message, "UV_PYTHON_INSTALL_DIR") || !strings.Contains(f[0].Message, "agentbox grant apply") {
 		t.Fatalf("non-default dir without env: %+v", f)
 	}
 	_, home, err := platform.HostUser()
@@ -406,15 +406,15 @@ func TestUVPythonFindingsAndExpectedMount(t *testing.T) {
 	if f = UVPythonFindings(*c); len(f) != 0 {
 		t.Fatalf("matching dir: %+v", f)
 	}
-	if a := EvaluateExisting(root, "default", "img:tag", c, nil); a.Recreate {
+	if a := EvaluateExisting(root, "default", "img:tag", c, nil); a.GrantApply {
 		t.Fatalf("recorded python mount forced recreate: %+v", a)
 	}
-	// A changed host value is only a --rebuild suggestion, never an implicit recreate.
+	// A changed host value is only a grant apply suggestion, never an implicit replacement.
 	stubUVPython(t, "/opt/other", nil)
-	if f = UVPythonFindings(*c); len(f) != 1 || f[0].Blocked || !strings.Contains(f[0].Message, "/opt/other") || !strings.Contains(f[0].Message, "--rebuild") {
+	if f = UVPythonFindings(*c); len(f) != 1 || f[0].Blocked || !strings.Contains(f[0].Message, "/opt/other") || !strings.Contains(f[0].Message, "agentbox grant apply") {
 		t.Fatalf("mismatch: %+v", f)
 	}
-	if a := EvaluateExisting(root, "default", "img:tag", c, nil); a.Recreate {
+	if a := EvaluateExisting(root, "default", "img:tag", c, nil); a.GrantApply {
 		t.Fatalf("host python dir change forced recreate: %+v", a)
 	}
 	if !newUVPythonMount(*c, g) {
@@ -426,7 +426,7 @@ func TestUVPythonFindingsAndExpectedMount(t *testing.T) {
 	}
 	os.RemoveAll(py)
 	f = UVPythonFindings(*c)
-	if len(f) == 0 || !f[0].Blocked || !strings.Contains(f[0].Message, "--rebuild") {
+	if len(f) == 0 || !f[0].Blocked || !strings.Contains(f[0].Message, "agentbox grant apply") {
 		t.Fatalf("missing source: %+v", f)
 	}
 	h := t.TempDir()
@@ -443,7 +443,7 @@ func TestUVPythonFindingsAndExpectedMount(t *testing.T) {
 		t.Fatal("non-default dir not reported")
 	}
 	stale := Info{Labels: map[string]string{uvcache.Label: "true", uvcache.PythonLabel: "/h/.local/share/uv/python"}, Env: []string{"HOME=/h", "UV_PYTHON_INSTALL_DIR=/opt/py"}}
-	if f := uvPythonEnvFinding(stale, "/h/.local/share/uv/python"); len(f) != 1 || !strings.Contains(f[0].Message, "--rebuild") {
+	if f := uvPythonEnvFinding(stale, "/h/.local/share/uv/python"); len(f) != 1 || !strings.Contains(f[0].Message, "agentbox grant apply") {
 		t.Fatalf("stale UV_PYTHON_INSTALL_DIR with default dir: %+v", f)
 	}
 	stale.Env = []string{"HOME=/h"}

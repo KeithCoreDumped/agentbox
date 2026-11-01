@@ -60,6 +60,10 @@ const (
 	LabelEpoch        = "agentbox.compat-epoch"
 	LabelRevision     = "agentbox.revision"
 	LabelSnapshot     = "agentbox.snapshot-image"
+	// LabelRunSerial is the internal serial of the container's run
+	// directory StateDir()/run/<id12>/<serial>. Containers without it use
+	// the legacy run/<container name> layout and are migrated by upgrade.
+	LabelRunSerial = "agentbox.run-serial"
 
 	SchemaV2 = "2"
 )
@@ -93,6 +97,7 @@ type Info struct {
 	// UVCacheMountValid records Docker's readonly parent/rslave/writable-child contract.
 	UVCacheMountValid bool
 	StartedAt         string
+	Created           string
 	Networks          map[string]string
 	ID                string
 	ImageID           string
@@ -177,6 +182,21 @@ func (i Info) SameID(id string) bool {
 	return i.ID == id || strings.HasPrefix(i.ID, id) || strings.HasPrefix(id, i.ID)
 }
 
+// RunDir is the host directory bind-mounted at /run/agentbox. It is
+// derived from labels, never from the container name, so a rename during
+// replacement does not move it.
+func (i Info) RunDir() string {
+	if n, err := strconv.Atoi(i.Labels[LabelRunSerial]); err == nil && n > 0 && len(i.WorkspaceID()) >= 12 {
+		return paths.WorkspaceRunDir(i.WorkspaceID()[:12], n)
+	}
+	return paths.RunDir(i.Name)
+}
+
+// LegacyLayout reports a container created before plan
+// 261102-container-replacement (generation-suffixed name, run directory
+// keyed by container name). `agentbox upgrade` migrates it.
+func (i Info) LegacyLayout() bool { return i.Labels[LabelRunSerial] == "" }
+
 // LiveMounts are the container's actual mounts from docker inspect.
 func (i Info) LiveMounts() []LiveMount { return i.live }
 
@@ -237,12 +257,16 @@ func Find(workspaceID string) (*Info, error) {
 			return nil, fmt.Errorf("inspect active container %s: %w", st.ContainerID, err)
 		}
 		if len(got) == 0 {
-			return nil, fmt.Errorf("%w: %s was removed outside Agentbox and was not rebuilt automatically; run `agentbox rm` to clear workspace state (HOME is kept)", ErrActiveMissing, st.ContainerID)
+			name := st.ContainerID
+			if g, ok := st.Active(); ok && g.Name != "" {
+				name = g.Name
+			}
+			return nil, fmt.Errorf("%w: container %s was removed outside Agentbox; its writable-layer changes are lost. Run `agentbox reset` to create a new container", ErrActiveMissing, name)
 		}
 		found = &got[0]
 	}
 	if found.WorkspaceID() != workspaceID || found.Generation() != st.ActiveGeneration {
-		return nil, fmt.Errorf("active container %s identity does not match workspace state (generation %d); it was not rebuilt automatically", found.Name, st.ActiveGeneration)
+		return nil, fmt.Errorf("container %s does not match the workspace state; it was not replaced automatically", found.Name)
 	}
 	return found, nil
 }
@@ -304,6 +328,7 @@ func psIDs(filters ...string) ([]string, error) {
 type inspectContainer struct {
 	ID      string `json:"Id"`
 	ImageID string `json:"Image"`
+	Created string `json:"Created"`
 	Name    string `json:"Name"` // docker reports names with a leading "/"
 	State   struct {
 		Status    string `json:"Status"`
@@ -398,6 +423,7 @@ func decodeContainerInspect(out []byte) ([]Info, error) {
 			ShmSize: shm, IpcMode: c.HostConfig.IpcMode, DeviceRequests: requests, StartedAt: c.State.StartedAt, Networks: networks,
 			ID:       c.ID,
 			ImageID:  c.ImageID,
+			Created:  c.Created,
 			Name:     strings.TrimPrefix(c.Name, "/"),
 			Image:    c.Config.Image,
 			State:    c.State.Status,
@@ -610,7 +636,7 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 		if assessment.Blocked {
 			return nil, false, fmt.Errorf("%s", assessment.Messages())
 		}
-		if assessment.Upgrade {
+		if assessment.Pending() {
 			fmt.Fprintln(progress, "agentbox: "+assessment.UpgradeHint())
 		}
 		if err := checkExistingHome(*c, id); err != nil {
@@ -624,7 +650,7 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 			if err := startContainer(*c, progress); err != nil {
 				return nil, false, err
 			}
-			startReaper(c.Name, progress)
+			startReaper(*c, progress)
 			return c, false, nil
 		}
 		ver := AppliedVersion(id, *c)
@@ -638,7 +664,7 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 				source = g.SnapshotSource
 			}
 		}
-		if err := writeRunMetadata(paths.RunDir(c.Name), root, profile, id, image, c.Generation(), ver, source); err != nil {
+		if err := writeRunMetadata(c.RunDir(), root, profile, id, image, c.Generation(), ver, source); err != nil {
 			return nil, false, err
 		}
 		if err := startContainer(*c, progress); err != nil {
@@ -646,7 +672,7 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 		}
 		c.State = "running"
 		refreshProxyInfo(c)
-		startReaper(c.Name, progress)
+		startReaper(*c, progress)
 		return c, false, nil
 	}
 
@@ -730,7 +756,7 @@ func createFirst(root, profile, id, imageTag string, g grants.Grant, st *envstat
 	}
 	ver := ImageVersion(imageTag)
 	gen := st.AllocateGeneration()
-	name := workspace.GenerationName(root, profile, gen)
+	name := workspace.ContainerName(root, profile)
 	st.Operation = &envstate.Operation{
 		Kind:                envstate.OpCreate,
 		TargetImage:         imageTag,
@@ -757,9 +783,19 @@ func resumeCreate(root, profile, id, imageTag string, g grants.Grant, st *envsta
 	source := metadataSource(ver, "")
 	gen := op.CandidateGeneration
 	name := op.CandidateName
-	if name == "" {
-		name = workspace.GenerationName(root, profile, gen)
+	if want := workspace.ContainerName(root, profile); name != want {
+		// A create journal from an earlier Agentbox version names a
+		// generation-suffixed container; it never became active.
+		if name != "" {
+			if old, err := inspectByNameOrID(name); err == nil && old != nil && old.WorkspaceID() == id && old.LegacyLayout() {
+				if err := Remove(old.ID); err != nil {
+					return nil, false, err
+				}
+			}
+		}
+		name = want
 		op.CandidateName = name
+		op.CandidateID = ""
 	}
 	o, err := newCreateOpts(root, profile, id, imageTag, digest, name, gen, ver, source, "", g)
 	if err != nil {
@@ -800,7 +836,7 @@ func newCreateOpts(root, profile, id, imageTag, digest, name string, gen int, ve
 	return createOpts{
 		Name: name, Hostname: workspace.Hostname(root, profile),
 		Root: root, Profile: profile, ID: id,
-		ImageTag: imageTag, Digest: digest, RunDir: paths.RunDir(name),
+		ImageTag: imageTag, Digest: digest, RunDir: paths.WorkspaceRunDir(id[:12], gen),
 		User: user, Home: home, Grant: g, Generation: gen, Version: ver,
 		Source: source, SnapshotID: snapshot, BaseImage: base, BaseDigest: baseDigest,
 	}, nil
@@ -920,7 +956,7 @@ func finishGeneration(o createOpts, progress io.Writer) (*Info, error) {
 	cleanGPUPlaceholders(c, o, progress)
 	c.State = "running"
 	refreshProxyInfo(&c)
-	startReaper(c.Name, progress)
+	startReaper(c, progress)
 	return &c, nil
 }
 
@@ -954,7 +990,7 @@ func validateCandidate(c Info, o createOpts) error {
 		o.Conda = info
 	}
 	bad := func(why string) error {
-		return fmt.Errorf("candidate container %s does not match requested generation: %s", c.Name, why)
+		return fmt.Errorf("new container %s does not match the requested configuration: %s", c.Name, why)
 	}
 	if err := proxyCandidate(c, o); err != nil {
 		return bad(err.Error())
@@ -1136,14 +1172,14 @@ func metadataSource(ver envver.Version, snapshot string) string {
 	return "local"
 }
 
-// HeldExecLocks returns exec-id lock files under run/<container>/exec/
-// that are currently held by a live session.
-func HeldExecLocks(containerName string) ([]string, error) {
-	return heldExecLocks(containerName)
+// HeldExecLocks returns exec-id lock files under the container's run
+// directory that are currently held by a live session.
+func HeldExecLocks(c Info) ([]string, error) {
+	return heldExecLocks(c)
 }
 
-func heldExecLocks(containerName string) ([]string, error) {
-	dir := paths.RunExecDir(containerName)
+func heldExecLocks(c Info) ([]string, error) {
+	dir := paths.RunExecDir(c.RunDir())
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -1237,6 +1273,7 @@ func createArgs(o createOpts) ([]string, error) {
 		{LabelHomeVolume, homes.VolumeName},
 		{LabelHomeID, o.ID},
 		{LabelGeneration, strconv.Itoa(o.Generation)},
+		{LabelRunSerial, strconv.Itoa(o.Generation)},
 		{LabelEpoch, strconv.Itoa(o.Version.Epoch)},
 		{LabelRevision, rev},
 	}
@@ -1635,7 +1672,7 @@ func checkBindSources(c Info) error {
 			continue
 		}
 		if _, err := statBindSource(m.Source); errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("container %s cannot start: bind mount source %s is missing; restore %s, or rollback/upgrade to a generation without that mount", c.Name, m.Source, m.Source)
+			return fmt.Errorf("container %s cannot start: bind mount source %s is missing; restore %s, or remove it from the grant and run `agentbox grant apply`", c.Name, m.Source, m.Source)
 		}
 	}
 	return nil

@@ -121,7 +121,7 @@ func checkUVPythonSource(c Info) error {
 		return nil
 	}
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-		return fmt.Errorf("host uv python dir %s recorded by this container is missing; restore the directory, or run `agentbox upgrade --rebuild` to record the current one", dir)
+		return fmt.Errorf("host uv python dir %s recorded by this container is missing; restore the directory, or run `agentbox grant apply` to record the current one", dir)
 	}
 	return nil
 }
@@ -135,13 +135,13 @@ func UVPythonFindings(c Info) []Finding {
 	}
 	dir := c.Labels[uvcache.PythonLabel]
 	if dir == "" {
-		return []Finding{{Message: "uv: container does not share host uv-managed Python (created before this feature); run `agentbox upgrade --rebuild`"}}
+		return []Finding{{Message: "uv: container does not share host uv-managed Python (created before this feature); run `agentbox grant apply`"}}
 	}
 	var out []Finding
 	if err := checkUVPythonSource(c); err != nil {
 		out = append(out, Finding{Blocked: true, Message: "uv: " + err.Error()})
 	} else if !hasUVPythonMount(c.HostMounts, dir) {
-		out = append(out, Finding{Blocked: true, Message: fmt.Sprintf("uv: readonly host Python mount %s is absent; run `agentbox upgrade --rebuild`", dir)})
+		out = append(out, Finding{Blocked: true, Message: fmt.Sprintf("uv: readonly host Python mount %s is absent; run `agentbox grant apply`", dir)})
 	}
 	out = append(out, uvPythonEnvFinding(c, dir)...)
 	current, err := resolveUVPython()
@@ -149,7 +149,7 @@ func UVPythonFindings(c Info) []Finding {
 	case err != nil:
 		out = append(out, Finding{Message: fmt.Sprintf("uv: cannot compare with the host uv python dir: %v", err)})
 	case current != dir:
-		out = append(out, Finding{Message: fmt.Sprintf("uv: host uv python dir is now %s but this container mounts %s; run `agentbox upgrade --rebuild`", current, dir)})
+		out = append(out, Finding{Message: fmt.Sprintf("uv: host uv python dir is now %s but this container mounts %s; run `agentbox grant apply`", current, dir)})
 	}
 	return out
 }
@@ -225,9 +225,9 @@ func uvPythonEnvFinding(c Info, dir string) []Finding {
 	got, set := containerEnv(c, uvPythonEnv)
 	switch {
 	case want != "" && got != want:
-		return []Finding{{Message: fmt.Sprintf("uv: host uv python dir %s is not uv's default but container %s is %q; container uv cannot find or install interpreters there; run `agentbox upgrade --rebuild`", dir, uvPythonEnv, got)}}
+		return []Finding{{Message: fmt.Sprintf("uv: host uv python dir %s is not uv's default but container %s is %q; container uv cannot find or install interpreters there; run `agentbox grant apply`", dir, uvPythonEnv, got)}}
 	case want == "" && set:
-		return []Finding{{Message: fmt.Sprintf("uv: container %s=%s differs from the mounted default directory %s; run `agentbox upgrade --rebuild`", uvPythonEnv, got, dir)}}
+		return []Finding{{Message: fmt.Sprintf("uv: container %s=%s differs from the mounted default directory %s; run `agentbox grant apply`", uvPythonEnv, got, dir)}}
 	}
 	return nil
 }

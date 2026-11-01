@@ -62,7 +62,7 @@ func TestDaemonPythonInstallAdmissionUpdateAndAudit(t *testing.T) {
 	if e = Ensure(r.reg); e != nil {
 		t.Fatal(e)
 	}
-	if code, out, errs = install(PythonRequest{Op: "install", Versions: []string{"3.12"}}); code == 0 || out != "" || !strings.Contains(errs, "agentbox upgrade --rebuild") {
+	if code, out, errs = install(PythonRequest{Op: "install", Versions: []string{"3.12"}}); code == 0 || out != "" || !strings.Contains(errs, "agentbox grant apply") {
 		t.Fatal("changed host directory admitted", code, out, errs)
 	}
 	// Doctor's registration carries no Python settings and still matches.

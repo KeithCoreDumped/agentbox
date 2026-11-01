@@ -26,125 +26,384 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
-// UpgradeOptions selects compatible migration vs epoch rebuild.
-type UpgradeOptions struct {
-	Rebuild             bool
-	Retry               bool
-	AllowShadow         bool
-	OverwriteComponents bool
-}
-
-// Upgrade applies a compatible revision migration, or an explicit
-// cross-epoch rebuild when Rebuild is set.
-func Upgrade(root, profile, imageTag string, opts UpgradeOptions, progress io.Writer) (*Info, error) {
-	if err := checkWorkspaceDaemon(root, profile); err != nil {
-		return nil, err
-	}
+// Upgrade applies image-side maintenance (plan 261102-container-replacement
+// §2): it migrates state left by an earlier Agentbox version (§5), then
+// either migrates the environment in the existing container (same epoch;
+// the container ID is kept and new image files are copied in) or, across
+// epochs, creates a new system environment (crossEpochRebuild). Every
+// confirmation is asked before anything changes; declining returns
+// ErrDeclined with nothing changed. The caller pulls the image first.
+func Upgrade(root, profile, imageTag string, opts Options, progress io.Writer) (*Info, error) {
 	if profile == "" {
 		profile = workspace.DefaultProfile
 	}
-	id := workspace.ID(root, profile)
-	unlockM, err := LockExclusive(id)
+	id, unlock, err := lockedMaintenance(root, profile)
 	if err != nil {
 		return nil, err
 	}
-	defer unlockM()
-	unlockP, err := lockProvision(id)
+	defer unlock()
+	plan, err := planUpgradeLocked(root, profile, id, imageTag)
 	if err != nil {
 		return nil, err
 	}
-	defer unlockP()
-	if err := envstate.Migrate(id); err != nil {
+	for _, p := range plan.Prompts {
+		if err := opts.confirm(p); err != nil {
+			return nil, err
+		}
+	}
+	return executeUpgrade(root, profile, id, plan, progress)
+}
+
+// Plan is what a maintenance command will do for one workspace and the
+// confirmations it needs. `--all` callers show every plan, confirm once,
+// then run each workspace with AcceptKeys.
+type Plan struct {
+	Workspace string
+	Container string
+	Actions   []string
+	Prompts   []Prompt
+
+	// upgrade execution state
+	image      string // pinned image ID
+	ref        string // configured reference
+	decision   upgradeDecision
+	olds       []oldContainer
+	migrate    bool // replace a legacy-layout container
+	overwrite  bool
+	resumeOnly bool
+	notCreated bool
+}
+
+// PlanUpgrade computes the upgrade plan without changing anything. A
+// stopped container may be started briefly to check for hidden files and
+// newer components.
+func PlanUpgrade(root, profile, imageTag string) (*Plan, error) {
+	if profile == "" {
+		profile = workspace.DefaultProfile
+	}
+	id, unlock, err := lockedMaintenance(root, profile)
+	if err != nil {
 		return nil, err
 	}
+	defer unlock()
+	return planUpgradeLocked(root, profile, id, imageTag)
+}
+
+type upgradeKind int
+
+const (
+	upgradeNone    upgradeKind = iota // already current: helper and image files only
+	upgradeInPlace                    // same epoch, migration chain
+	upgradeCross                      // new system environment
+)
+
+type upgradeDecision struct {
+	kind            upgradeKind
+	current, target envver.Version
+	man             *release.Manifest
+	chain           []release.Migration
+}
+
+func planUpgradeLocked(root, profile, id, imageTag string) (*Plan, error) {
+	plan := &Plan{Workspace: root, ref: imageTag}
 	st, err := envstate.Load(id)
 	if err != nil {
 		return nil, err
 	}
-	if st != nil && st.Operation != nil {
-		switch st.Operation.Kind {
-		case envstate.OpUpgrade, envstate.OpRecreate, envstate.OpRebuild:
-		default:
-			return nil, pendingOperationError(st)
-		}
-	}
-	if st != nil && st.Operation != nil && st.Operation.TargetImage != "" {
+	if st != nil && st.Operation != nil && st.Operation.TargetImage != "" && !legacyJournal(st.Operation) {
 		imageTag = st.Operation.TargetImage
 	}
 	if err := RequireLocalImage(imageTag); err != nil {
 		return nil, err
 	}
-	// Freeze the local image ID for every step in this invocation and retries.
-	pinned := ImageDigest(imageTag)
-	if pinned == "" {
-		return nil, fmt.Errorf("target image missing; run `agentbox image pull`")
+	// Freeze the local image ID for every step of this invocation and retries.
+	plan.image = ImageDigest(imageTag)
+	if plan.image == "" {
+		return nil, fmt.Errorf("target image %s is not present locally", imageTag)
 	}
-	// Resolve/cache the manifest using the configured reference before pinning.
-	var man *release.Manifest
-	if st != nil && st.Operation != nil {
-		if st.Operation.Kind == envstate.OpUpgrade && st.Operation.MigrationID != "helper" {
-			man, err = manifestForRetry(st, nil)
+	if st != nil && st.Operation != nil && !legacyJournal(st.Operation) {
+		switch {
+		case st.Operation.Kind == envstate.OpUpgrade,
+			st.Operation.Command == "upgrade" && (st.Operation.Kind == envstate.OpReplace || st.Operation.Kind == envstate.OpRebuild):
+		case st.Operation.Kind == envstate.OpCreate:
+			return nil, pendingOperationError(st)
+		default:
+			return nil, pendingOperationError(st)
 		}
-	} else {
-		man, err = loadRelease(imageTag)
 	}
+	if op := opOf(st); op != nil && !legacyJournal(op) && op.Kind != envstate.OpUpgrade {
+		// A replacement of this command resumes; the old container may
+		// already be gone.
+		plan.resumeOnly = true
+		plan.Container = op.SourceName
+		plan.Actions = append(plan.Actions, "resume the unfinished upgrade")
+		return plan, nil
+	}
+	c, err := Find(id)
 	if err != nil {
 		return nil, err
 	}
-	// Validate the current grant before any maintenance, including a no-op
-	// version upgrade. Evaluation alone can turn an invalid grant into findings
-	// without requesting a recreate, which must not report upgrade success.
-	currentContainer, err := Find(id)
+	if c == nil {
+		if st != nil && st.Operation != nil && !legacyJournal(st.Operation) {
+			return nil, pendingOperationError(st)
+		}
+		plan.notCreated = true
+		plan.Actions = append(plan.Actions, "container not created; it is created from the current image on first use")
+		return plan, nil
+	}
+	plan.Container = c.Name
+	if c.HomeLayout() != homes.LayoutVersion {
+		return nil, fmt.Errorf("legacy shared HOME is not migrated; preserve its volume and follow docs/install-fresh.md")
+	}
+	if p, err := AppliedProtocol(*c); err != nil {
+		return nil, err
+	} else if p > auxfiles.ProtocolVersion {
+		return nil, fmt.Errorf("container helper requires a newer Agentbox CLI; install a newer CLI")
+	}
+	if held, err := heldExecLocks(*c); err != nil {
+		return nil, err
+	} else if len(held) > 0 {
+		return nil, ErrActiveExec
+	}
+	// Validate the current grant before any maintenance: a new container
+	// may be created from it.
+	g, err := CheckWorkspaceGrant(root, profile, c)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := CheckWorkspaceGrant(root, profile, currentContainer); err != nil {
-		return nil, err
-	}
-	// Revoke GPU authorization before migrations that may need to start the
-	// source container. Snapshotting a stopped container does not require its
-	// NVIDIA hook to work, and the new generation retains the applied version
-	// until ordinary helper/component migration succeeds.
-	if st == nil || st.Operation == nil {
-		current, findErr := Find(id)
-		if findErr != nil {
-			return nil, findErr
-		}
-		if current != nil && !current.Running() && current.GPUState() == GPUAll {
-			g, grantErr := grants.LoadWithConda(root, profile, recordedCondaPrefix(current))
-			if grantErr != nil {
-				return nil, grantErr
+	if st != nil && st.Operation != nil && !legacyJournal(st.Operation) {
+		plan.Actions = append(plan.Actions, "resume the unfinished upgrade")
+		if st.Operation.Kind == envstate.OpUpgrade && st.Operation.MigrationID != "helper" && !st.Operation.OverwriteComponents {
+			man, err := manifestForRetry(st, nil)
+			if err != nil {
+				return nil, err
 			}
-			if !g.GPU {
-				fmt.Fprintln(progress, "agentbox: revoking GPU authorization in a snapshot generation before environment migration")
-				if _, err := recreateLocked(root, profile, id, pinned, RecreateOptions{AllowShadow: opts.AllowShadow}, progress); err != nil {
-					return nil, err
-				}
+			chain, err := migrate.Chain(man.Migrations, st.Operation.SourceRevision, st.Operation.TargetRevision)
+			if err != nil {
+				return nil, err
+			}
+			done := map[string]bool{}
+			for _, k := range st.Operation.CompletedSteps {
+				done[k] = true
+			}
+			if p, err := componentPrompt(*c, man, chain, done); err != nil {
+				return nil, err
+			} else if p != nil {
+				plan.Prompts = append(plan.Prompts, *p)
 			}
 		}
+		return plan, nil
 	}
-	c, err := upgradeLocked(root, profile, id, pinned, opts, progress, man)
+	if st != nil && legacyJournal(st.Operation) {
+		plan.Actions = append(plan.Actions, "settle an unfinished operation from an earlier Agentbox version")
+	}
+	plan.olds, err = oldContainers(id, st, c)
 	if err != nil {
 		return nil, err
 	}
-	st, err = envstate.Load(id)
+	if p := oldContainersPrompt(id, plan.olds); p != nil {
+		plan.Prompts = append(plan.Prompts, *p)
+		plan.Actions = append(plan.Actions, p.Question[:len(p.Question)-1])
+	}
+	stv := st
+	if stv == nil {
+		stv = stateFromContainer(*c, imageTag)
+	}
+	plan.decision, err = decideUpgrade(*c, stv, imageTag, plan.image)
 	if err != nil {
 		return nil, err
 	}
-	a := EvaluateExisting(root, profile, pinned, c, st)
-	if a.Recreate || (opts.Rebuild && cudaRebuild(root, profile, c)) {
-		c, err = recreateLocked(root, profile, id, pinned, RecreateOptions{AllowShadow: opts.AllowShadow}, progress)
-	}
-	if err == nil {
-		if perr := prepareToolMountPoints(id, pinned); perr != nil {
-			fmt.Fprintf(progress, "agentbox: warning: %v\n", perr)
+	switch plan.decision.kind {
+	case upgradeCross:
+		p := crossEpochPrompt(*c, plan.decision.current, plan.decision.target)
+		plan.Prompts = append(plan.Prompts, p)
+		plan.Actions = append(plan.Actions, fmt.Sprintf("create a new system environment %s (container changes outside HOME, the workspace and grant mounts are discarded)", plan.decision.target))
+		if sp, err := shadowPrompt(*c, g, root); err != nil {
+			return nil, err
+		} else if sp != nil {
+			plan.Prompts = append(plan.Prompts, *sp)
 		}
-		reportRetained(id, progress)
+		return plan, nil
 	}
-	return c, err
+	if c.LegacyLayout() {
+		plan.migrate = true
+		plan.Actions = append(plan.Actions, fmt.Sprintf("move to the container name %s and save container changes as base + 1 layer", workspace.ContainerName(root, profile)))
+		if sp, err := shadowPrompt(*c, g, root); err != nil {
+			return nil, err
+		} else if sp != nil {
+			plan.Prompts = append(plan.Prompts, *sp)
+		}
+	}
+	switch plan.decision.kind {
+	case upgradeInPlace:
+		plan.Actions = append(plan.Actions, fmt.Sprintf("migrate %s -> %s in the existing container", plan.decision.current, plan.decision.target))
+		if p, err := componentPrompt(*c, plan.decision.man, plan.decision.chain, nil); err != nil {
+			return nil, err
+		} else if p != nil {
+			plan.Prompts = append(plan.Prompts, *p)
+		}
+	default:
+		plan.Actions = append(plan.Actions, fmt.Sprintf("environment %s is current; update the helper and image files if needed", plan.decision.current))
+	}
+	return plan, nil
 }
 
-func upgradeLocked(root, profile, id, imageTag string, opts UpgradeOptions, progress io.Writer, man *release.Manifest) (*Info, error) {
+// decideUpgrade compares the applied environment with the target image.
+func decideUpgrade(c Info, st *envstate.File, imageTag, pinned string) (upgradeDecision, error) {
+	var d upgradeDecision
+	d.current = st.Version()
+	if !d.current.Versioned() {
+		d.current = c.Version()
+	}
+	man, err := loadRelease(imageTag)
+	if err != nil {
+		return d, err
+	}
+	d.man = man
+	d.target = ImageVersion(imageTag)
+	if man != nil {
+		d.target = man.Version()
+	}
+	switch {
+	case !d.target.Versioned() && !d.current.Versioned():
+		if st.BaseImageDigest != "" && st.BaseImageDigest != pinned {
+			d.kind = upgradeCross
+		}
+		return d, nil
+	case !d.current.Versioned() || !d.target.Versioned():
+		d.kind = upgradeCross
+		return d, nil
+	case d.target.Epoch < d.current.Epoch || (d.target.Epoch == d.current.Epoch && d.target.Revision < d.current.Revision):
+		return d, fmt.Errorf("target %s is behind current %s", d.target, d.current)
+	case d.target.Epoch > d.current.Epoch:
+		d.kind = upgradeCross
+		return d, nil
+	case d.target.Revision == d.current.Revision:
+		return d, nil
+	}
+	if man == nil {
+		return d, fmt.Errorf("no environment manifest for %s; run `agentbox upgrade` with network access to fetch it", d.target)
+	}
+	d.chain, err = migrate.Chain(man.Migrations, d.current.Revision, d.target.Revision)
+	if err != nil {
+		return d, err
+	}
+	d.kind = upgradeInPlace
+	return d, nil
+}
+
+func crossEpochPrompt(c Info, current, target envver.Version) Prompt {
+	return Prompt{
+		Kind:      "cross-epoch",
+		Workspace: c.WorkspaceID(),
+		Summary: fmt.Sprintf("Upgrading %s from %s to %s creates a new system environment.\n"+
+			"Changes made in the container outside HOME, the workspace and grant mounts (apt packages, /usr/local, /opt, /etc) are not kept.\n"+
+			"HOME, the workspace and grant mounts are not affected.", c.Name, current, target),
+		Question: "Continue?",
+	}
+}
+
+// componentPrompt lists components installed in the container that are
+// newer than the published versions the migration would install
+// (formerly --overwrite-components).
+func componentPrompt(c Info, man *release.Manifest, chain []release.Migration, done map[string]bool) (*Prompt, error) {
+	if man == nil || man.Components == nil {
+		return nil, nil
+	}
+	var checks []release.Step
+	for _, mig := range chain {
+		for _, step := range mig.Steps {
+			if step.Component == "" || len(step.Check) == 0 || done[mig.ID+"/"+step.ID] {
+				continue
+			}
+			checks = append(checks, step)
+		}
+	}
+	if len(checks) == 0 {
+		return nil, nil
+	}
+	wasRunning := c.Running()
+	if !wasRunning {
+		if err := Start(c.ID); err != nil {
+			return nil, err
+		}
+		defer func() { _ = Stop(c.ID) }()
+	}
+	var items []string
+	seen := map[string]bool{}
+	for _, step := range checks {
+		want := man.Components[step.Component].Version
+		if want == "" || seen[step.Component] {
+			continue
+		}
+		out, err := execRoot(c.ID, step.Check)
+		if err != nil {
+			continue
+		}
+		have := migrate.ParseCLIVersion(out)
+		if have != "" && migrate.CompareVersions(have, want) > 0 {
+			seen[step.Component] = true
+			items = append(items, fmt.Sprintf("%s %s (published %s)", step.Component, have, want))
+		}
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	return &Prompt{
+		Kind:      "components",
+		Workspace: c.WorkspaceID(),
+		Summary:   fmt.Sprintf("The upgrade installs the published versions of components that are newer in %s:", c.Name),
+		Items:     items,
+		Question:  "Replace?",
+	}, nil
+}
+
+func executeUpgrade(root, profile, id string, plan *Plan, progress io.Writer) (*Info, error) {
+	if plan.notCreated {
+		fmt.Fprintln(progress, "agentbox: container not created; it is created from the current image on first use")
+		return nil, nil
+	}
+	st, err := envstate.Load(id)
+	if err != nil {
+		return nil, err
+	}
+	finish := func(c *Info, err error) (*Info, error) {
+		if err == nil && c != nil {
+			if perr := prepareToolMountPoints(id, plan.image); perr != nil {
+				fmt.Fprintf(progress, "agentbox: warning: %v\n", perr)
+			}
+		}
+		return c, err
+	}
+	if op := opOf(st); op != nil && !legacyJournal(op) && (op.Kind == envstate.OpReplace || op.Kind == envstate.OpRebuild) {
+		var g grants.Grant
+		if op.Kind == envstate.OpRebuild {
+			g, err = CheckWorkspaceGrant(root, profile, nil)
+		} else {
+			old, _ := inspectByNameOrID(op.SourceID)
+			g, err = CheckWorkspaceGrant(root, profile, old)
+		}
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintln(progress, "agentbox: resuming the unfinished upgrade")
+		c2, err := resumeReplace(root, profile, id, st, g, progress)
+		if err != nil || op.Kind == envstate.OpRebuild {
+			return finish(c2, err)
+		}
+		// A finished migration replacement continues with the
+		// environment upgrade.
+		plan2, err := planUpgradeLocked(root, profile, id, plan.ref)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range plan2.Prompts {
+			if p.Kind != "components" {
+				return nil, &ConfirmationRequiredError{Prompt: p}
+			}
+		}
+		return executeUpgrade(root, profile, id, plan2, progress)
+	}
 	c, err := Find(id)
 	if err != nil {
 		return nil, err
@@ -152,144 +411,101 @@ func upgradeLocked(root, profile, id, imageTag string, opts UpgradeOptions, prog
 	if c == nil {
 		return nil, fmt.Errorf("no container for %s", root)
 	}
-	if c.HomeLayout() != homes.LayoutVersion {
-		return nil, fmt.Errorf("legacy shared HOME is not migrated; preserve its volume and follow docs/install-fresh.md")
-	}
-	p, err := AppliedProtocol(*c)
-	if err != nil {
-		return nil, err
-	}
-	if p > auxfiles.ProtocolVersion {
-		return nil, fmt.Errorf("container helper requires a newer Agentbox CLI; install a newer CLI")
-	}
-	held, err := heldExecLocks(c.Name)
-	if err != nil {
-		return nil, err
-	}
-	if len(held) > 0 {
-		return nil, ErrActiveExec
-	}
-	st, err := envstate.Load(id)
-	if err != nil {
-		return nil, err
-	}
 	if st == nil {
-		st = stateFromContainer(*c, imageTag)
+		st = stateFromContainer(*c, plan.ref)
 	}
-
-	if st.Operation != nil {
-		switch st.Operation.Kind {
+	overwrite := false
+	for _, p := range plan.Prompts {
+		if p.Kind == "components" {
+			overwrite = true
+		}
+	}
+	// Resume this command's own unfinished in-place upgrade.
+	if op := st.Operation; op != nil && !legacyJournal(op) {
+		switch op.Kind {
 		case envstate.OpUpgrade:
-			opts.Retry = true
-			if st.Operation.MigrationID == "helper" {
-				if err := upgradeHelper(id, imageTag, c, st, progress); err != nil {
+			if op.MigrationID == "helper" {
+				if err := upgradeHelper(id, plan.image, c, st, progress); err != nil {
 					return nil, failMaintenance(id, st, nil, false, err)
 				}
 				st.Operation = nil
 				if err := envstate.Save(id, st); err != nil {
 					return nil, err
 				}
-				return c, nil
+				return finish(c, deliverImageFiles(*c, plan.image, progress))
 			}
-			return retryUpgrade(root, profile, id, imageTag, *c, st, opts, progress)
-		case envstate.OpRecreate:
-			return recreateLocked(root, profile, id, imageTag, RecreateOptions{AllowShadow: opts.AllowShadow}, progress)
-		case envstate.OpRebuild:
-			st.Operation.AllowShadow = st.Operation.AllowShadow || opts.AllowShadow
-			if !opts.Rebuild {
-				return nil, pendingOperationError(st)
-			}
-			return resumeRebuild(root, profile, id, imageTag, *c, st, progress)
-		default:
-			return nil, pendingOperationError(st)
-		}
-	}
-	if opts.Retry {
-		return nil, fmt.Errorf("no upgrade to retry")
-	}
-
-	current := st.Version()
-	if !current.Versioned() {
-		current = c.Version()
-	}
-
-	target := ImageVersion(imageTag)
-	if man != nil {
-		target = man.Version()
-	}
-
-	if !target.Versioned() && !current.Versioned() {
-		if st.BaseImageDigest != "" && st.BaseImageDigest != imageTag {
-			if !opts.Rebuild {
-				return nil, fmt.Errorf("unversioned target image changed; run `agentbox upgrade --rebuild`; old writable layer will not be merged")
-			}
-			g, err := prepareCreate(root, profile, imageTag, progress)
+			c2, err := retryUpgrade(root, profile, id, plan.image, *c, st, overwrite, progress)
 			if err != nil {
 				return nil, err
 			}
-			if err := checkRecreateShadow(*c, g, root, opts.AllowShadow); err != nil {
-				return nil, err
-			}
-			return rebuildLocked(root, profile, id, imageTag, *c, st, target, opts.AllowShadow, progress)
+			return finish(c2, deliverImageFiles(*c2, plan.image, progress))
 		}
-		if err := upgradeHelper(id, imageTag, c, st, progress); err != nil {
+	}
+
+	if legacyJournal(st.Operation) {
+		if err := settleLegacyJournal(id, st, c, progress); err != nil {
 			return nil, err
 		}
-		return c, nil
 	}
-	if !current.Versioned() || !target.Versioned() {
-		if !opts.Rebuild {
-			return nil, fmt.Errorf("image is %s; switching to a published GHCR environment requires `agentbox upgrade --rebuild`", envver.Unversioned)
+	if len(plan.olds) > 0 {
+		if err := removeOldContainers(id, st, plan.olds, progress); err != nil {
+			return nil, err
 		}
-		g, err := prepareCreate(root, profile, imageTag, progress)
+	}
+	if plan.decision.kind == upgradeCross {
+		// A new system environment records the current host resources.
+		g, err := CheckWorkspaceGrant(root, profile, nil)
 		if err != nil {
 			return nil, err
 		}
-		if err := checkRecreateShadow(*c, g, root, opts.AllowShadow); err != nil {
-			return nil, err
-		}
-		return rebuildLocked(root, profile, id, imageTag, *c, st, target, opts.AllowShadow, progress)
+		return finish(crossEpochRebuild(root, profile, id, *c, st, g, plan.image, plan.ref, plan.decision.target, progress))
 	}
-	if target.Epoch < current.Epoch || (target.Epoch == current.Epoch && target.Revision < current.Revision) {
-		return nil, fmt.Errorf("target %s is behind current %s", target, current)
-	}
-	if target.Epoch > current.Epoch {
-		if !opts.Rebuild {
-			return nil, fmt.Errorf("breaking environment upgrade %s -> %s requires `agentbox upgrade --rebuild`", current, target)
-		}
-		g, err := prepareCreate(root, profile, imageTag, progress)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkRecreateShadow(*c, g, root, opts.AllowShadow); err != nil {
-			return nil, err
-		}
-		return rebuildLocked(root, profile, id, imageTag, *c, st, target, opts.AllowShadow, progress)
-	}
-	if target.Revision == current.Revision {
-		if err := upgradeHelper(id, imageTag, c, st, progress); err != nil {
-			return nil, err
-		}
-		fmt.Fprintf(progress, "agentbox: already at %s\n", current)
-		if !c.Running() && !EvaluateExisting(root, profile, imageTag, c, st).Recreate && !(opts.Rebuild && cudaRebuild(root, profile, c)) {
-			if err := Start(c.ID); err != nil {
-				return nil, err
-			}
-			c.State = "running"
-		}
-		return c, nil
-	}
-	if man == nil {
-		return nil, fmt.Errorf("no environment manifest for %s; run `agentbox image pull`", target)
-	}
-	chain, err := migrate.Chain(man.Migrations, current.Revision, target.Revision)
+	g, err := CheckWorkspaceGrant(root, profile, c)
 	if err != nil {
 		return nil, err
 	}
-	return runUpgrade(root, profile, id, imageTag, *c, st, man, chain, current, target, opts, progress)
+	if plan.migrate {
+		fmt.Fprintf(progress, "agentbox: moving %s to the current container layout\n", c.Name)
+		if err := beginReplace(root, profile, id, *c, st, replaceSpec{kind: envstate.OpReplace, command: "upgrade", image: plan.image}); err != nil {
+			return nil, err
+		}
+		c, err = resumeReplace(root, profile, id, st, g, progress)
+		if err != nil {
+			return nil, err
+		}
+	}
+	switch plan.decision.kind {
+	case upgradeInPlace:
+		c2, err := runUpgrade(root, profile, id, plan.image, *c, st, plan.decision.man, plan.decision.chain, plan.decision.current, plan.decision.target, overwrite, progress)
+		if err != nil {
+			return nil, err
+		}
+		c = c2
+	default:
+		if err := upgradeHelper(id, plan.image, c, st, progress); err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(progress, "agentbox: environment %s is current\n", plan.decision.current)
+	}
+	return finish(c, deliverImageFiles(*c, plan.image, progress))
 }
 
-func retryUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, opts UpgradeOptions, progress io.Writer) (*Info, error) {
+// crossEpochRebuild replaces the container with one created from the new
+// image. The writable layer is discarded: until the cross-epoch replay
+// migration (plan 261102-cross-epoch-replay) is implemented, this is the
+// only cross-epoch path, and the caller has confirmed it.
+func crossEpochRebuild(root, profile, id string, old Info, st *envstate.File, g grants.Grant, pinned, ref string, target envver.Version, progress io.Writer) (*Info, error) {
+	if _, err := prepareCreate(root, profile, pinned, progress); err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(progress, "agentbox: creating a new system environment %s\n", target)
+	if err := beginReplace(root, profile, id, old, st, replaceSpec{kind: envstate.OpRebuild, command: "upgrade", image: pinned, ref: ref, target: target}); err != nil {
+		return nil, err
+	}
+	return resumeReplace(root, profile, id, st, g, progress)
+}
+
+func retryUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, overwrite bool, progress io.Writer) (*Info, error) {
 	man, err := manifestForRetry(st, nil)
 	if err != nil {
 		return nil, err
@@ -300,7 +516,7 @@ func retryUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File,
 	if err != nil {
 		return nil, err
 	}
-	opts.OverwriteComponents = opts.OverwriteComponents || st.Operation.OverwriteComponents
+	overwrite = overwrite || st.Operation.OverwriteComponents
 	current := envver.Version{Epoch: st.CompatEpoch, Revision: from}
 	if st.Operation.SourceEpoch != 0 {
 		current.Epoch = st.Operation.SourceEpoch
@@ -309,10 +525,10 @@ func retryUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File,
 	if target.Epoch == 0 {
 		target.Epoch = st.CompatEpoch
 	}
-	return runUpgrade(root, profile, id, imageTag, c, st, man, chain, current, target, opts, progress)
+	return runUpgrade(root, profile, id, imageTag, c, st, man, chain, current, target, overwrite, progress)
 }
 
-func runUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, man *release.Manifest, chain []release.Migration, current, target envver.Version, opts UpgradeOptions, progress io.Writer) (*Info, error) {
+func runUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, man *release.Manifest, chain []release.Migration, current, target envver.Version, overwrite bool, progress io.Writer) (*Info, error) {
 	if !c.Running() {
 		if err := Start(c.ID); err != nil {
 			return nil, err
@@ -325,7 +541,7 @@ func runUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, m
 		for _, s := range st.Operation.CompletedSteps {
 			completed[s] = true
 		}
-		if opts.OverwriteComponents {
+		if overwrite {
 			st.Operation.OverwriteComponents = true
 		}
 	} else {
@@ -340,7 +556,8 @@ func runUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, m
 			SourceEpoch:         current.Epoch,
 			TargetEpoch:         target.Epoch,
 			SourceGeneration:    c.Generation(),
-			OverwriteComponents: opts.OverwriteComponents,
+			OverwriteComponents: overwrite,
+			Command:             "upgrade",
 		}
 		if err := attachManifest(st.Operation, man); err != nil {
 			return nil, err
@@ -356,7 +573,7 @@ func runUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, m
 	copyFn := func(src, dst string) error {
 		return replaceHelper(c.Name, imageTag, src, dst)
 	}
-	drop := func() { auxfiles.DropCachedProtocol(paths.RunDir(c.Name)) }
+	drop := func() { auxfiles.DropCachedProtocol(c.RunDir()) }
 
 	for _, mig := range chain {
 		st.Operation.MigrationID = mig.ID
@@ -371,7 +588,7 @@ func runUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, m
 			if step.Component != "" && man.Components != nil {
 				want = man.Components[step.Component].Version
 			}
-			_, err := migrate.RunStep(step, execStep, copyFn, drop, opts.OverwriteComponents, want, completed[key])
+			_, err := migrate.RunStep(step, execStep, copyFn, drop, overwrite || st.Operation.OverwriteComponents, want, completed[key])
 			if err != nil {
 				return nil, failMaintenance(id, st, nil, false, err)
 			}
@@ -402,7 +619,7 @@ func runUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, m
 			return nil, err
 		}
 		source := metadataSource(st.Version(), c.SnapshotImage())
-		if err := writeRunMetadata(paths.RunDir(c.Name), root, profile, id, st.BaseImage, c.Generation(), st.Version(), source); err != nil {
+		if err := writeRunMetadata(c.RunDir(), root, profile, id, st.BaseImage, c.Generation(), st.Version(), source); err != nil {
 			return nil, err
 		}
 		fmt.Fprintf(progress, "agentbox: migrated to e%d-r%d\n", st.CompatEpoch, st.Revision)
@@ -416,94 +633,11 @@ func runUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, m
 		return nil, err
 	}
 	source := metadataSource(target, c.SnapshotImage())
-	if err := writeRunMetadata(paths.RunDir(c.Name), root, profile, id, st.BaseImage, c.Generation(), target, source); err != nil {
+	if err := writeRunMetadata(c.RunDir(), root, profile, id, st.BaseImage, c.Generation(), target, source); err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(progress, "agentbox: environment is %s; container was not rebuilt\n", target)
+	fmt.Fprintf(progress, "agentbox: environment is %s; migrated in the existing container\n", target)
 	return &c, nil
-}
-
-func rebuildLocked(root, profile, id, imageTag string, old Info, st *envstate.File, target envver.Version, allowShadow bool, progress io.Writer) (*Info, error) {
-	if op, err := existingOperation(st, envstate.OpRebuild); err != nil {
-		return nil, err
-	} else if op != nil {
-		return resumeRebuild(root, profile, id, imageTag, old, st, progress)
-	}
-	if _, err := prepareCreate(root, profile, imageTag, progress); err != nil {
-		return nil, err
-	}
-	gen := st.AllocateGeneration()
-	name := workspace.GenerationName(root, profile, gen)
-	wasRunning := old.Running()
-	st.Operation = &envstate.Operation{
-		Kind:                envstate.OpRebuild,
-		AllowShadow:         allowShadow,
-		TargetImage:         imageTag,
-		Status:              envstate.StatusInProgress,
-		Phase:               envstate.PhaseStopping,
-		SourceGeneration:    old.Generation(),
-		CandidateGeneration: gen,
-		CandidateName:       name,
-		OldRunning:          wasRunning,
-		SourceEpoch:         st.CompatEpoch,
-		SourceRevision:      st.Revision,
-		TargetEpoch:         target.Epoch,
-		TargetRevision:      target.Revision,
-	}
-	if err := envstate.Save(id, st); err != nil {
-		return nil, err
-	}
-	return resumeRebuild(root, profile, id, imageTag, old, st, progress)
-}
-
-func resumeRebuild(root, profile, id, imageTag string, old Info, st *envstate.File, progress io.Writer) (*Info, error) {
-	op := st.Operation
-	wasRunning := op.OldRunning
-	gen := op.CandidateGeneration
-	name := op.CandidateName
-	target := envver.Version{Epoch: op.TargetEpoch, Revision: op.TargetRevision}
-	g, err := prepareCreate(root, profile, imageTag, progress)
-	if err != nil {
-		return nil, failMaintenance(id, st, &old, wasRunning, err)
-	}
-	if err := checkRecreateShadow(old, g, root, op.AllowShadow); err != nil {
-		return nil, failMaintenance(id, st, &old, wasRunning, err)
-	}
-
-	if !phaseAtLeast(op, envstate.PhaseCreating) {
-		if err := setOpPhase(id, st, envstate.PhaseStopping); err != nil {
-			return nil, err
-		}
-		if old.Running() {
-			if err := Stop(old.ID); err != nil {
-				return nil, failMaintenance(id, st, &old, wasRunning, err)
-			}
-		}
-		if err := setOpPhase(id, st, envstate.PhaseCreating); err != nil {
-			return nil, failMaintenance(id, st, &old, wasRunning, err)
-		}
-	} else if err := stopOldForResume(id, st, &old, wasRunning); err != nil {
-		return nil, err
-	}
-
-	fmt.Fprintf(progress, "agentbox: rebuilding %s at %s; previous generation %d is kept for rollback\n", name, target, old.Generation())
-	digest := ImageDigest(imageTag)
-	source := metadataSource(target, "")
-	o, err := newCreateOpts(root, profile, id, imageTag, digest, name, gen, target, source, "", g)
-	if err != nil {
-		return nil, failMaintenance(id, st, &old, wasRunning, err)
-	}
-	candidate, err := ensureCandidate(st, o, progress)
-	if err != nil {
-		return nil, failMaintenance(id, st, &old, wasRunning, err)
-	}
-	if err := setOpPhase(id, st, envstate.PhaseSwitching); err != nil {
-		return nil, failMaintenance(id, st, &old, wasRunning, err)
-	}
-	if err := commitActive(id, st, gen, candidate, o); err != nil {
-		return nil, failMaintenance(id, st, &old, wasRunning, err)
-	}
-	return candidate, nil
 }
 
 func loadRelease(imageTag string) (*release.Manifest, error) {
@@ -522,7 +656,7 @@ func loadRelease(imageTag string) (*release.Manifest, error) {
 	if m != nil && m.Version() == v && isPublishedBaseImage(imageTag) && releaseMatchesImage(imageTag) {
 		return m, nil
 	}
-	return nil, fmt.Errorf("local environment manifest is missing or does not match target image; run `agentbox image pull`")
+	return nil, fmt.Errorf("local environment manifest is missing or does not match target image; run `agentbox upgrade` with network access to fetch it")
 }
 
 type cachedImage struct {

@@ -159,7 +159,7 @@ func ensureProxyNetworks(c proxy.Config) (proxyTopology, error) {
 		}
 		if n == nil {
 			if stored {
-				return t, fmt.Errorf("deployed proxy network is missing; refusing to replace retained generations' network IDs")
+				return t, fmt.Errorf("deployed proxy network is missing; refusing to replace the network IDs existing containers use")
 			}
 			args := []string{"network", "create", "--driver", "bridge", "--subnet", x.subnet, "--gateway", proxy.Address(x.subnet, 1), "--ip-range", proxy.DynamicRange(x.subnet), "--label", "agentbox.role=" + x.role}
 			if x.internal {
@@ -183,7 +183,7 @@ func ensureProxyNetworks(c proxy.Config) (proxyTopology, error) {
 		}
 	}
 	if stored && old != t {
-		return t, fmt.Errorf("proxy network IDs changed; rollback and startup require the original topology")
+		return t, fmt.Errorf("proxy network IDs changed; starting existing containers requires the original topology")
 	}
 	if !stored {
 		e = proxy.WriteJSON(state, t)
@@ -274,7 +274,7 @@ func checkProxyTopology(c Info) error {
 func checkProxyAttachment(c Info, t proxyTopology) error {
 	_, attached := c.Networks[proxyName]
 	if c.Labels[LabelProxyTopology] != t.Digest() || !attached || len(c.Networks) != 1 || (c.Networks[proxyName] != t.InternalID && !(c.State == "created" && c.Networks[proxyName] == "")) {
-		return fmt.Errorf("proxy topology is incompatible with this generation; restore original topology before rollback")
+		return fmt.Errorf("proxy topology is incompatible with this container; restore the original proxy topology")
 	}
 	return nil
 }
@@ -546,7 +546,7 @@ func startContainer(c Info, w io.Writer) (err error) {
 			if c.Labels[uvcache.Label] == "true" {
 				if state := ensureUVCache(); state.Active {
 					if e := ensureUVLinks(c, state); e != nil {
-						_ = linkagent.Unregister(paths.RunDir(c.Name))
+						_ = linkagent.Unregister(c.RunDir())
 						if w != nil {
 							fmt.Fprintf(w, "agentbox: %s%v\n", linkagent.WarningPrefix, e)
 						}
@@ -622,7 +622,7 @@ func startContainer(c Info, w io.Writer) (err error) {
 		_ = Stop(c.ID)
 		return fmt.Errorf("missing workspace start timestamp")
 	}
-	marker := filepath.Join(paths.RunDir(c.Name), "proxy-route")
+	marker := filepath.Join(c.RunDir(), "proxy-route")
 	saved, _ := os.ReadFile(marker)
 	if string(saved) == current.StartedAt {
 		return nil
@@ -706,7 +706,7 @@ func ProxyNotes(c Info) []string {
 	if c.Running() && (e != nil || a.Status != "ready" || side == nil || !side.Running() || !proxyKeeperReady(s.Digest)) {
 		out = append(out, "proxy-down")
 	}
-	saved, _ := os.ReadFile(filepath.Join(paths.RunDir(c.Name), "proxy-route"))
+	saved, _ := os.ReadFile(filepath.Join(c.RunDir(), "proxy-route"))
 	if c.Running() && (c.StartedAt == "" || string(saved) != c.StartedAt) {
 		out = append(out, "route-missing")
 	}
@@ -873,7 +873,7 @@ func requireProxyImage(ref string) error {
 		return e
 	}
 	if !present {
-		return fmt.Errorf("proxy image is missing; run agentbox image pull")
+		return fmt.Errorf("proxy image is missing; run `agentbox upgrade` to pull it")
 	}
 	return nil
 }

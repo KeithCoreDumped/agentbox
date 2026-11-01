@@ -17,7 +17,7 @@ type ErrConflict struct {
 }
 
 func (e *ErrConflict) Error() string {
-	return fmt.Sprintf("component %s is %s, newer than published %s; pass --overwrite-components to replace it or keep the current version (the target revision will not be committed)",
+	return fmt.Sprintf("component %s is %s, newer than published %s; confirm the replacement when `agentbox upgrade` asks (or pass --yes), or keep the current version (the target revision will not be committed)",
 		e.Component, e.Have, e.Want)
 }
 

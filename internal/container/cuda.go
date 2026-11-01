@@ -175,9 +175,9 @@ func CUDAStateOf(c Info, g grants.Grant) CUDAState {
 func (s CUDAState) Note() (blocked bool, message string) {
 	switch {
 	case s.Missing:
-		return true, fmt.Sprintf("CUDA Toolkit %s recorded at create is missing on the host; the container cannot start; run `agentbox upgrade --rebuild`; if it cannot start the old container to check mounts, restore the directory or run `agentbox reset`", s.Mounted)
+		return true, fmt.Sprintf("CUDA Toolkit %s recorded at create is missing on the host; the container cannot start; run `agentbox grant apply` to mount the current host Toolkit (or restore the directory)", s.Mounted)
 	case s.Rebuild:
-		return false, fmt.Sprintf("CUDA Toolkit mounted %s differs from host %s; run `agentbox upgrade --rebuild` (snapshot rebuild, keeps the writable layer)", dashNone(s.Mounted), dashNone(s.Host))
+		return false, fmt.Sprintf("CUDA Toolkit mounted %s differs from host %s; run `agentbox grant apply` (keeps container changes)", dashNone(s.Mounted), dashNone(s.Host))
 	}
 	return false, ""
 }
@@ -201,7 +201,7 @@ func (s CUDAState) Lines() [][2]string {
 	}
 	match := "yes"
 	if s.Missing || s.Rebuild {
-		match = "no; run `agentbox upgrade --rebuild`"
+		match = "no; run `agentbox grant apply`"
 	}
 	return [][2]string{{"CUDA Toolkit", mounted}, {"host CUDA Toolkit", host}, {"CUDA Toolkit current", match}}
 }
@@ -211,20 +211,6 @@ func dashNone(s string) string {
 		return "none"
 	}
 	return s
-}
-
-// cudaRebuild reports whether `upgrade --rebuild` must snapshot-rebuild c so
-// it mounts the current host Toolkit.
-func cudaRebuild(root, profile string, c *Info) bool {
-	if c == nil {
-		return false
-	}
-	g, err := grants.LoadWithConda(root, profile, recordedCondaPrefix(c))
-	if err != nil {
-		return false
-	}
-	s := CUDAStateOf(*c, g)
-	return s.Rebuild || s.Missing
 }
 
 // nvccVersion reports "13.2, V13.2.78" from `nvcc --version`, or "unknown".

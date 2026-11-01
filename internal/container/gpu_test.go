@@ -68,7 +68,7 @@ func gpuFixture(t *testing.T) (string, string, *Info) {
 	t.Cleanup(grants.SetMemInfoForTest("MemTotal: 16777216 kB\n"))
 	root, id, c := unifiedFixture(t)
 	setGPUGrant(t, root, true)
-	c, err := Recreate(root, "default", "img:tag", io.Discard)
+	c, err := applyGrant(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,29 +82,20 @@ func TestGPUGrantLifecycle(t *testing.T) {
 	}
 	setGPUGrant(t, root, false)
 	a := Evaluate(root, "default", "img:tag")
-	if !a.Recreate {
+	if !a.GrantApply {
 		t.Fatal("GPU change not evaluated")
 	}
-	c, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard)
+	var out bytes.Buffer
+	res, err := ApplyGrant(root, "default", "img:tag", Options{}, &out)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.ID == old.ID || c.GPUState() != GPUOff || c.HomeID() != old.HomeID() {
-		t.Fatalf("new generation %+v", c)
+	c := res.Container
+	if c.ID == old.ID || c.GPUState() != GPUOff || c.HomeID() != old.HomeID() || !strings.Contains(out.String(), "gpu off") {
+		t.Fatalf("new container %+v\n%s", c, out.String())
 	}
 	disabled := c
-	st, _ := envstate.Load(id)
-	if st.ActiveGeneration != 3 || len(st.Generations) != 3 {
-		t.Fatalf("state %+v", st)
-	}
-	var out bytes.Buffer
-	c, err = Rollback(root, "default", old.Generation(), &out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c.GPUState() != GPUAll || !strings.Contains(out.String(), "still has all GPUs") {
-		t.Fatalf("rollback %s %+v", out.String(), c)
-	}
+	onlyContainer(t, root, id)
 	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
 	if !strings.Contains(string(calls), "commit ") {
 		t.Fatal("no writable-layer snapshot")
@@ -129,7 +120,7 @@ func TestGPUCandidateRejectsActualDrift(t *testing.T) {
 	// Use the actual labels and mount identity; only authorization differs.
 	o.BaseImage = c.Labels[LabelImage]
 	o.BaseDigest = c.Labels[LabelImageDigest]
-	o.RunDir = paths.RunDir(c.Name)
+	o.RunDir = c.RunDir()
 	empty := []DeviceRequest{}
 	c.DeviceRequests = &empty
 	if err := validateCandidate(*c, o); err == nil || !strings.Contains(err.Error(), "GPU request") {
@@ -151,7 +142,7 @@ func TestGPUDriverRecordAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	version = "driver 2"
-	lock, err := fslock.Lock(filepath.Join(paths.RunExecDir(c.Name), "busy.lock"))
+	lock, err := fslock.Lock(filepath.Join(paths.RunExecDir(c.RunDir()), "busy.lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +189,7 @@ func TestGPUDriverRegistrationSerialized(t *testing.T) {
 			close(registered)
 			<-allow
 			var err error
-			releaseRegistration, err = fslock.Lock(filepath.Join(paths.RunExecDir(c.Name), "registration.lock"))
+			releaseRegistration, err = fslock.Lock(filepath.Join(paths.RunExecDir(c.RunDir()), "registration.lock"))
 			return err
 		})
 		first <- err
@@ -253,7 +244,7 @@ func TestGPUStartFailureRemovesCandidateAndRecovers(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "fail-start-cid2"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard); err == nil || !strings.Contains(err.Error(), "NVIDIA Container Toolkit") {
+	if _, err := applyGrant(root); err == nil || !strings.Contains(err.Error(), "NVIDIA Container Toolkit") {
 		t.Fatalf("err %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "json", "cid2")); !os.IsNotExist(err) {
@@ -261,12 +252,12 @@ func TestGPUStartFailureRemovesCandidateAndRecovers(t *testing.T) {
 	}
 	current, err := Find(id)
 	if err != nil || current.ID != old.ID || !current.Running() {
-		t.Fatalf("old generation not restored: %+v %v", current, err)
+		t.Fatalf("old container not kept: %+v %v", current, err)
 	}
 	if err := os.Remove(filepath.Join(dir, "fail-start-cid2")); err != nil {
 		t.Fatal(err)
 	}
-	c, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard)
+	c, err := applyGrant(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +326,7 @@ func TestGPUInspectJSONShape(t *testing.T) {
 	}
 }
 
-func TestGPUDisableRecoversWithoutStartingBrokenOldGeneration(t *testing.T) {
+func TestGPUDisableRecoversWithoutStartingBrokenOldContainer(t *testing.T) {
 	root, id, old := gpuFixture(t)
 	setImageVersion(t, 1)
 	st, _ := envstate.Load(id)
@@ -357,16 +348,17 @@ func TestGPUDisableRecoversWithoutStartingBrokenOldGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	setGPUGrant(t, root, false)
-	c, err := Upgrade(root, "default", testPublishedImage, UpgradeOptions{}, io.Discard)
+	res, err := ApplyGrant(root, "default", testPublishedImage, Options{}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
+	c := res.Container
 	if c.ID == old.ID || c.GPUState() != GPUOff {
-		t.Fatalf("new generation %+v", c)
+		t.Fatalf("new container %+v", c)
 	}
 	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
 	if strings.Contains(string(calls), "start "+old.ID) {
-		t.Fatalf("started broken GPU generation: %s", calls)
+		t.Fatalf("started broken GPU container: %s", calls)
 	}
 	if !strings.Contains(string(calls), "commit --change LABEL io.agentbox.snapshot=true ") || !strings.Contains(string(calls), " "+old.ID+"\n") {
 		t.Fatal("writable layer not committed", string(calls))
@@ -391,7 +383,7 @@ func TestGPUDriverMissingRecordDoesNotRestart(t *testing.T) {
 	}
 }
 
-func TestGPUDisableBeforeRevisionMigration(t *testing.T) {
+func TestGPUDisableThenRevisionMigration(t *testing.T) {
 	root, id, old := gpuFixture(t)
 	setImageVersion(t, 2)
 	st, _ := envstate.Load(id)
@@ -413,12 +405,17 @@ func TestGPUDisableBeforeRevisionMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	setGPUGrant(t, root, false)
-	c, err := Upgrade(root, "default", testPublishedImage, UpgradeOptions{}, io.Discard)
+	// grant apply first: it saves the stopped container without starting
+	// it; upgrade then migrates the new container.
+	if _, err := ApplyGrant(root, "default", testPublishedImage, Options{}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Upgrade(root, "default", testPublishedImage, Options{}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.ID == old.ID || c.GPUState() != GPUOff {
-		t.Fatalf("new generation %+v", c)
+		t.Fatalf("new container %+v", c)
 	}
 	st, _ = envstate.Load(id)
 	if st.Revision != 2 || st.Operation != nil {

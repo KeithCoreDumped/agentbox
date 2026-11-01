@@ -1,12 +1,12 @@
 // The per-container reaper (design 03 §4): a detached host process that
-// watches run/<container>/exec/ and kills in-container sessions whose
+// watches <run dir>/exec/ and kills in-container sessions whose
 // shim died without cleaning them up.
 //
 // It is the guaranteed fallback behind the shim's reverse-kill fast
 // path: a SIGKILLed shim cannot run its own cleanup, but the kernel
 // releases its exec flock on death, which is exactly what the reaper
 // blocks on. One reaper per container, singleton-guarded by
-// run/<container>/reaper.lock; it shares the container's lifecycle —
+// <run dir>/reaper.lock; it shares the container's lifecycle —
 // no launchd plist, no global daemon.
 package container
 
@@ -61,18 +61,32 @@ const reaperLockFD = 3
 const reaperLockFDEnv = "AGENTBOX_REAPER_LOCK_FD"
 
 // execDir returns the host dir bind-mounted at GuestExecDir.
-func execDir(containerName string) string {
-	return paths.RunExecDir(containerName)
+func execDir(runDir string) string {
+	return paths.RunExecDir(runDir)
 }
 
-func reaperLockPath(containerName string) string {
-	return filepath.Join(paths.RunDir(containerName), "reaper.lock")
+func reaperLockPath(runDir string) string {
+	return filepath.Join(runDir, "reaper.lock")
+}
+
+// reaperTarget resolves the container a reaper watches. The reaper is
+// keyed by container ID: replacement renames containers, and the run
+// directory comes from the container's labels.
+func reaperTarget(containerID string) (Info, error) {
+	c, err := inspectByNameOrID(containerID)
+	if err != nil {
+		return Info{}, err
+	}
+	if c == nil {
+		return Info{}, fmt.Errorf("container not found: %s", containerID)
+	}
+	return *c, nil
 }
 
 // spawnReaper launches the detached reaper, handing it the held
 // reaper.lock fd. A var so tests can stub out process spawning —
 // os.Executable under `go test` is the test binary.
-var spawnReaper = func(containerName string, lockFile *os.File) error {
+var spawnReaper = func(containerID string, lockFile *os.File) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -87,7 +101,7 @@ var spawnReaper = func(containerName string, lockFile *os.File) error {
 	// immediately re-execs __reaper, so the real reaper's parent is
 	// init/launchd — never the shim — keeping it out of the shim's
 	// process group and out of any descendant snapshot (design 03 §4).
-	cmd := exec.Command(self, "__reaper-spawn", containerName)
+	cmd := exec.Command(self, "__reaper-spawn", containerID)
 	cmd.SysProcAttr = platform.DetachAttr()
 	cmd.ExtraFiles = []*os.File{lockFile}
 	cmd.Env = append(os.Environ(), reaperLockFDEnv+"="+strconv.Itoa(reaperLockFD))
@@ -101,8 +115,8 @@ var spawnReaper = func(containerName string, lockFile *os.File) error {
 // detected by a LOCK_NB probe on reaper.lock (design 03 §4). The probe
 // fd is passed to the spawned chain rather than released first, so the
 // lock is never free between "no reaper found" and "reaper running".
-func ensureReaper(containerName string) error {
-	f, acquired, err := fslock.TryLockFile(reaperLockPath(containerName))
+func ensureReaper(c Info) error {
+	f, acquired, err := fslock.TryLockFile(reaperLockPath(c.RunDir()))
 	if err != nil {
 		return err
 	}
@@ -110,14 +124,18 @@ func ensureReaper(containerName string) error {
 		return nil // a live reaper holds the lock
 	}
 	defer f.Close() // after Start, the child holds the lock on its own fd
-	return spawnReaper(containerName, f)
+	id := c.ID
+	if id == "" {
+		id = c.Name
+	}
+	return spawnReaper(id, f)
 }
 
 // startReaper is Ensure's post-provisioning hook. Best-effort: a spawn
 // failure degrades orphan cleanup but must not fail the session, so it
 // is reported on progress only.
-func startReaper(containerName string, progress io.Writer) {
-	if err := ensureReaper(containerName); err != nil {
+func startReaper(c Info, progress io.Writer) {
+	if err := ensureReaper(c); err != nil {
 		fmt.Fprintf(progress, "agentbox: warning: cannot start reaper: %v\n", err)
 	}
 }
@@ -126,13 +144,13 @@ func startReaper(containerName string, progress io.Writer) {
 // intermediate process of the double-fork. It forwards the inherited
 // reaper.lock fd, re-execs __reaper, and exits — reparenting the real
 // reaper to init/launchd while the lock stays held end to end.
-func ReaperSpawn(containerName string) int {
+func ReaperSpawn(containerID string) int {
 	self, err := os.Executable()
 	if err != nil {
 		return 1
 	}
 	var lockFile *os.File
-	cmd := exec.Command(self, "__reaper", containerName)
+	cmd := exec.Command(self, "__reaper", containerID)
 	if f := inheritedReaperLock(); f != nil {
 		lockFile = f
 		cmd.ExtraFiles = []*os.File{f}
@@ -171,10 +189,15 @@ func inheritedReaperLock() *os.File {
 // A reaper that cannot take the lock exits rather than standing by: the
 // fd handoff in the spawn path already guarantees exactly one reaper, so
 // a contested lock here means a manually invoked duplicate.
-func RunReaper(containerName string) int {
+func RunReaper(containerID string) int {
+	target, err := reaperTarget(containerID)
+	if err != nil {
+		return 1
+	}
+	runDir := target.RunDir()
 	lockFile := inheritedReaperLock()
 	if lockFile == nil {
-		f, acquired, err := fslock.TryLockFile(reaperLockPath(containerName))
+		f, acquired, err := fslock.TryLockFile(reaperLockPath(runDir))
 		if err != nil {
 			return 1
 		}
@@ -185,7 +208,7 @@ func RunReaper(containerName string) int {
 	}
 	defer lockFile.Close()
 
-	dir := execDir(containerName)
+	dir := execDir(runDir)
 	var mu sync.Mutex
 	tracked := map[string]bool{}
 	idleSince := time.Now()
@@ -193,7 +216,7 @@ func RunReaper(containerName string) int {
 	for {
 		// A stopped/removed container (or an unreachable daemon) ends
 		// the reaper; the next provisioning call respawns it.
-		if running, err := Running(containerName); err != nil || !running {
+		if running, err := Running(containerID); err != nil || !running {
 			return 0
 		}
 		empty := true
@@ -208,7 +231,7 @@ func RunReaper(containerName string) int {
 				if !tracked[id] {
 					tracked[id] = true
 					go func(id string) {
-						reapExec(containerName, dir, id)
+						reapExec(containerID, dir, id)
 						mu.Lock()
 						delete(tracked, id)
 						mu.Unlock()
@@ -234,14 +257,17 @@ func RunReaper(containerName string) int {
 // kill always goes through --kill, which waits out the publish window
 // in-container rather than concluding "no pid file" means "ended". Both
 // files are cleaned up afterwards (design 03 §4).
-func reapExec(containerName, dir, execID string) {
+func reapExec(containerID, dir, execID string) {
 	lockPath := filepath.Join(dir, execID+".lock")
 	unlock, err := fslock.Lock(lockPath)
 	if err != nil {
 		return
 	}
-	proxy.NewStore(paths.ProxyDir()).Revoke(containerName, execID)
-	_ = KillExec(containerName, execID)
+	// Proxy grants are keyed by the container name at session time.
+	if c, err := reaperTarget(containerID); err == nil {
+		proxy.NewStore(paths.ProxyDir()).Revoke(c.Name, execID)
+	}
+	_ = KillExec(containerID, execID)
 	_ = unlock()
 	_ = os.Remove(lockPath)
 	_ = os.Remove(filepath.Join(dir, execID+".pid"))

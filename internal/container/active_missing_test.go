@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
-	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
 // removeExternally deletes a stub container the way `docker rm` outside
@@ -39,7 +38,7 @@ func TestFindReportsActiveMissing(t *testing.T) {
 	_, id, c := unifiedFixture(t)
 	removeExternally(t, c.ID)
 	_, err := Find(id)
-	if !errors.Is(err, ErrActiveMissing) || !strings.Contains(err.Error(), "agentbox rm") {
+	if !errors.Is(err, ErrActiveMissing) || !strings.Contains(err.Error(), "agentbox reset") || !strings.Contains(err.Error(), c.Name) {
 		t.Fatalf("Find = %v", err)
 	}
 	if err := CheckWritable(id); err != nil {
@@ -66,11 +65,8 @@ func TestRemoveActiveClearsStateWhenContainerMissing(t *testing.T) {
 	if st, err := envstate.Load(id); err != nil || st != nil {
 		t.Fatalf("state not cleared: %+v %v", st, err)
 	}
-	if _, err := os.Stat(paths.RunDir(c.Name)); !os.IsNotExist(err) {
+	if _, err := os.Stat(c.RunDir()); !os.IsNotExist(err) {
 		t.Fatalf("run dir kept: %v", err)
-	}
-	if !strings.Contains(out.String(), "removed outside Agentbox") {
-		t.Fatalf("output:\n%s", out.String())
 	}
 	if err := RemoveHome("img:tag", id); err != nil {
 		t.Fatalf("home rm blocked: %v", err)
@@ -88,7 +84,7 @@ func TestRemoveHomeNotBlockedByMissingActive(t *testing.T) {
 func TestRemoveActiveMissingRefusesPendingOperation(t *testing.T) {
 	root, id, c := unifiedFixture(t)
 	st, _ := envstate.Load(id)
-	st.Operation = &envstate.Operation{Kind: envstate.OpRecreate, Status: envstate.StatusFailed, Phase: envstate.PhaseCreating}
+	st.Operation = &envstate.Operation{Kind: envstate.OpReplace, Command: "grant apply", Status: envstate.StatusFailed, Phase: envstate.PhaseCreating}
 	if err := envstate.Save(id, st); err != nil {
 		t.Fatal(err)
 	}
@@ -101,77 +97,27 @@ func TestRemoveActiveMissingRefusesPendingOperation(t *testing.T) {
 	}
 }
 
-func TestActiveMissingWithRetainedGenerationRollsBack(t *testing.T) {
-	root, id, old := unifiedFixture(t)
-	c, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
+// A container removed outside Agentbox is recreated by reset without a
+// confirmation: there is nothing left to lose.
+func TestResetRecreatesMissingContainerWithoutConfirmation(t *testing.T) {
+	root, id, c := unifiedFixture(t)
 	removeExternally(t, c.ID)
-	err = RemoveActive(root, "default", io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "agentbox rollback --generation N") {
-		t.Fatalf("RemoveActive = %v", err)
-	}
 	a := Evaluate(root, "default", "img:tag")
-	if !a.Blocked || a.Unknown != "active container is missing" || !strings.Contains(a.Messages(), "agentbox rm") {
+	if !a.Blocked || a.Unknown != "container is missing" || !strings.Contains(a.Messages(), "agentbox reset") {
 		t.Fatalf("assessment %+v", a)
 	}
-	hint := false
-	for _, f := range a.Findings {
-		hint = hint || (strings.Contains(f.Message, "retained generations 1 remain") && strings.Contains(f.Message, "agentbox rollback --generation N"))
-	}
-	if !hint {
-		t.Fatalf("no rollback hint: %+v", a.Findings)
-	}
-	var out bytes.Buffer
-	got, err := Rollback(root, "default", 1, &out)
+	got, err := Reset(root, "default", "img:tag", Options{}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, _ := envstate.Load(id)
-	if got.ID != old.ID || st.ActiveGeneration != 1 || st.ContainerID != old.ID || st.Operation != nil {
-		t.Fatalf("rollback state %+v", st)
-	}
-	// The generation whose container is gone is dropped from state, so
-	// status does not report it as a 0-byte reclaimable generation.
-	if _, ok := st.Generation(2); ok || len(st.Generations) != 1 {
-		t.Fatalf("missing generation kept: %+v", st.Generations)
-	}
-	if _, err := os.Stat(paths.RunDir(c.Name)); !os.IsNotExist(err) {
-		t.Fatalf("run dir of missing generation kept: %v", err)
-	}
-	if !strings.Contains(out.String(), "dropped it from workspace state") {
-		t.Fatalf("output:\n%s", out.String())
-	}
-	if a := Evaluate(root, "default", "img:tag"); a.Blocked || a.Retained != 0 || a.Unknown != "" {
-		t.Fatalf("after rollback: %+v", a)
-	}
-	if err := Prune(root, "default", 0, 0, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// A retained generation removed outside Agentbox is pruned without error.
-func TestPruneRetainedGenerationWithMissingContainer(t *testing.T) {
-	root, id, old := unifiedFixture(t)
-	if _, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard); err != nil {
-		t.Fatal(err)
+	if got.ID == c.ID || got.Name != c.Name {
+		t.Fatalf("reset = %+v", got)
 	}
 	st, _ := envstate.Load(id)
-	g2, _ := st.Generation(2)
-	removeExternally(t, old.ID)
-	removeExternally(t, g2.ContainerID)
-	if err := Prune(root, "default", 0, 1, io.Discard); err != nil {
-		t.Fatalf("prune --generation 1: %v", err)
-	}
-	if err := Prune(root, "default", 0, 0, io.Discard); err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	st, _ = envstate.Load(id)
-	if len(st.Generations) != 1 || st.ActiveGeneration != 3 || st.Operation != nil {
+	if st == nil || st.ContainerID != got.ID || len(st.Generations) != 1 || st.Operation != nil {
 		t.Fatalf("state %+v", st)
+	}
+	if _, err := os.Stat(c.RunDir()); !os.IsNotExist(err) {
+		t.Fatalf("old run dir kept: %v", err)
 	}
 }
