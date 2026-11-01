@@ -424,17 +424,19 @@ func TestSnapshotProtectedReadsOtherWorkspaceSchemas(t *testing.T) {
 	for _, tc := range []struct {
 		other     string
 		protected bool
+		unknown   bool
 	}{
-		{`{"schemaVersion":1,"generations":{"1":{"snapshotImageId":"sha256:snap"}}}`, true},
-		{`{"schemaVersion":1,"generations":{"1":{"snapshotImageId":"sha256:else"}}}`, false},
-		{`{"schemaVersion":99}`, true},
+		{`{"schemaVersion":1,"generations":{"1":{"snapshotImageId":"sha256:snap"}}}`, true, false},
+		{`{"schemaVersion":1,"generations":{"1":{"snapshotImageId":"sha256:else"}}}`, false, false},
+		{`{"schemaVersion":2,"generations":{"1":{"snapshotImageId":"sha256:snap"}}}`, true, false},
+		{`{"schemaVersion":99}`, true, true},
 	} {
 		if err := os.WriteFile(paths.EnvStateFile("other"), []byte(tc.other), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		got, err := snapshotProtected(id, 2, "sha256:snap")
-		if err != nil || got != tc.protected {
-			t.Errorf("%s: protected = %v, %v; want %v", tc.other, got, err, tc.protected)
+		got, unknown, err := snapshotProtected(id, 2, "sha256:snap", "")
+		if err != nil || got != tc.protected || (unknown != "") != tc.unknown {
+			t.Errorf("%s: protected = %v, %q, %v; want %v", tc.other, got, unknown, err, tc.protected)
 		}
 	}
 }

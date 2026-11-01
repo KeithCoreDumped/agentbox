@@ -432,7 +432,7 @@ docker exec
 * 暂无自动 GC,用户手动 `agentbox stop/rm`;
 * `agentbox upgrade [PATH]` 在维护独占锁内停止旧容器、`docker commit` 可写层、用当前 grant/create 参数创建新代并验证后再切换 active;旧代保持停止并显示 stale,需 `agentbox prune --generation N` 显式删除。活动会话时拒绝。新增或改变的挂载会遮蔽已有文件时默认拒绝,`--allow-shadow` 显式接受;HOME 内的其他子路径同样按此处理,目标在旧容器中不存在或为空目录时直接通过。替换 HOME、覆盖上述 HOME 保留路径或 `/run/agentbox` 的挂载始终拒绝。创建参数更新本身不推进 revision。hostname 是可延后的显示变化，不单独触发重建，随下一次必要的新代创建应用;
 * 兼容升级(`agentbox upgrade`)保留 apt 包、`/etc`、`/usr/local`、`/opt`;跨 epoch 的 `--rebuild` 从新镜像创建新代并保留旧代。回退是 `agentbox rollback --generation N`;
-* 保留:workspace、grant 挂载源内容、`agentbox-homes-v1` 中该 workspace 的 HOME 子目录(CLI 配置与会话历史)、grant 文件;`agentbox rm` 与 `unmanage` 也不删除这份 HOME。`rm` 拒绝在仍有 stale 代时删除 active;
+* 保留:workspace、grant 挂载源内容、`agentbox-homes-v1` 中该 workspace 的 HOME 子目录(CLI 配置与会话历史)、grant 文件;`agentbox rm` 与 `unmanage` 也不删除这份 HOME。`rm` 拒绝在仍有 stale 代时删除 active;active 容器已在 Agentbox 之外删除时,`rm` 清除该 workspace 的 environment state(见 04 第 3.3 节);
 * workspace 改名或移动后 hash 变化,新路径生成新容器,旧容器 label 中的路径不再存在,`agentbox list` 标记为 `orphan`,由 `agentbox rm` 清理;旧 `homes/<id>/` 成为 volume 内孤立目录,`home list` 标 `home-orphan`,由 `agentbox home rm` 或 `home export` 处理,不自动合并;
 * `docker volume prune --all` 在最后一个容器引用消失后可能删除整卷 `agentbox-homes-v1`;`rm` / `unmanage` / `doctor` / `status --details` 提示此风险,不创建占位容器来阻止 prune;
 * 维护只由用户手动触发，旧代与快照通过 `agentbox prune` 显式回收，HOME 历史不随回收删除。

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
@@ -144,10 +143,7 @@ func resumeRecreate(root, profile, id, imageTag string, old Info, st *envstate.F
 
 	if !phaseAtLeast(op, envstate.PhaseCreating) {
 		if op.SnapshotImageID == "" {
-			fmt.Fprintln(progress, "agentbox: saving writable-layer snapshot (this may take several minutes)")
-			started := time.Now()
-			snap, err := Commit(old.ID)
-			fmt.Fprintf(progress, "agentbox: snapshot phase took %s\n", time.Since(started).Round(time.Second))
+			snap, err := commitSnapshot(id, st, old.ID, progress)
 			if err != nil {
 				return nil, failMaintenance(id, st, &old, wasRunning, err)
 			}

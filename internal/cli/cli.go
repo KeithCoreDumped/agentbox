@@ -254,7 +254,8 @@ func cmdUnmanage(args []string, stdout, stderr io.Writer) int {
 		key = abs
 	}
 
-	if st, err := envstate.Load(workspace.ID(key, workspace.DefaultProfile)); err != nil {
+	st, err := envstate.Load(workspace.ID(key, workspace.DefaultProfile))
+	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	} else if st != nil {
@@ -273,6 +274,11 @@ func cmdUnmanage(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stdout, "unmanaged %s\n", key)
+	if st != nil {
+		// unmanage only edits the registry; containers and environment
+		// state stay until `agentbox rm`, which needs a managed path.
+		fmt.Fprintf(stderr, "agentbox: containers and environment state are kept; to remove them, run `agentbox manage %s` and then `agentbox rm %s`\n", key, key)
+	}
 	fmt.Fprintf(stderr, "agentbox: %s\n", homes.PruneWarning)
 	return 0
 }
@@ -737,6 +743,16 @@ func cmdRm(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	c, err := container.Find(workspace.ID(root, entry.Profile))
+	if errors.Is(err, container.ErrActiveMissing) {
+		// The container was removed outside Agentbox; RemoveActive
+		// clears the leftover state.
+		if err := container.RemoveActive(root, entry.Profile, stderr); err != nil {
+			fmt.Fprintf(stderr, "Agentbox: failed to clear state for %s: %v\n", root, err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "cleared state for %s\n", root)
+		return 0
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1

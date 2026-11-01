@@ -18,8 +18,13 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
-// SchemaVersion is the only supported environment-state schema.
-const SchemaVersion = 2
+// SchemaVersion is the environment-state schema this CLI writes.
+// Schema 3 adds Operation.SnapshotToken; schema 2 files carry no token
+// and are read as-is, then written as schema 3 on the next save.
+const SchemaVersion = 3
+
+// compatSchemaVersion is the oldest schema read without migration.
+const compatSchemaVersion = 2
 
 // Operation kinds persisted while maintenance is in flight.
 const (
@@ -92,6 +97,7 @@ type Operation struct {
 	CandidateID          string          `json:"candidateId,omitempty"`
 	CandidateName        string          `json:"candidateName,omitempty"`
 	SnapshotImageID      string          `json:"snapshotImageId,omitempty"`
+	SnapshotToken        string          `json:"snapshotToken,omitempty"`
 	MigrationID          string          `json:"migrationId,omitempty"`
 	StepID               string          `json:"stepId,omitempty"`
 	CompletedSteps       []string        `json:"completedSteps,omitempty"`
@@ -284,7 +290,7 @@ func Load(workspaceID string) (*File, error) {
 	if f.SchemaVersion == 1 {
 		return nil, fmt.Errorf("management metadata requires migration; run `agentbox upgrade` (metadata is backed up first)")
 	}
-	if f.SchemaVersion != SchemaVersion {
+	if f.SchemaVersion < compatSchemaVersion || f.SchemaVersion > SchemaVersion {
 		reason := fmt.Sprintf("schemaVersion %d is not supported", f.SchemaVersion)
 		if f.SchemaVersion == 0 {
 			reason = "missing schemaVersion"
@@ -313,7 +319,7 @@ func LoadReferences(workspaceID string) (*File, error) {
 	if err := json.Unmarshal(data, &f); err != nil {
 		return nil, err
 	}
-	if f.SchemaVersion != 1 && f.SchemaVersion != SchemaVersion {
+	if f.SchemaVersion < 1 || f.SchemaVersion > SchemaVersion {
 		return nil, fmt.Errorf("state schema %d is not readable by this CLI", f.SchemaVersion)
 	}
 	return &f, nil
@@ -383,7 +389,7 @@ func Migrate(id string) error {
 	if f.HelperProtocol > auxfiles.ProtocolVersion {
 		return fmt.Errorf("container helper requires a newer Agentbox CLI; install a newer CLI")
 	}
-	if f.SchemaVersion == SchemaVersion {
+	if f.SchemaVersion >= compatSchemaVersion && f.SchemaVersion <= SchemaVersion {
 		return nil
 	}
 	if f.SchemaVersion > SchemaVersion {

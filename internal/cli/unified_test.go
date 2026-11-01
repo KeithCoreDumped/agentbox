@@ -97,3 +97,46 @@ func TestUnifiedRetiredCommandsAreRemoved(t *testing.T) {
 		}
 	}
 }
+
+// A container removed outside Agentbox leaves state that `rm` clears;
+// `unmanage` points there instead of touching state itself.
+func TestRmClearsStateOfExternallyRemovedContainer(t *testing.T) {
+	setupDoctor(t, "2.0.5", "2.0.5", false)
+	file := mustLookPath(t, "docker")
+	body, _ := os.ReadFile(file)
+	body = bytes.Replace(body, []byte("case \"$1\" in"), []byte("case \"$1\" in\n  inspect) echo \"Error: No such object: $2\" >&2; exit 1 ;;"), 1)
+	os.WriteFile(file, body, 0755)
+	root, err := workspace.Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace.Manage(root, "default")
+	id := workspace.ID(root, "default")
+	if err := envstate.SeedActive(id, "cidgone", "ws-g1", 1); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := Run([]string{"status", root}, &out, &errb); code != 1 || !strings.Contains(out.String(), "run `agentbox rm`") {
+		t.Fatalf("status exit %d:\n%s%s", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := Run([]string{"unmanage", root}, &out, &errb); code != 0 || !strings.Contains(errb.String(), "agentbox rm") {
+		t.Fatalf("unmanage exit %d:\n%s", code, errb.String())
+	}
+	if st, _ := envstate.Load(id); st == nil {
+		t.Fatal("unmanage removed environment state")
+	}
+	workspace.Manage(root, "default")
+	out.Reset()
+	errb.Reset()
+	if code := Run([]string{"rm", root}, &out, &errb); code != 0 {
+		t.Fatalf("rm exit %d:\n%s%s", code, out.String(), errb.String())
+	}
+	if st, err := envstate.Load(id); err != nil || st != nil {
+		t.Fatalf("state not cleared: %+v %v", st, err)
+	}
+	if !strings.Contains(errb.String(), "removed outside Agentbox") {
+		t.Fatalf("rm stderr:\n%s", errb.String())
+	}
+}

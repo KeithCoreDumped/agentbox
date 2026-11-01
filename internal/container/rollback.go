@@ -1,6 +1,7 @@
 package container
 
 import (
+	"errors"
 	"fmt"
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"io"
@@ -86,7 +87,9 @@ func Rollback(root, profile string, generation int, progress io.Writer) (*Info, 
 			return nil, err
 		}
 	}
-	if current, err := Find(id); err != nil {
+	// An active container removed outside Agentbox has nothing to stop;
+	// switching to a retained generation is the recovery.
+	if current, err := Find(id); err != nil && !errors.Is(err, ErrActiveMissing) {
 		return nil, err
 	} else if current != nil {
 		if held, err := heldExecLocks(current.Name); err != nil {
@@ -196,7 +199,7 @@ func Prune(root, profile string, keep, generation int, w io.Writer) error {
 	if st == nil {
 		return fmt.Errorf("no environment state for %s", root)
 	}
-	if c, err := Find(id); err != nil {
+	if c, err := Find(id); err != nil && !errors.Is(err, ErrActiveMissing) {
 		return err
 	} else if c != nil {
 		if held, err := heldExecLocks(c.Name); err != nil {
@@ -287,7 +290,7 @@ func removeGenerationLocked(id string, st *envstate.File, generation int, w io.W
 		}
 	}
 	if snap := g.SnapshotImageID; snap != "" {
-		protected, err := snapshotProtected(id, generation, snap)
+		protected, _, err := snapshotProtected(id, generation, snap, "")
 		if err != nil {
 			return fail(err)
 		}
@@ -308,19 +311,25 @@ func removeGenerationLocked(id string, st *envstate.File, generation int, w io.W
 	fmt.Fprintf(w, "agentbox: pruned generation %d; HOME history, workspace and grants are retained\n", generation)
 	return nil
 }
-func snapshotProtected(id string, generation int, snap string) (bool, error) {
+
+// snapshotProtected reports whether snap is still referenced by a live
+// container, a generation other than (id, generation), or an operation.
+// token is the image's operation label, matched against operations whose
+// commit has not recorded an image ID yet. When some state file cannot be
+// read, the snapshot is kept and unknown names the reason.
+func snapshotProtected(id string, generation int, snap, token string) (protected bool, unknown string, err error) {
 	infos, err := List()
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	for _, c := range infos {
 		if c.Image == snap || c.ImageID == snap || c.SnapshotImage() == snap {
-			return true, nil
+			return true, "", nil
 		}
 	}
 	files, err := filepath.Glob(filepath.Join(paths.StateDir(), "environments", "*.json"))
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	for _, file := range files {
 		other := strings.TrimSuffix(filepath.Base(file), ".json")
@@ -329,7 +338,10 @@ func snapshotProtected(id string, generation int, snap string) (bool, error) {
 		// the snapshot when they cannot be read.
 		st, err := envstate.LoadReferences(other)
 		if err != nil {
-			return true, nil
+			if unknown == "" {
+				unknown = fmt.Sprintf("state %s cannot be read: %v", file, err)
+			}
+			continue
 		}
 		if st == nil {
 			continue
@@ -339,14 +351,14 @@ func snapshotProtected(id string, generation int, snap string) (bool, error) {
 				continue
 			}
 			if g.SnapshotImageID == snap || g.BaseImageDigest == snap {
-				return true, nil
+				return true, "", nil
 			}
 		}
-		if st.Operation != nil && (st.Operation.SnapshotImageID == snap || st.Operation.TargetImage == snap) {
-			return true, nil
+		if op := st.Operation; op != nil && (op.SnapshotImageID == snap || op.TargetImage == snap || (token != "" && op.SnapshotToken == token)) {
+			return true, "", nil
 		}
 	}
-	return false, nil
+	return unknown != "", unknown, nil
 }
 
 // RemoveActive removes the active container when it is the only generation.
@@ -374,7 +386,8 @@ func RemoveActive(root, profile string, progress io.Writer) error {
 		return err
 	}
 	c, err := Find(id)
-	if err != nil {
+	missing := errors.Is(err, ErrActiveMissing)
+	if err != nil && !missing {
 		return err
 	}
 	if st != nil && st.Operation != nil {
@@ -383,17 +396,33 @@ func RemoveActive(root, profile string, progress io.Writer) error {
 	if st != nil {
 		for k := range st.Generations {
 			if k != fmt.Sprintf("%d", st.ActiveGeneration) {
+				if missing {
+					return fmt.Errorf("active container %s was removed outside Agentbox and retained generations remain; switch to one with `agentbox rollback --generation N`, or remove them with `agentbox prune` before `agentbox rm`", st.ContainerID)
+				}
 				return fmt.Errorf("stale generations remain; remove them with `agentbox prune --generation N` before `agentbox rm`")
 			}
 		}
 	}
-	if c == nil {
+	if missing {
+		name := ""
+		if g, ok := st.Active(); ok {
+			name = g.Name
+		}
+		if name != "" {
+			if filepath.Base(name) != name || name == "." || name == ".." {
+				return fmt.Errorf("invalid managed generation name")
+			}
+			_ = os.RemoveAll(paths.RunDir(name))
+		}
+		fmt.Fprintf(progress, "agentbox: active container %s was removed outside Agentbox; clearing workspace state\n", st.ContainerID)
+	} else if c == nil {
 		return fmt.Errorf("no container for %s", root)
+	} else {
+		if err := Remove(c.ID); err != nil {
+			return err
+		}
+		_ = os.RemoveAll(paths.RunDir(c.Name))
 	}
-	if err := Remove(c.ID); err != nil {
-		return err
-	}
-	_ = os.RemoveAll(paths.RunDir(c.Name))
 	if st != nil {
 		if g, ok := st.Active(); ok && g.SnapshotImageID != "" {
 			st.DeleteGeneration(st.ActiveGeneration)

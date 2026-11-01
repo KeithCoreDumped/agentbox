@@ -128,12 +128,15 @@ func Evaluate(root, profile, image string) Assessment {
 		}
 		a.Snapshots = len(seen)
 	}
-	if snaps, err := orphanSnapshots(id); err != nil {
+	if scan, err := orphanSnapshots(id); err != nil {
 		a.add(false, fmt.Sprintf("cannot inspect orphan snapshots: %v", err))
 	} else {
-		a.Snapshots += len(snaps)
-		for _, snap := range snaps {
+		a.Snapshots += len(scan.Orphans)
+		for _, snap := range scan.Orphans {
 			a.Bytes += imageSize(snap)
+		}
+		if note := scan.undeterminedNote(); note != "" {
+			a.add(false, note)
 		}
 	}
 	if a.Retained > 0 || a.Snapshots > 0 {
