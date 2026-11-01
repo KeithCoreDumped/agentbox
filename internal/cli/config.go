@@ -158,7 +158,7 @@ func proxyRuntimeCheck(stderr io.Writer) int {
 		return 0
 	}
 	if err := proxyCheck(); err != nil {
-		fmt.Fprintf(stderr, "Agentbox: proxy check: %v\n", err)
+		fmt.Fprintf(stderr, "Agentbox: config check: [proxy]: %v\n", err)
 		var configErr *container.ProxyConfigError
 		if errors.As(err, &configErr) {
 			return 95

@@ -63,3 +63,12 @@ LABEL io.agentbox.revision=${AGENTBOX_REVISION}
 
 COPY environment/epoch /usr/share/agentbox/epoch
 COPY environment/migrations /usr/share/agentbox/migrations
+
+# Baseline manifest for cross-epoch replay (docs/plans/261102-cross-epoch-replay.md):
+# dpkg packages, apt manual marks, global npm/system pip packages and the
+# hash of every file under /etc, /usr/local and /opt, as the collector sees
+# them. Keep this the last filesystem step so the manifest covers the image.
+RUN --mount=type=bind,source=internal/replay/collect.sh,target=/tmp/agentbox-collect.sh \
+    sh /tmp/agentbox-collect.sh > /tmp/agentbox-baseline.json \
+    && mv /tmp/agentbox-baseline.json /usr/share/agentbox/baseline.json \
+    && chmod 0644 /usr/share/agentbox/baseline.json

@@ -165,6 +165,11 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 		}
 	}
 
+	if op.Kind == envstate.OpRebuild && op.Command == "upgrade" && (old == nil || old.ID != candidate.ID) {
+		if err := replayIntoCandidate(id, old, *candidate, progress); err != nil {
+			return nil, fail(err)
+		}
+	}
 	if old != nil && old.ID != candidate.ID {
 		if held, err := heldExecLocks(*old); err != nil {
 			return nil, fail(err)

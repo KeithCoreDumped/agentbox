@@ -4,6 +4,7 @@ package container
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/release"
+	"github.com/KeithCoreDumped/agentbox/internal/replay"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -428,7 +430,69 @@ func TestUnifiedHelperFailureIsRecoverable(t *testing.T) {
 }
 
 // Across epochs upgrade discards the writable layer, so it asks first.
+// stubReplay replaces the cross-epoch replay with a plan of one apt
+// package; failed makes the replay report it as failed.
+func stubReplay(t *testing.T, failed bool) *int {
+	t.Helper()
+	oldP, oldR := replayPrepare, replayRun
+	t.Cleanup(func() { replayPrepare, replayRun = oldP, oldR })
+	runs := 0
+	replayPrepare = func(_ context.Context, in replay.PlanInput) (*replay.Plan, error) {
+		return &replay.Plan{Version: 1, Source: in.Source, AptInstall: []replay.AptChange{{Name: "htop"}}}, nil
+	}
+	replayRun = func(_ context.Context, in replay.RunInput) (*replay.Report, error) {
+		runs++
+		if j, err := replay.LoadJournal(in.Dir); err != nil || j == nil || j.Source != in.Source || len(j.Plan.AptInstall) != 1 {
+			t.Errorf("replay journal %+v %v for source %s", j, err, in.Source)
+		}
+		item := replay.Item{Name: "htop"}
+		if failed {
+			return &replay.Report{Failed: []replay.Item{item}}, nil
+		}
+		return &replay.Report{Restored: []replay.Item{item}}, nil
+	}
+	return &runs
+}
+
+func crossEpochFixture(t *testing.T) (string, string, *Info) {
+	t.Helper()
+	root, id, old := unifiedFixture(t)
+	dir := filepath.Dir(dockerBin)
+	os.WriteFile(filepath.Join(dir, "image-labels.json"), []byte(`{"io.agentbox.helper-protocol":"5","io.agentbox.compat-epoch":"2","io.agentbox.revision":"1"}`), 0600)
+	if err := cacheRelease(testPublishedImage, &release.Manifest{SchemaVersion: 1, CompatEpoch: 2, Revision: 1}); err != nil {
+		t.Fatal(err)
+	}
+	return root, id, old
+}
+
+// A failed replay keeps the old container and the journal; the rerun
+// replays again and only then removes the old container.
+func TestCrossEpochReplayFailureKeepsOldContainer(t *testing.T) {
+	runs := stubReplay(t, true)
+	root, id, old := crossEpochFixture(t)
+	if _, err := Upgrade(root, "default", testPublishedImage, Options{Yes: true}, io.Discard); err == nil || !strings.Contains(err.Error(), "rerun `agentbox upgrade`") {
+		t.Fatalf("failed replay: %v", err)
+	}
+	if c, _ := inspectByNameOrID(old.ID); c == nil {
+		t.Fatal("failed replay removed the old container")
+	}
+	if st, _ := envstate.Load(id); st.Operation == nil || st.ContainerID != old.ID {
+		t.Fatalf("failed replay state: %+v", st)
+	}
+	*runs = 0
+	runs = stubReplay(t, false)
+	c, err := Upgrade(root, "default", testPublishedImage, Options{}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *runs != 1 || c.ID == old.ID {
+		t.Fatalf("resumed replay runs=%d container=%s", *runs, c.ID)
+	}
+	onlyContainer(t, root, id)
+}
+
 func TestCrossEpochUpgradeAsksBeforeDiscarding(t *testing.T) {
+	runs := stubReplay(t, false)
 	root, id, old := unifiedFixture(t)
 	dir := filepath.Dir(dockerBin)
 	os.WriteFile(filepath.Join(dir, "image-labels.json"), []byte(`{"io.agentbox.helper-protocol":"5","io.agentbox.compat-epoch":"2","io.agentbox.revision":"1"}`), 0600)
@@ -440,7 +504,7 @@ func TestCrossEpochUpgradeAsksBeforeDiscarding(t *testing.T) {
 	}
 	_, err := Upgrade(root, "default", testPublishedImage, Options{}, io.Discard)
 	var need *ConfirmationRequiredError
-	if !errors.As(err, &need) || need.Prompt.Kind != "cross-epoch" || !strings.Contains(need.Prompt.Summary, "creates a new system environment") {
+	if !errors.As(err, &need) || need.Prompt.Kind != "cross-epoch" || !strings.Contains(need.Prompt.Summary, "creates a new system environment") || !strings.Contains(need.Prompt.Summary, "Will try to restore: 1 apt package") {
 		t.Fatalf("implicit cross-epoch upgrade: %v", err)
 	}
 	if st, _ := envstate.Load(id); st.Operation != nil || st.ContainerID != old.ID {
@@ -452,6 +516,9 @@ func TestCrossEpochUpgradeAsksBeforeDiscarding(t *testing.T) {
 	}
 	if c.ID == old.ID || c.SnapshotImage() != "" {
 		t.Fatal("cross-epoch upgrade merged the old writable layer")
+	}
+	if *runs != 1 {
+		t.Fatalf("replay ran %d times", *runs)
 	}
 	onlyContainer(t, root, id)
 	st, _ := envstate.Load(id)

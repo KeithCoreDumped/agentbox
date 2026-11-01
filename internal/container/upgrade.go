@@ -23,6 +23,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/migrate"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/release"
+	"github.com/KeithCoreDumped/agentbox/internal/replay"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -72,6 +73,7 @@ type Plan struct {
 	overwrite  bool
 	resumeOnly bool
 	notCreated bool
+	replay     *replay.Plan // cross-epoch system changes to replay
 }
 
 // PlanUpgrade computes the upgrade plan without changing anything. A
@@ -215,9 +217,13 @@ func planUpgradeLocked(root, profile, id, imageTag string) (*Plan, error) {
 	}
 	switch plan.decision.kind {
 	case upgradeCross:
-		p := crossEpochPrompt(*c, plan.decision.current, plan.decision.target)
-		plan.Prompts = append(plan.Prompts, p)
-		plan.Actions = append(plan.Actions, fmt.Sprintf("create a new system environment %s (container changes outside HOME, the workspace and grant mounts are discarded)", plan.decision.target))
+		rp, err := prepareReplay(*c, st, io.Discard)
+		if err != nil {
+			return nil, fmt.Errorf("collecting system changes of %s: %w", c.Name, err)
+		}
+		plan.replay = rp
+		plan.Prompts = append(plan.Prompts, crossEpochReplayPrompt(*c, rp, plan.decision.current, plan.decision.target))
+		plan.Actions = append(plan.Actions, fmt.Sprintf("create a new system environment %s and replay system changes (apt, npm/pip, /usr/local, /opt) into it", plan.decision.target))
 		if sp, err := shadowPrompt(*c, g, root); err != nil {
 			return nil, err
 		} else if sp != nil {
@@ -290,17 +296,6 @@ func decideUpgrade(c Info, st *envstate.File, imageTag, pinned string) (upgradeD
 	}
 	d.kind = upgradeInPlace
 	return d, nil
-}
-
-func crossEpochPrompt(c Info, current, target envver.Version) Prompt {
-	return Prompt{
-		Kind:      "cross-epoch",
-		Workspace: c.WorkspaceID(),
-		Summary: fmt.Sprintf("Upgrading %s from %s to %s creates a new system environment.\n"+
-			"Changes made in the container outside HOME, the workspace and grant mounts (apt packages, /usr/local, /opt, /etc) are not kept.\n"+
-			"HOME, the workspace and grant mounts are not affected.", c.Name, current, target),
-		Question: "Continue?",
-	}
 }
 
 // componentPrompt lists components installed in the container that are
@@ -458,6 +453,9 @@ func executeUpgrade(root, profile, id string, plan *Plan, progress io.Writer) (*
 		if err != nil {
 			return nil, err
 		}
+		if err := saveReplayPlan(id, c.ID, plan.replay); err != nil {
+			return nil, err
+		}
 		return finish(crossEpochRebuild(root, profile, id, *c, st, g, plan.image, plan.ref, plan.decision.target, progress))
 	}
 	g, err := CheckWorkspaceGrant(root, profile, c)
@@ -491,9 +489,9 @@ func executeUpgrade(root, profile, id string, plan *Plan, progress io.Writer) (*
 }
 
 // crossEpochRebuild replaces the container with one created from the new
-// image. The writable layer is discarded: until the cross-epoch replay
-// migration (plan 261102-cross-epoch-replay) is implemented, this is the
-// only cross-epoch path, and the caller has confirmed it.
+// image. The writable layer is not kept; resumeReplace replays the
+// confirmed system changes (crossepoch.go) before removing the old
+// container.
 func crossEpochRebuild(root, profile, id string, old Info, st *envstate.File, g grants.Grant, pinned, ref string, target envver.Version, progress io.Writer) (*Info, error) {
 	if _, err := prepareCreate(root, profile, pinned, progress); err != nil {
 		return nil, err
