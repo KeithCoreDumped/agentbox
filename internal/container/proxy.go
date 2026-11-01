@@ -507,6 +507,9 @@ func readyProxy(c Info) (proxy.Snapshot, bool) {
 
 func startContainer(c Info, w io.Writer) (err error) {
 	if !c.Running() {
+		if err = checkBindSources(c); err != nil {
+			return err
+		}
 		if c.Labels[uvcache.Label] == "true" {
 			if err = uvcache.EnsureRoot(); err != nil {
 				return err

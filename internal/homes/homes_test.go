@@ -48,6 +48,9 @@ func TestCreateMountSpec(t *testing.T) {
 	if got != want {
 		t.Fatalf("got %q", got)
 	}
+	if got := CreateMountSpec("/home/a,b", id); !strings.Contains(got, `,"dst=/home/a,b",`) {
+		t.Fatalf("comma HOME not quoted: %q", got)
+	}
 }
 
 func TestCheckVolumeLabels(t *testing.T) {

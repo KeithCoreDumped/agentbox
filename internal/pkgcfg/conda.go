@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/KeithCoreDumped/agentbox/internal/mountspec"
 )
 
 const CondaLabel = "agentbox.conda"
@@ -206,7 +208,7 @@ func ParseCondaLabel(raw string) (*CondaInfo, error) {
 func (c *CondaInfo) DockerArgs() []string {
 	var args []string
 	for _, m := range c.Mounts {
-		args = append(args, "--mount", "type=bind,src="+m.Path+",dst="+m.Path+",readonly")
+		args = append(args, "--mount", mountspec.Bind(m.Path, m.Path, true))
 	}
 	return append(args, "--env", "CONDARC=/run/agentbox/config/condarc", "--label", CondaLabel+"="+c.Label())
 }

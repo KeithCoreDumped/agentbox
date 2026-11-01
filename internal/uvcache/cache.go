@@ -12,6 +12,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/mountspec"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 )
@@ -33,7 +34,7 @@ type State struct {
 }
 
 func MountSpec() string {
-	return "type=bind,src=" + paths.UVCacheMountDir() + ",dst=" + GuestRoot + ",readonly,bind-recursive=writable,bind-propagation=rslave"
+	return mountspec.Bind(paths.UVCacheMountDir(), GuestRoot, true, "bind-recursive=writable", "bind-propagation=rslave")
 }
 
 // EnsureRoot creates only the fixed mount parent. An unmounted merged remains

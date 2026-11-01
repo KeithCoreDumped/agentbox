@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/KeithCoreDumped/agentbox/internal/mountspec"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -144,8 +145,8 @@ func IdentityRel(id string) string {
 // CreateMountSpec is the docker --mount value for a workspace container.
 // volume-subpath requires HomeRel(id) to already exist.
 func CreateMountSpec(dst, id string) string {
-	return fmt.Sprintf("type=volume,src=%s,dst=%s,volume-subpath=%s,volume-nocopy",
-		VolumeName, dst, HomeRel(id))
+	return "type=volume,src=" + VolumeName + "," + mountspec.Field("dst", dst) +
+		",volume-subpath=" + HomeRel(id) + ",volume-nocopy"
 }
 
 // VolumeLabels are applied at docker volume create.

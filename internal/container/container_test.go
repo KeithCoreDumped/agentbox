@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -36,7 +37,10 @@ func fakeDocker(t *testing.T, script string) {
 	refreshRunTools = func(Info, bool) (map[string]tools.Entry, pkgcfg.Report, error) { return nil, pkgcfg.Report{}, nil }
 	oldPrepare := prepareStartTools
 	prepareStartTools = func(*Info, string) error { return nil }
-	t.Cleanup(func() { refreshRunTools = oldRefresh; prepareStartTools = oldPrepare })
+	// Inspect fixtures name host paths that do not exist here.
+	oldStat := statBindSource
+	statBindSource = func(string) (fs.FileInfo, error) { return nil, nil }
+	t.Cleanup(func() { refreshRunTools = oldRefresh; prepareStartTools = oldPrepare; statBindSource = oldStat })
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "docker")
 	script = strings.Replace(script, "#!/bin/sh", "#!/bin/sh\nif [ \"$1\" = info ] && [ \"$3\" = '{{json .SecurityOptions}}' ]; then printf '[]\\n'; exit 0; fi\nif [ \"$1\" = image ] && [ \"$4\" = '{{.Architecture}}' ]; then echo "+runtime.GOARCH+"; exit 0; fi", 1)
@@ -258,7 +262,7 @@ case "$1" in
       "$dir/template.json" > "$dir/json/$cid"
     shift
     python3 - "$dir/json/$cid" "$@" <<'PY'
-import json, sys
+import csv, json, sys
 path, *args = sys.argv[1:]
 with open(path) as f: doc = json.load(f)
 c = doc[0]
@@ -280,7 +284,7 @@ for i, arg in enumerate(args):
         key, value = args[i+1].split('=', 1)
         labels[key] = value
     if arg == '--mount':
-        opts=dict(x.split('=',1) if '=' in x else (x,'true') for x in args[i+1].split(','))
+        opts=dict(x.split('=',1) if '=' in x else (x,'true') for x in next(csv.reader([args[i+1]])))
         if opts.get('type') == 'bind':
             mounts.append({'Type':'bind','Source':opts.get('src',opts.get('source')),'Target':opts.get('dst',opts.get('target')),'ReadOnly':'readonly' in opts})
     if arg == '-v':
@@ -413,8 +417,8 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 	for _, want := range []string{
 		"--init",
 		"--label agentbox.workspace-id=" + id,
-		"-v " + root + ":" + root,
-		"-v " + paths.RunDir(name) + ":" + paths.GuestRunDir,
+		"--mount type=bind,src=" + root + ",dst=" + root + " ",
+		"--mount type=bind,src=" + paths.RunDir(name) + ",dst=" + paths.GuestRunDir + " ",
 		"--mount " + homes.CreateMountSpec(hostHome, id),
 		"-e HOME=" + hostHome,
 		"-e USER=" + hostUser,
@@ -576,8 +580,8 @@ func TestCreateArgsLayout(t *testing.T) {
 		"-e AGENTBOX_MANAGED=1",
 		"-e AGENTBOX_WORKSPACE=/Users/alice/src/proj",
 		"-e AGENTBOX_GUEST_PLATFORM=linux",
-		"-v /Users/alice/src/proj:/Users/alice/src/proj",
-		"-v /host/run/proj-managed-abc-g1:" + paths.GuestRunDir,
+		"--mount type=bind,src=/Users/alice/src/proj,dst=/Users/alice/src/proj ",
+		"--mount type=bind,src=/host/run/proj-managed-abc-g1,dst=" + paths.GuestRunDir + " ",
 		"--mount " + homes.CreateMountSpec("/Users/alice", "id123"),
 		"img:tag sleep infinity",
 	} {
@@ -604,8 +608,8 @@ func TestCreateArgsGrantMountsAndDevices(t *testing.T) {
 	})
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
-		"-v /opt/Xilinx:/opt/Xilinx:ro",
-		"-v /opt/tools:/opt/tools",
+		"--mount type=bind,src=/opt/Xilinx,dst=/opt/Xilinx,readonly ",
+		"--mount type=bind,src=/opt/tools,dst=/opt/tools ",
 		"--device /dev/ttyUSB0",
 		"--device /dev/ttyUSB1",
 		"--label agentbox.grants-digest=" + grants.Digest(g),
@@ -647,7 +651,7 @@ func TestEnsureCreateIncludesGrantMount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "-v " + mount + ":" + mount + ":ro"
+	want := "--mount type=bind,src=" + mount + ",dst=" + mount + ",readonly"
 	if !strings.Contains(string(calls), want) {
 		t.Fatalf("create missing %q:\n%s", want, calls)
 	}

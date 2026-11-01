@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/KeithCoreDumped/agentbox/internal/mountspec"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
@@ -97,7 +98,7 @@ func EnsurePythonDir(dir string) error {
 }
 
 func PythonMountSpec(dir string) string {
-	return "type=bind,src=" + dir + ",dst=" + dir + ",readonly"
+	return mountspec.Bind(dir, dir, true)
 }
 
 // CheckPythonOverlap rejects a directory that contains HOME or overlaps another

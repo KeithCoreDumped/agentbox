@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/mountspec"
 )
 
 // LabelCUDA records the host CUDA Toolkit directory mounted at create. It is
@@ -62,7 +63,7 @@ func cudaCreateArgs(dir string) []string {
 	}
 	var args []string
 	for _, m := range cudaMounts(dir) {
-		args = append(args, "--mount", "type=bind,src="+m.Source+",dst="+m.Destination+",readonly")
+		args = append(args, "--mount", mountspec.Bind(m.Source, m.Destination, true))
 	}
 	return append(args, "-e", "CUDA_HOME="+grants.CUDAGuestRoot)
 }

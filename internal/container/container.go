@@ -29,6 +29,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/linkagent"
 	"github.com/KeithCoreDumped/agentbox/internal/metadata"
+	"github.com/KeithCoreDumped/agentbox/internal/mountspec"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
@@ -1230,20 +1231,18 @@ func createArgs(o createOpts) ([]string, error) {
 	} {
 		args = append(args, "-e", e[0]+"="+e[1])
 	}
+	// --mount, unlike -v, refuses a missing bind source instead of
+	// creating it as root on the host.
 	args = append(args,
-		"-v", o.Root+":"+o.Root,
-		"-v", o.RunDir+":"+paths.GuestRunDir,
+		"--mount", mountspec.Bind(o.Root, o.Root, false),
+		"--mount", mountspec.Bind(o.RunDir, paths.GuestRunDir, false),
 		"--mount", homes.CreateMountSpec(o.Home, o.ID))
 	for _, m := range o.Grant.Mounts {
-		spec := m.Path + ":" + m.Path
-		if m.Mode == grants.MountModeRO {
-			spec += ":ro"
-		}
-		args = append(args, "-v", spec)
+		args = append(args, "--mount", mountspec.Bind(m.Path, m.Path, m.Mode == grants.MountModeRO))
 	}
-	args = append(args, "--mount", "type=bind,src="+paths.ToolsDir()+",dst="+tools.GuestRoot+",readonly")
+	args = append(args, "--mount", mountspec.Bind(paths.ToolsDir(), tools.GuestRoot, true))
 	for _, sub := range homes.ToolUpdateDirs {
-		args = append(args, "--mount", "type=bind,src="+paths.EmptyDir()+",dst="+filepath.Join(o.Home, sub)+",readonly")
+		args = append(args, "--mount", mountspec.Bind(paths.EmptyDir(), filepath.Join(o.Home, sub), true))
 	}
 	if o.Grant.UV {
 		if o.UVPython == "" {
@@ -1584,6 +1583,28 @@ func Start(nameOrID string) error {
 	}
 	return startContainer(*c, io.Discard)
 }
+
+// statBindSource is replaced by tests whose fixtures name host paths
+// that do not exist.
+var statBindSource = os.Stat
+
+// checkBindSources refuses to start a container whose bind source is gone:
+// dockerd recreates a missing -v source as an empty root-owned directory,
+// so the container would start without the granted data. Sources that
+// startContainer recreates itself are skipped.
+func checkBindSources(c Info) error {
+	internal := map[string]bool{paths.ToolsDir(): true, paths.EmptyDir(): true, paths.UVCacheMountDir(): true}
+	for _, m := range c.HostMounts {
+		if m.Type != "bind" || internal[m.Source] {
+			continue
+		}
+		if _, err := statBindSource(m.Source); errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("container %s cannot start: bind mount source %s is missing; restore %s, or rollback/upgrade to a generation without that mount", c.Name, m.Source, m.Source)
+		}
+	}
+	return nil
+}
+
 func rawStart(nameOrID string) error {
 	_, err := runDocker("start", nameOrID)
 	if err != nil {

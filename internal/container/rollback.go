@@ -80,6 +80,12 @@ func Rollback(root, profile string, generation int, progress io.Writer) (*Info, 
 			return nil, err
 		}
 	}
+	// Before the current generation stops, so it keeps running.
+	if !dest.Running() {
+		if err := checkBindSources(dest); err != nil {
+			return nil, err
+		}
+	}
 	if current, err := Find(id); err != nil {
 		return nil, err
 	} else if current != nil {

@@ -11,7 +11,7 @@ Host:       /Users/alice/src/project
 Container:  /Users/alice/src/project
 ```
 
-不映射到 `/workspace`。Linux 中 `/Users/alice/...` 只是普通路径,`-v path:path` 直接可用,父目录由 Docker 自动创建。路径一致避免 ACP cwd translation、diff/diagnostic path mismatch、resume mismatch 等一整类问题。
+不映射到 `/workspace`。Linux 中 `/Users/alice/...` 只是普通路径,同路径 bind mount 直接可用,容器内的父目录由 Docker 自动创建。路径一致避免 ACP cwd translation、diff/diagnostic path mismatch、resume mismatch 等一整类问题。
 
 向容器注入明确 metadata,避免 agent 错误推断宿主 OS。
 
@@ -106,10 +106,10 @@ docker create
   -e AGENTBOX_PROFILE=<profile>
   -e AGENTBOX_HOST_PLATFORM=darwin|linux
   -e AGENTBOX_GUEST_PLATFORM=linux
-  -v <canonical>:<canonical>
-  -v <host-run-dir>:/run/agentbox
+  --mount type=bind,src=<canonical>,dst=<canonical>
+  --mount type=bind,src=<host-run-dir>,dst=/run/agentbox
   --mount type=volume,src=agentbox-homes-v1,dst=<host-home>,volume-subpath=homes/<workspace-id>/home,volume-nocopy
-  -v <mount>:<mount>[:ro]       每个 workspace grant 挂载(第 15 节)
+  --mount type=bind,src=<mount>,dst=<mount>[,readonly]   每个 workspace grant 挂载(第 15 节)
   --device <dev>                每个 workspace grant 设备,仅 Linux 宿主
   --group-add <gid>             设备属组,仅 Linux 宿主
   --gpus all                   仅 Linux 且 grant gpu = true
@@ -118,6 +118,7 @@ docker create
 
 要点:
 
+* **bind 源**:bind 挂载一律用 `--mount`。`-v` 的源缺失时 dockerd 会在宿主静默创建 root 属主的空目录,`--mount` 则拒绝。`--mount` 按 CSV 解析,含逗号或双引号的字段整体加引号。本规则之前创建的容器仍以 `-v` 记录(`HostConfig.Binds`),读取挂载时与 `--mount` 合并比较,不因此判为过期;启动已停止的容器(含 rollback 目标)前逐个检查 bind 源,缺失时报错并提示恢复该路径,或 rollback/upgrade 到不含该挂载的代,不调用 `docker start`;rollback 在停止当前代之前完成检查;
 * **hostname**:`managed-<project>[-<profile>]`(第 3 节),让宿主与容器共用的 statusline 配置能区分两边;不参与身份判定,不写 label,`validateCandidate` 也不校验。实际值从 `docker inspect` 的 `Config.Hostname` 读取,与推导值不符(如本功能之前创建的容器,Docker 默认用容器 ID 前 12 位)时 `list` / `status --details` / `doctor` 标 `stale-hostname`,`agentbox upgrade` 后生效。snapshot 镜像携带的旧 hostname 被显式 `--hostname` 覆盖;
 * **PID 1**:`--init` 提供 tini 收割孤儿;主进程 `sleep infinity` 保持容器 running 以供 exec;
 * **运行用户**:镜像构建时删除继承的 `node` 用户、组及 `/home/node`,不设置 `USER` 或 `ENV HOME`。rootful Docker 以 `--user <host-uid>:<host-gid>` 运行 CLI;rootless 使用 `0:0`,映射当前宿主用户。两者 `USER`、`HOME` 均为宿主值。模式按进程缓存,由 `docker info.SecurityOptions` 的 `name=rootless` 判定,检测失败报错;rootless 要求当前 Docker 端点为当前 uid 拥有的 unix socket,SSH/TCP 或他人的 daemon 拒绝。容器用户比对随模式改变而要求重建;status/doctor 检测失败时仅标用户项未知。宿主 uid 为 0 仍拒绝 manage 与 create;
@@ -542,7 +543,7 @@ edit it before first use if the agent needs extra mounts or devices
 
 * 目标路径恒等于源路径(第 1 节路径一致),不支持重映射;
 * `path` 必须是绝对路径且已等于其 canonical 形式(第 2 节规则)。经 symlink 或非 canonical 时报错,并给出 canonical 路径,不静默替换,也不额外挂载原路径;
-* `path` 不得含 `:`(`-v` 与 `--device` 以 `:` 分隔参数),设备同样适用;
+* `path` 不得含 `:`(`--device` 与旧容器的 `-v` 记录以 `:` 分隔参数),设备同样适用;
 * 源必须存在,且是目录或 regular file;socket、设备节点等其他类型拒绝(设备走 `[[device]]`);
 * macOS 上源须位于 Docker 可共享目录,与 workspace 同一检查;
 * **拒绝的源**:`/`;`$HOME` 本身;`~/.ssh`、`~/.claude`、`~/.codex`、`~/.grok`、`~/.config`、`~/.aws`、`~/.gnupg`、`~/.docker`、`~/.kube` 及其子路径;`/etc`、`/proc`、`/sys`、`/dev`、`/run`、`/var/run`、`/boot` 及其子路径;任意 `docker.sock`;深度不足 2 的路径(`/opt`、`/usr` 等整个顶层目录)。`$HOME` 下的其他子目录允许;
