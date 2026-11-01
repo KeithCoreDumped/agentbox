@@ -147,7 +147,7 @@ cd ~/src/demo-app
 agentbox manage .
 ```
 
-`manage` 只登记 workspace 并生成带说明的 grant 模板(`02` 第 15.1 节),不创建容器。需要额外挂载或设备时,用户在首次使用前编辑该文件;不需要时无须任何操作。容器在首次 managed 调用(或 `agentbox start`)时按当时的 grant 创建。未 manage 的目录不受影响,始终运行宿主 CLI。
+`manage` 只登记 workspace 并生成带说明的 grant 模板(`02` 第 15.1 节),不创建容器。需要额外挂载或设备时,用户在首次使用前编辑该文件;不需要时无须任何操作。容器在首次 managed 调用(或 `agentbox exec`)时按当时的 grant 创建。未 manage 的目录不受影响,始终运行宿主 CLI。
 
 之后用户照常从 Finder 启动 AionUI,打开 `/Users/alice/src/demo-app`,选择 Claude、Codex 或(经 `command_override`)Grok。Agentbox 自动:
 
@@ -165,13 +165,13 @@ start / reuse container
 
 AionUI 不需要知道 container、Docker、Agentbox 的存在。未 managed 的目录仍运行宿主原生 CLI。终端里的 `claude update` / `grok update` 继续正常更新宿主 CLI。
 
-首次使用前需要:
+首次创建容器时若镜像不在本地会自动拉取,进度写到 stderr;GUI 会话看不到这些输出,可能因此超时。建议在终端完成首次创建:`manage` 询问 `Create the container now? [y/N]` 时回答 y,或运行:
 
 ```bash
-agentbox image pull          # 预热镜像,避免首个会话超时
+agentbox exec . -- true       # 在终端创建容器并拉取镜像,避免首个会话超时
 ```
 
-并在环境或配置中提供 API key(见 `02` 凭据一节)。Codex 默认沿用宿主 `codex login --with-api-key` 的登录与 endpoint;也可在调用环境中同时设置 `AGENTBOX_CODEX_BASE_URL` 与 `AGENTBOX_CODEX_API_KEY`,让 managed 会话使用独立凭据。Grok 与 Claude 相同,使用调用环境转发的 `XAI_API_KEY` 与可选 endpoint 变量(如 `GROK_XAI_API_BASE_URL`)。grok.com 浏览器登录在容器内不可用。
+首次使用前还需在环境或配置中提供 API key(见 `02` 凭据一节)。Codex 默认沿用宿主 `codex login --with-api-key` 的登录与 endpoint;也可在调用环境中同时设置 `AGENTBOX_CODEX_BASE_URL` 与 `AGENTBOX_CODEX_API_KEY`,让 managed 会话使用独立凭据。Grok 与 Claude 相同,使用调用环境转发的 `XAI_API_KEY` 与可选 endpoint 变量(如 `GROK_XAI_API_BASE_URL`)。grok.com 浏览器登录在容器内不可用。
 
 ---
 
@@ -222,7 +222,7 @@ agentbox image pull          # 预热镜像,避免首个会话超时
 
 1. 单 binary、argv[0] shim、host CLI 解析、PATH sanitize、递归护栏、host passthrough、日志。先证明安装 Agentbox 后宿主 CLI 没有被破坏。
 2. workspace canonicalization、manage/unmanage 状态、容器命名、Docker label discovery。
-3. 镜像 Dockerfile、`agentbox image pull`、lazy create/start、bind mount、docker exec、env 转发。
+3. 镜像 Dockerfile、镜像自动拉取、lazy create/start、bind mount、docker exec、env 转发。
 4. 版本探测规则。
 5. 取消机制:容器内 wrapper、flock、reaper。
 6. 分别验证 Claude、Codex、Grok。
@@ -243,11 +243,11 @@ Network proxy 和网关式 API key 代理见 [06-network-proxy.md](06-network-pr
 * **Grok Build / AionUI**:AionUI 默认经 bundled Node 执行 `npx`,PATH shim 拦不到;需把 Grok 的 `command_override` 指到 `~/.local/lib/agentbox/bin/grok`。grok.com 浏览器登录在容器内不可用,managed 会话需要调用环境提供 `XAI_API_KEY`。调用者的 `GROK_CONFIG` / `GROK_CONFIG_PATH` overlay 暂不支持;`grok agent serve` / `headless` / `leader` 与 `--leader` 暂不支持,Agentbox 不拦截,只记提示,由 grok 在容器内自然失败。
 * **Claude 订阅额度**:容器内 Claude 只能通过 `ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY` 走 API 计费,Pro/Max 订阅额度不可用。这同样适用于终端交互会话;`claude login` 命中 host 白名单,登录的是宿主而非容器。
 * **会话 resume**:宿主与容器的 `$HOME` 路径相同、内容不同(容器使用 `agentbox-homes-v1` 中该 workspace 的子目录),同一 workspace 在 managed/unmanaged 之间切换后,`--resume` 找不到另一侧的会话。不同 managed workspace 也不再共享容器内会话。
-* **HOME 卷 prune**:`agentbox rm` / `unmanage` 不删除对话历史,但最后一个引用 `agentbox-homes-v1` 的容器消失后,`docker volume prune --all` 会删掉整卷。备份用 `agentbox home export` / `agentbox home backup`。
+* **HOME 卷 prune**:`agentbox unmanage` 默认保留对话历史(只在确认或 `--delete-home` 时删除),但最后一个引用 `agentbox-homes-v1` 的容器消失后,`docker volume prune --all` 会删掉整卷。备份用 `agentbox export` / `agentbox export --all`。
 * **CLI 版本不做兼容保证**:容器内 CLI 与宿主同版本(统一工具层),宿主 CLI 过旧时容器内同样过旧;宿主没有或布局不受支持的 CLI 在容器内也不可用,由 doctor 报告。容器内更新被只读空挂载阻止,需在宿主更新。
-* **首次 pull**:镜像未预热时首个会话可能超过 AionUI 的启动超时,需先 `agentbox image pull`。
+* **首次 pull**:容器未创建、镜像不在本地时,首个会话可能超过 AionUI 的启动超时;先在终端用 `agentbox manage` 回答 y 或 `agentbox exec PATH -- true` 创建容器。
 * **挂载宿主二进制**:镜像 glibc(trixie 2.41)低于宿主时,grant 挂载的宿主二进制可能无法运行;macOS 宿主的原生二进制无法在容器内运行(`02` 第 15.5 节)。
-* **容器内安装随兼容升级保留**:经 `sudo` 安装的依赖在 `upgrade` 与 snapshot `upgrade` 后仍在;跨 epoch 需显式 `--rebuild`。修改 grant 挂载列表必须 recreate(`02` 第 15.4 节)。
+* **容器内安装随兼容升级保留**:经 `sudo` 安装的依赖在同一 epoch 的 `upgrade` 与 `grant apply` 后仍在;跨 epoch 的 `upgrade` 不保留旧可写层(经 y/N 确认),`reset` 丢弃可写层。修改 grant 挂载列表必须换容器,由 `grant apply` 完成(`02` 第 15.4 节)。
 * **设备与 GPU 仅限 Linux**:macOS 上 Docker 运行在虚拟机内,宿主设备无法经 grant 传入。`gpu = true` 通过 NVIDIA Container Toolkit 共享全部 GPU,不提供独占、调度或配额,不代装 CUDA 用户态。rootless Docker 以容器 UID 0 映射当前宿主用户,仅支持本机自有 unix socket daemon;proxy 网络暂不支持 rootless。详见 `02` 第 6、15 节。
 * **容器内嵌套沙箱**:不安装 bubblewrap / socat,不放宽 Docker 默认 seccomp / AppArmor。容器即隔离边界;CLI 内层沙箱(bwrap)不可用。Codex 配置桥写入 `sandbox_mode=danger-full-access`;调用者仍可用 `--sandbox` 改回 `workspace-write`,shell 命令会因 bwrap 失败。
 * **审批起始默认**:Agentbox 写入各 CLI 配置,不插模式 flag。调用者自带 `--settings` 时 Claude 的 bypass 默认也不写入。管道/AionUI 下 `permission = "ask"` 的审批提示无人应答。

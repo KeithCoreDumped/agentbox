@@ -14,7 +14,7 @@ Agentbox 不修改真实 CLI 的二进制,不覆盖其安装位置。
 
 shim 用 symlink 或 hardlink 指向 Agentbox binary(Windows 用 `.exe` 副本)。用户把 shim 目录放到 login shell PATH 的靠前位置;AionCore 会读取 login shell PATH,因此同样生效。
 
-安装流程最后执行 `agentbox config init`,生成带说明的 `~/.config/agentbox/config.toml` 模板;文件已存在时不覆盖(`04` 第 3.2 节)。模板缺失不是错误,运行时使用内置默认值。
+安装流程最后执行 `agentbox setup`,生成带说明的 `~/.config/agentbox/config.toml` 模板;文件已存在时不覆盖(`04` 第 3.2 节)。模板缺失不是错误,运行时使用内置默认值。
 
 **禁止**在 `~/.local/bin` 或其他 PATH 目录放置 `claude`、`codex`、`grok` 的 shim,只允许存在于私有 shim 目录。这是递归护栏的前提。
 

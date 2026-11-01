@@ -200,7 +200,7 @@ details: agentbox logs a1b2c3d4
 | `uv-link-unavailable` | 已授权 uv 的宿主代办或容器 listener 不可用，附失败原因并建议 doctor；非 uv 会话继续，uv 拒绝执行。下一次 managed 调用尝试恢复代办并重新检查 listener |
 | `tool-fallback` | 宿主工具准备失败,本次使用已发布的旧版本(工具层计划 4.5) |
 | `aux-protocol` | 容器 helper 协议不一致会拒绝会话，提示 upgrade 或安装较新 CLI(`02` 第 8.4 节) |
-| `stale-hostname` | 容器 hostname 与推导值不一致,随下一次必要的新代创建生效(`02` 第 3、6 节)。只是外观差异,只在 `list` / `status --details` / `doctor` 显示,不作为会话提示 |
+| `stale-hostname` | 容器 hostname 与推导值不一致,随下一次必要的换容器生效(`02` 第 3、6 节)。只是外观差异,只在 `list` / `status --details` / `doctor` 显示,不作为会话提示 |
 
 uv 启动器对范围外、跨文件系统和 archive 不一致等自然失败打印 `uv-link: …; uv may copy this wheel`，并将 errno 交给 uv。代办断链、握手错误或 listener 探针未确认则终止此次 uv 调用，不能静默复制。`no_new_privs` 限制该进程树内 sudo；listener 在 uv 结束后关闭，脱离进程的链接调用随后返回 ENOSYS。
 
@@ -211,11 +211,11 @@ uv 启动器对范围外、跨文件系统和 archive 不一致等自然失败�
 * **交互终端模式**:会话前不向 stderr 写提示——CLI 随即全屏接管终端,提示会被覆盖。CLI 退出后,shim 在转发退出码前向 stderr 输出汇总:
   ```text
   agentbox: 2 notices for this session (a1b2c3d4):
-    stale-grant    grant changed since the container was created; run `agentbox upgrade`
+    stale-grant    grant changed since the container was created; run `agentbox grant apply`
     dropped-proxy  http_proxy points to loopback and was not forwarded
   ```
   shim 被信号终止时不输出汇总,提示仍在日志中;
 * **管道模式**(AionUI 等):不写 stderr,避免在协议通道旁掺入 Agentbox 输出。提示只记入日志 `notices` 字段,用户经 `agentbox list` 的 NOTE 列、`agentbox logs` 或 `logs -f` 查看;
-* `agentbox exec`、`start` 等管理命令在终端运行,直接在 stderr 输出提示。
+* `agentbox exec`、`upgrade` 等管理命令在终端运行,直接在 stderr 输出提示。
 
 会话进行中实时显示(例如借用 Claude statusLine)需要改写用户的 statusLine 配置,侵入性过强,不采用。区分宿主与 managed 会话改由容器 hostname 承担(`02` 第 6 节):用户在 statusline 中加入显示 hostname 的部件,宿主与容器共用同一份配置。

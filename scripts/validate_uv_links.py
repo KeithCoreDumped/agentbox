@@ -60,7 +60,7 @@ def validate_upgrade(ctx):
             ctx['workspaces'].append(ws)
             run([args.legacy_cli.resolve(), 'manage', ws], cwd=ws)
             ctx['grant'](ws, enabled)
-            run([args.legacy_cli.resolve(), 'start', ws], cwd=ws)
+            run([args.legacy_cli.resolve(), 'exec', ws, '--', 'true'], cwd=ws)
             info = current(ws)
             old_protocol = docker('exec', info['Id'], '/usr/local/bin/agentbox-exec', '--aux-protocol').stdout.strip()
             check('i18_old_protocol_'+str(enabled), old_protocol.isdigit() and int(old_protocol) < HELPER_PROTOCOL)
@@ -668,7 +668,7 @@ for q in REQUESTS:
         grant_file = next(p for p in (ctx['cfg']/'workspaces').glob('*.toml') if json.dumps(str(cross)) in p.read_text())
         with grant_file.open('a') as f:
             f.write('\n[[mount]]\npath = '+json.dumps(str(group_dir))+'\nmode = "rw"\n')
-        ctx['ab'](cross, 'start', cross)
+        ctx['ab'](cross, 'exec', cross, '--', 'true')
         cc = ctx['current'](cross)['Id']
         check('i16_container_receives_nested_mount', guest(cc, 'cat', str(nested/'marker')).stdout == 'nested')
         safe = fixture/'archive-v0/safe'

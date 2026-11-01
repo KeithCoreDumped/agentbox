@@ -6,7 +6,7 @@
 
 ```text
 ~/.config/agentbox/
-    config.toml                 镜像 tag/digest、白名单、日志开关;安装时由 `config init` 生成模板,可选
+    config.toml                 镜像 tag/digest、白名单、日志开关;安装时由 `setup` 生成模板,可选
     workspaces/<project>-<short-hash>.toml   workspace grant 与审批默认 permission(02 §§8.6,15),manage 时生成模板,用户编辑
     profiles/                   预留
 
@@ -15,7 +15,7 @@
     locks/proxy.lock                     全局代理维护独占 / 启动及登记共享
     locks/<workspace-id>.lock            provisioning 锁
     locks/<workspace-id>.maintain.lock   会话共享 / 维护独占
-    environments/<workspace-id>.json     active generation、已应用 revision 与 helper 协议，schema 3
+    environments/<workspace-id>.json     当前容器、已应用 revision 与 helper 协议，schema 3
     release/manifest.json                缓存的 GHCR 环境 manifest
     empty/                               CLI 更新器目标上只读空挂载的源
     tools/versions/                      宿主工具 --version 结果,按源身份缓存
@@ -82,54 +82,52 @@ uv 联合视图锁位于 `locks/uvcache.lock`。lower 变化成功切换后删�
 
 * 写入时用临时文件加 rename 保证原子;
 * 读取不需要锁;写入用 `locks/workspaces.lock`;
-* `agentbox unmanage PATH` 只删除条目,不 stop/rm 容器,也不清除 environment state;容器在 `agentbox list` 中显示为 `unmanaged`,由用户决定是否删除。有 environment state 时输出提示：重新 `manage` 后用 `agentbox rm` 清除。
+* `agentbox unmanage PATH` 删除该 workspace 的全部资源:全部容器、它独有的快照镜像、grant 文件、environment state、run 目录、锁文件与本条目;HOME 只在交互确认(`Also delete HOME? [y/N]`)或带 `--delete-home` 时删除。没有 tty 又没带 `--yes` 时退出 2 并列出动作,`--yes` 不包含 `--delete-home`;有活动会话时列出会话后拒绝,有未完成的维护 journal 时拒绝并给出恢复命令。路径被移动或删除后用 `--id`(唯一前缀)删除;保留的 HOME 在 `agentbox list` 中显示为 `home only`,重新 `manage` 同一路径时自动复用。
 
 ## 3. 管理 CLI
 
-至少预留:
-
 ```bash
 agentbox manage [PATH]
-agentbox unmanage [PATH]
+agentbox unmanage [PATH|--id ID] [--yes] [--delete-home]
 agentbox list
-agentbox status --details [PATH]
-agentbox start [PATH]
-agentbox stop [PATH]
-agentbox rm [PATH]
-agentbox upgrade [PATH|--all] [--rebuild] [--allow-shadow] [--overwrite-components]
-agentbox reset [PATH] [--allow-shadow]
-agentbox rollback --generation N [PATH]
-agentbox prune [PATH|--all] [--keep N | --generation N]
-agentbox status [PATH]
+agentbox status [PATH] [--details]
 agentbox exec [PATH] -- <command>
-agentbox image pull
-agentbox config init | path | show | check
-agentbox grant init [PATH]      manage 内部调用,用户通常无需直接使用
-agentbox logs [...]
-agentbox doctor
-agentbox home list|export|import|rm|backup|restore
+agentbox stop [PATH]
+agentbox export [PATH|--id ID|--all]
+agentbox import [--replace] [--yes]
+agentbox grant apply [PATH|--all]
+agentbox upgrade [PATH|--all] [--yes]
+agentbox reset [PATH]
+agentbox config path|show|edit|check|apply
+agentbox grant path|show|edit|check|apply [PATH|--all]
+agentbox proxy status|stop
+agentbox logs [--last|-f|--proxy|ID]
+agentbox setup | uninstall | doctor | version | help
 ```
 
-配置无效时(第 3.2 节),`start`、`exec`、`upgrade`、`upgrade`、`image`、`home export|import|backup|restore` 以退出码 95 失败;`list`、`status`、`status --details`、`doctor`、`config`、`logs`、`stop`、`rm`、`manage`、`unmanage`、`home list` 报告错误但照常运行,保证用户能在配置损坏时排查与修复。
+`list` 每个 workspace 一行:`WORKSPACE  ID  STATE  ENV  HOME  NOTE`。ID 为 12 位;STATE 为 `not created`、`stopped`、`running` 或 `home only`(unmanage 时保留的 HOME);HOME 为大小;NOTE 写待处理事项。workspace ID 一律显示 12 位,`--id` 接受唯一前缀;不显示 profile。交互确认统一为英文 `[y/N]`、默认 N;没有 tty 又没带 `--yes` 时退出 2 并在 stderr 列出动作;`--all` 先汇总再统一确认一次。
 
-`doctor` 至少检查:`config check` 的全部项目、docker 可用、镜像存在、各容器工具层来源/退回警告/glibc 要求/影子安装(影子安装为 fail,不阻止会话)与包管理器配置来源、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需凭据环境变量是否存在(`ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`)、当前环境下的 Codex 凭据来源(`02` 第 8.1 节:报告 `env` 或 `host`;`host` 为 warning,因为 managed 会话会共用宿主 Codex 登录;只设置 `AGENTBOX_CODEX_BASE_URL` / `AGENTBOX_CODEX_API_KEY` 其中之一时 fail 并指出缺失的变量名;`host` 来源下检查所选 provider 可解析出合法 endpoint、`auth.json` 为可安全读取且受支持的 API-key schema;`env` 来源下不因 `auth.json` 缺失或不受支持而 fail)、Grok 所需凭据环境变量是否存在(`02` 第 8.5 节:当前 shell 无 `XAI_API_KEY` 时 warning,Claude-only 机器不因此 fail;设置了 `GROK_CONFIG` / `GROK_CONFIG_PATH` 时 warning,只列变量名;宿主 `~/.grok/config.toml` 可解析并列出投影键名,不含值;宿主 status line 配置可解析)、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被丢弃的键(只列键名)、宿主 `statusLine` 配置可解析、`[[session.files]]` 的必需宿主文件存在且可读、镜像 label 中 helper 协议与 CLI 要求一致（不启动容器探测）、workspace grant 各项(`02` 第 15.6 节,含生效审批默认 `full` / `ask`)、HOME 卷标签与 layout、旧容器 `legacy-shared-home`、active 容器 hostname 与推导值不一致(`stale-hostname`,warning,随下一次必要的新代创建应用)、HOME 孤立目录由 `home list` 检查，以及 `docker volume prune --all` 风险。输出按节分组,节内为 `[ok]` / `[warn]` / `[fail]` 行,末尾给出计数摘要。检查不得输出 key、`auth.json` 原文、endpoint、对话内容或任何环境变量值。
+配置无效时(第 3.2 节),`exec`、`grant apply`、`upgrade`、`reset`、`export`、`import` 以退出码 95 失败;`list`、`status`、`status --details`、`doctor`、`config`、`logs`、`stop`、`manage`、`unmanage` 报告错误但照常运行,保证用户能在配置损坏时排查与修复。
 
-第一阶段只实现实际需要的子集。未来可增加 `profile`。grant 以手写文件维护(`02` 第 15 节),不提供编辑子命令;`status --details` 显示 grant 文件路径与生效摘要、文件中的 `permission` 与生效审批默认(`02` 第 8.6 节),以及 HOME 卷名、子路径、布局与 prune 风险;`list` 的 stale 原因包含 image、profile、grant 与 HOME(`stale-grant` / `grant-error` / `legacy-shared-home` / `home-error` / `home-orphan`)。改 `permission` 不会变成 `stale-grant`。旧的 `agentbox-home-<profile>` 数据不迁移;旧容器重建后旧历史不会出现在新容器,旧卷按计划文档第 5 节显式清理。`home export` / `rm` 支持 `--id ID` 处理孤立目录,`home import` 针对单个 workspace ID,冲突时可显式 `--replace --id ID` 整目录替换,不合并;`home backup` / `restore` 针对整卷,整卷恢复遇到已有 `homes/<id>` 仍拒绝覆盖。
+`doctor` 至少检查:`config check` 的全部项目、docker 可用、镜像存在、各容器工具层来源/退回警告/glibc 要求/影子安装(影子安装为 fail,不阻止会话)与包管理器配置来源、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需凭据环境变量是否存在(`ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`)、当前环境下的 Codex 凭据来源(`02` 第 8.1 节:报告 `env` 或 `host`;`host` 为 warning,因为 managed 会话会共用宿主 Codex 登录;只设置 `AGENTBOX_CODEX_BASE_URL` / `AGENTBOX_CODEX_API_KEY` 其中之一时 fail 并指出缺失的变量名;`host` 来源下检查所选 provider 可解析出合法 endpoint、`auth.json` 为可安全读取且受支持的 API-key schema;`env` 来源下不因 `auth.json` 缺失或不受支持而 fail)、Grok 所需凭据环境变量是否存在(`02` 第 8.5 节:当前 shell 无 `XAI_API_KEY` 时 warning,Claude-only 机器不因此 fail;设置了 `GROK_CONFIG` / `GROK_CONFIG_PATH` 时 warning,只列变量名;宿主 `~/.grok/config.toml` 可解析并列出投影键名,不含值;宿主 status line 配置可解析)、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被丢弃的键(只列键名)、宿主 `statusLine` 配置可解析、`[[session.files]]` 的必需宿主文件存在且可读、镜像 label 中 helper 协议与 CLI 要求一致（不启动容器探测）、workspace grant 各项(`02` 第 15.6 节,含生效审批默认 `full` / `ask`)、HOME 卷标签与 layout、旧容器 `legacy-shared-home`、active 容器 hostname 与推导值不一致(`stale-hostname`,warning,随下一次必要的换容器应用)、HOME 孤立目录(`list` 中的 `home only`)，以及 `docker volume prune --all` 风险(该警告只出现在 doctor 与 unmanage 确认中)。输出按节分组,节内为 `[ok]` / `[warn]` / `[fail]` 行,末尾给出计数摘要。检查不得输出 key、`auth.json` 原文、endpoint、对话内容或任何环境变量值。
+
+第一阶段只实现实际需要的子集。未来可增加 `profile`。grant 文件(`02` 第 15 节)用与 config 相同的动词 `grant path|show|edit|check|apply` 维护;`status --details` 显示 grant 文件路径与生效摘要、文件中的 `permission` 与生效审批默认(`02` 第 8.6 节),以及 HOME 卷名、子路径与布局;`list` 的 NOTE 与 status 的待处理原因包含 image、grant 与 HOME(`stale-grant` / `grant-error` / `legacy-shared-home` / `home-error`)。改 `permission` 不会变成 `stale-grant`。旧的 `agentbox-home-<profile>` 数据不迁移;旧容器换新后旧历史不会出现在新容器,旧卷由 `uninstall` 单独确认后删除,或按计划文档第 5 节显式清理。`export [PATH|--id ID]` 输出单个 workspace 的 tar(HOME、grant 与原路径和 ID),要求容器已停止;`export --all` 输出整个 HOME 卷及全部 grant。`import` 只导入到原路径,归档路径与本机规范化路径不符时拒绝;目标未登记时一并登记;已有 HOME 时拒绝,`--replace` 经 y/N 确认后整份替换,要求容器已停止且没有活动会话,不合并;多条目归档(来自 `export --all`)遇到 ID 冲突时拒绝。孤立 HOME 用 `unmanage --id ID` 删除。
 
 ### 3.1 manage
 
-`manage` 只登记 workspace 并生成 grant 模板,不创建容器;模板内容、已存在文件的警告与摘要见 `02` 第 15.1 节。容器在首次 managed 调用或可选的 `agentbox start` 时创建。
+`manage` 只登记 workspace 并生成 grant 模板,不创建容器;模板内容、已存在文件的警告与摘要见 `02` 第 15.1 节。容器在首次 claude/codex/grok 或 `agentbox exec` 调用时创建;在终端中 `manage` 会询问 `Create the container now? [y/N]`(默认 N,非交互时不询问)。首次创建时自动拉取缺失的 base 镜像,进度写到 stderr(`agentbox: creating container ...`、`agentbox: pulling ... (not present locally)`、`agentbox: applying grant ...`、`agentbox: container ready (Ns)`);启动已停止的容器时只输出 `agentbox: starting container NAME`。
 
 ### 3.2 config
 
 | 命令 | 作用 |
 |---|---|
-| `config init` | 生成带说明的模板;文件已存在时不覆盖,打印路径与修改时间,退出码 0(重装是正常操作)。`agentbox setup` 在最后调用,`make install` 与 `install.sh` 均经由 setup |
 | `config path` | 打印配置文件路径 |
-| `config show` | 打印合并默认值后的生效配置,每项标注来源 `default` 或 `file` |
-| `config check` | 静态校验,并逐个校验已 manage workspace 的 grant(与创建时同一校验,含 `network = "proxy"` 所需的 `[proxy]` 段与平台支持;docker 不可用时平台检查降为警告),列出全部错误,有错误时退出码 95 |
+| `config show` | 打印合并默认值后的生效配置,每项标注来源 `default` 或 `file`;`[proxy]` 显示 `applied: yes/no` |
+| `config edit` | 文件不存在时先写模板,再打开 `$EDITOR`;退出后自动 check;`[proxy]` 有变化时询问 `Apply now? [y/N]`,`[image]` 有变化时提示 `agentbox upgrade --all` |
+| `config check` | 只校验全局配置,含 `[proxy]` 渲染与 `mihomo -t`;列出全部错误,有错误时退出码 95。grant 由 `grant check` 校验,汇总检查由 `doctor` 负责 |
+| `config apply` | 让 `[proxy]` 生效:渲染配置并重启 sidecar |
 
-不提供 `edit`、`set`、`get`:`set` 需要改写 TOML,会丢失模板中的注释;编辑用 `$EDITOR "$(agentbox config path)"` 后运行 `config check`。
+模板由 `agentbox setup` 生成;文件已存在时不覆盖,打印路径与修改时间,退出码 0(重装是正常操作)。`make install` 与 `install.sh` 均经由 setup。`grant` 使用同一组动词,作用于单个 workspace(或 `--all`),grant 模板由 `manage` 生成。不提供 `set`、`get`:`set` 需要改写 TOML,会丢失模板中的注释。
 
 模板内容:
 
@@ -150,7 +148,7 @@ agentbox home list|export|import|rm|backup|restore
 
 "必需附属文件在宿主上存在"依赖宿主状态,不属于静态校验;`config check` 顺带报告,会话在投递时再判定。
 
-代理管理命令为 `proxy status/check/restart/stop [--force]/logs [-f]`,详见 [06 第 6 节](06-network-proxy.md#6-命令与验证)。
+代理管理命令为 `proxy status|stop [--force]`;配置校验用 `config check`,让配置生效用 `config apply`,日志用 `logs --proxy [-f]`,详见 [06 第 6 节](06-network-proxy.md#6-命令与验证)。
 
 ### 3.3 logs
 
@@ -164,7 +162,7 @@ agentbox logs --json             原样输出 JSONL
 ```
 
 * 读取包括轮转出的旧文件;
-* 修复建议由 `errorCategory`、错误类型与提示 code 映射得出,不做自由推断。例如:配置错误 → 指出文件与 `agentbox config check`;grant 错误 → 指出 grant 文件与 `agentbox status --details`;docker/provisioning → `agentbox doctor`;`stale-grant` → `agentbox upgrade`;
+* 修复建议由 `errorCategory`、错误类型与提示 code 映射得出,不做自由推断。例如:配置错误 → 指出文件与 `agentbox config check`;grant 错误 → 指出 grant 文件与 `agentbox status --details`;docker/provisioning → `agentbox doctor`;`stale-grant` → `agentbox grant apply`;
 * passthrough 记录显示 `reason` 与 cwd,回答"为什么这次没进容器"(例如 AionUI 的 cwd 不在 managed root 内)。完全没有记录说明 shim 未被调用,由 `doctor` 检查 PATH;
 * 输出遵循第 5 节隐私规则,不展示日志未记录的内容。
 
@@ -222,20 +220,20 @@ agentbox logs --json             原样输出 JSONL
 
 ### 3.3 统一维护
 
-`status` 与 `doctor` 复用 `container.Assessment`，只读比较本地实际状态与配置目标；不启动容器、拉取镜像或写入迁移状态。阻止使用的问题退出非零，只有可升级项或可回收资源时仍为 0。grant 无效时，下一步只指向修正 grant 与 `agentbox config check`，不提示 upgrade/reset；已停止的 active 代 bind 源缺失时按阻止报告，文案与 start 的预检相同。details 展开 generation、挂载、HOME、helper 协议和 CLI/镜像源 commit。
+`status` 与 `doctor` 复用 `container.Assessment`，只读比较本地实际状态与配置目标；不启动容器、拉取镜像或写入迁移状态。阻止使用的问题退出非零，只有可升级项或可回收资源时仍为 0。grant 无效时，下一步只指向修正 grant 与 `agentbox config check`，不提示 upgrade/reset；已停止容器的 bind 源缺失时按阻止报告，文案与启动前的预检相同。每个检测项只指向一个命令:grant 或宿主派生资源与容器不符指向 `agentbox grant apply`,新环境 revision、epoch、helper 协议或镜像新增文件缺失指向 `agentbox upgrade`,容器被外部删除指向 `agentbox reset`,未完成的维护 journal 指向原命令。details 展开容器、挂载、HOME、helper 协议和 CLI/镜像源 commit。
 
 环境状态 schema 从 1 升到 2，新增已应用 helper 协议、每代协议，以及操作固定目标镜像 ID。`upgrade` 在维护锁下先把 schema 1 原文备份到 `.schema1.backup`，再原子写入当前 schema；这个迁移不依赖镜像。schema 3 只在 operation 中新增可选的 `snapshotToken`，schema 2 文件直接读取、不需迁移，下一次保存时写为 schema 3；此后旧 CLI 按“状态 schema 新于 CLI”拒绝写入。fresh install 之前的格式与旧共享 HOME 不迁移；状态 schema 或 helper 协议新于 CLI 时拒绝写入和会话，不提供降级迁移。revision 不参与 helper 兼容判定。
 
-升级固定本地镜像 ID 与发布 manifest。原地组件和 helper 迁移保留容器 ID；必须改变的挂载、设备、用户或 HOME 参数通过快照创建新代。跨 epoch 与 unversioned 切换到发布环境须 `--rebuild`，不合并旧可写层；新挂载遮蔽文件须 `--allow-shadow`，用户组件较新须 `--overwrite-components`。hostname 不单独触发重建。
+`upgrade` 自动拉取所需镜像，固定本地镜像 ID 与发布 manifest。同一 epoch 的组件和 helper 迁移在原容器内完成，保留容器 ID，镜像新增文件也由迁移交付；grant 或宿主派生资源（CUDA 路径、uv Python 目录、conda prefix、设备 gid、用户 uid）引起的创建参数变化由 `grant apply` 保存可写层后换容器。跨 epoch 与 unversioned 切换到发布环境时，`upgrade` 用新镜像创建容器，不合并旧可写层，执行前列出影响并询问 `Continue? [y/N]`；新挂载遮蔽已有文件时列出路径并询问 `Continue? [y/N]`，迁移会覆盖用户安装的较新组件时列出组件并询问 `Replace? [y/N]`；非交互时须 `--yes`，否则退出 2。hostname 不单独触发换容器。
 
-`reset` 创建新代且不做快照；`upgrade` / `reset` 都保留旧代和 HOME。`prune --keep N` 保留最新 N 个旧代（活动代另外保留），默认回收全部旧代，或用 `--generation N` 指定旧代。未完成操作与任何容器、代或操作引用的快照受保护，删除错误写入日志并可重试。Agentbox commit 的孤立快照也只由显式 prune 回收；快照不带 tag，查找时必须用 `docker image ls --all`（Docker 29 起默认隐藏无 tag 镜像）。任一 workspace 的状态文件无法读取时，无法判定的快照保留，status/doctor 与 prune 报告数量和原因。snapshot 维护在 `docker commit` 之前生成 token 写入 operation 并保存，提交时附加 label `io.agentbox.operation=<token>`；commit 中崩溃后续做时，若 operation 尚无快照 ID，只接管 workspace 与 token 都匹配的镜像并跳过再次 commit，不按 generation label 接管（同一源代可能有更早的快照）。
+`reset` 用当前镜像和当前 grant 新建容器，丢弃可写层，经 y/N 确认（容器已不存在时不确认）；HOME、workspace 与 grant 保留。`grant apply`、`upgrade`、`reset` 成功后都删除旧容器和不再被引用的旧快照，不保留旧代，不提供 rollback 或 prune；失败时保留旧容器和 journal，重跑同一命令续做，旧容器在新容器就绪前保持原有运行状态。快照打 tag `agentbox-snapshot:<id12>`。任一 workspace 的状态文件无法读取时，无法判定的快照保留，status/doctor 报告数量和原因。snapshot 维护在 `docker commit` 之前生成 token 写入 operation 并保存，提交时附加 label `io.agentbox.operation=<token>`；commit 中崩溃后续做时，若 operation 尚无快照 ID，只接管 workspace 与 token 都匹配的镜像并跳过再次 commit。
 
-容器在 Agentbox 之外被删除时，`Find` 报 active 缺失并提示 `agentbox rm`；status 显示 `Environment: unknown (active container is missing)`，不显示版本转换，还有保留代时另提示 `agentbox rollback --generation N` 或先 prune；daemon 错误与身份不符仍是硬错误。写入检查把 active 缺失视为没有容器，`home rm` 的数据安全仍由实际引用该 HOME 的容器判定。`rm` 遇到 active 缺失时：有未完成操作则拒绝；还有保留代则提示 rollback 或 prune；否则清除 run 目录、未被引用的 active 快照与 environment state。`rollback` 与 `prune` 在 active 缺失时照常执行，rollback 跳过停止当前代，并从 state 删除容器已缺失的源代记录及其 run 目录，该代快照（若有）不再被引用，按孤立快照由 status/doctor 报告、prune 回收；保留代的容器在外部被删除时，prune 照常删除其记录。占用空间显示逻辑大小，多个镜像共享层可能重复计数。
+容器在 Agentbox 之外被删除时，交互与非交互一样不询问、不自动重建：会话以非零退出码失败，提示该容器的可写层改动已丢失并运行 `agentbox reset`；status 显示 `Environment: unknown (active container is missing)` 和同样的说明，不显示版本转换；daemon 错误与身份不符仍是硬错误。写入检查把 active 缺失视为没有容器，HOME 的数据安全仍由实际引用该 HOME 的容器判定。此时 `reset` 没有可丢失的内容，不需要确认。占用空间显示逻辑大小，多个镜像共享层可能重复计数。
 
-普通会话不恢复未完成维护，拒绝不兼容 helper 或旧 schema；可兼容的 revision 和创建参数变化只输出 upgrade 提示。显式 `start` 可恢复自身的 create，其他命令只恢复自己的操作类型。`--all` 在失败或忙碌后继续处理其他 workspace，任一失败最终退出非零。
+普通会话不恢复未完成维护，拒绝不兼容 helper 或旧 schema；可兼容的 revision 和创建参数变化只输出 upgrade 提示。未完成的 create 由任意会话或 `agentbox exec` 恢复，其他命令只恢复自己的操作类型。`--all` 在失败或忙碌后继续处理其他 workspace，任一失败最终退出非零。
 
 ## GPU 与 rootless 诊断
 
-`status --details` / `doctor` 展示期望 GPU 为全部/关闭,实际 DeviceRequests 为全部/关闭/不匹配/未知;实际请求与 grant 不符需 upgrade。缺少 HostConfig 或 inspect 失败明确记未知,不阻止维护执行时重新检查。驱动对比读取宿主 `/proc/driver/nvidia/version` 与 `run/<container>/gpu-driver`,报告一致/驱动已变化需重启/未知。两者均只读,不运行 `nvidia-smi`、不启动容器或 CUDA 探测,不代表驱动/计算健康。默认 runtime 为 nvidia 或镜像 Config.Env 含 NVIDIA_VISIBLE_DEVICES 时,doctor 警告关闭 grant 仍可能经 NVIDIA runtime 获得 GPU。
+`status --details` / `doctor` 展示期望 GPU 为全部/关闭,实际 DeviceRequests 为全部/关闭/不匹配/未知;实际请求与 grant 不符需 `grant apply`。缺少 HostConfig 或 inspect 失败明确记未知,不阻止维护执行时重新检查。驱动对比读取宿主 `/proc/driver/nvidia/version` 与 `run/<container>/gpu-driver`,报告一致/驱动已变化需重启/未知。两者均只读,不运行 `nvidia-smi`、不启动容器或 CUDA 探测,不代表驱动/计算健康。默认 runtime 为 nvidia 或镜像 Config.Env 含 NVIDIA_VISIBLE_DEVICES 时,doctor 警告关闭 grant 仍可能经 NVIDIA runtime 获得 GPU。
 
 rootless daemon 探测失败时,容器用户项为未知并保留 Docker 原因,其余检查继续。rootless proxy 项显示不支持,不检查 sidecar/keeper。创建和维护则在模式无法判定或 rootless proxy 时失败,不猜测用户映射。

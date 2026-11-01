@@ -80,12 +80,12 @@ docker ps -a --filter label=agentbox.workspace-id=<id> --format '{{json .}}'
 * 镜像由 CI 构建并发布到 GHCR 公开包 `ghcr.io/<owner>/agentbox-base`:linux/amd64 与 linux/arm64 各在原生 runner 上构建,再合并为多架构 index;`make image` 可本地构建同 tag 产物,`DEBIAN_MIRROR=<host>` 可指定 Debian 镜像源(写入镜像 apt 源,CI 产物保持官方源);
 * CLI 版本跟随宿主，日常工具缺失时使用 release manifest `tools` 中固定的版本、GitHub release 平台产物及 SHA256；表来源为 `environment/tools.json`，由 `make tools-pin` 生成、CI 下载校验。macOS 下载 Linux 产物，Linux 优先硬链接宿主安装；ccstatusline 是与平台无关的单文件 JS，两种宿主都复用宿主安装，不下载；Linux 宿主与镜像架构不一致时创建容器报错。下载只用显式 `tools.mirrors` 与代理环境变量。
 * 工具层根目录按一次性创建参数只读挂载到 `/opt/agentbox/tools`；工具升级只发布新的版本子目录并原子切换 `<tool>/current`，每个工具保留当前与上一个版本，RunDir 软链接经 `current` 指向工具，不要求重建。单个工具准备失败时退回已发布版本并警告，不阻止容器启动。镜像更新只更新运行环境与 helper。
-* workspace grant 顶层 `uv = true` 在 Linux rootless 下启用宿主 uv 缓存复用，默认关闭。宿主用户进程用 fuse-overlayfs 挂出只读 lower 与用户私有 upper 的联合视图；固定父目录 `$XDG_CACHE_HOME/agentbox/uv/mnt`（默认 `~/.cache/agentbox/uv/mnt`）以 `readonly,bind-recursive=writable,bind-propagation=rslave` 挂到 `/opt/agentbox/cache/uv`。容器 label `agentbox.uv=true` 决定生成配置中的固定 `cache-dir`，挂载不可用时仍保持该路径。授权变化通过 grant digest 标记 `stale-grant`，`agentbox upgrade` 重建生效；snapshot 新代显式覆盖 label，撤销后无挂载。rootful 创建时报配置错误，macOS grant 校验拒绝。Docker 绑定选项需 ≥ 25；宿主父挂载与 daemon namespace 需支持子挂载传播。
+* workspace grant 顶层 `uv = true` 在 Linux rootless 下启用宿主 uv 缓存复用，默认关闭。宿主用户进程用 fuse-overlayfs 挂出只读 lower 与用户私有 upper 的联合视图；固定父目录 `$XDG_CACHE_HOME/agentbox/uv/mnt`（默认 `~/.cache/agentbox/uv/mnt`）以 `readonly,bind-recursive=writable,bind-propagation=rslave` 挂到 `/opt/agentbox/cache/uv`。容器 label `agentbox.uv=true` 决定生成配置中的固定 `cache-dir`，挂载不可用时仍保持该路径。授权变化通过 grant digest 标记 `stale-grant`，`agentbox grant apply` 换容器生效；新容器显式覆盖 label，撤销后无挂载。rootful 创建时报配置错误，macOS grant 校验拒绝。Docker 绑定选项需 ≥ 25；宿主父挂载与 daemon namespace 需支持子挂载传播。
 * 镜像层使用 zstd 压缩,拉取要求 Docker ≥ 23 或 containerd ≥ 1.5;
 * 当前镜像 tag 与 digest 记录在 `config.toml`,创建容器时写入 label;
-* 发布镜像带 `compat_epoch` 与 `revision`(GHCR 环境 manifest 绑定 digest、组件版本与 migration 链)。同一 epoch 内用 `agentbox upgrade` 在现有容器中跑 migration,不重建;epoch 变化需 `agentbox upgrade --rebuild`,旧代保留供 rollback。本地构建没有 revision,显示 `unversioned`;
-* `agentbox image pull` 只拉取发布镜像和 manifest,不改变现有容器;`agentbox list` / `status` 用已应用 epoch/revision 判断升级类型,不以旧 base digest 单独要求重建;
-* `agentbox image pull` 预热镜像;首个会话若需拉取镜像,向 stderr 输出进度;
+* 发布镜像带 `compat_epoch` 与 `revision`(GHCR 环境 manifest 绑定 digest、组件版本与 migration 链)。同一 epoch 内用 `agentbox upgrade` 在现有容器中跑 migration,不换容器;epoch 变化时 `agentbox upgrade` 用新镜像创建容器,经 y/N 确认,不保留旧容器。本地构建没有 revision,显示 `unversioned`;
+* `agentbox upgrade` 自动拉取所需的发布镜像和 manifest;`agentbox list` / `status` 用已应用 epoch/revision 判断升级类型,不以旧 base digest 单独要求换容器;
+* 没有单独的预拉取命令:首次创建容器时若镜像不在本地则自动拉取,向 stderr 输出进度;需要预先创建时在终端运行 `agentbox manage` 并回答 y,或运行 `agentbox exec PATH -- true`;
 * `--version` 探测始终走宿主；版本一致性由统一工具层保证，见 `01` 第 8 节。
 
 ## 6. 容器创建参数
@@ -118,7 +118,7 @@ docker create
 
 要点:
 
-* **bind 源**:bind 挂载一律用 `--mount`。`-v` 的源缺失时 dockerd 会在宿主静默创建 root 属主的空目录,`--mount` 则拒绝。`--mount` 按 CSV 解析,含逗号或双引号的字段整体加引号。本规则之前创建的容器仍以 `-v` 记录(`HostConfig.Binds`),读取挂载时与 `--mount` 合并比较,不因此判为过期;启动已停止的容器(含 rollback 目标)前逐个检查 bind 源,缺失时报错并提示恢复该路径,或 rollback/upgrade 到不含该挂载的代,不调用 `docker start`;rollback 在停止当前代之前完成检查。status/doctor 对已停止的 active 代做同一检查(只 stat 源路径),缺失时以与 start 相同的文案报告为阻止;运行中容器的挂载已生效,不检查;
+* **bind 源**:bind 挂载一律用 `--mount`。`-v` 的源缺失时 dockerd 会在宿主静默创建 root 属主的空目录,`--mount` 则拒绝。`--mount` 按 CSV 解析,含逗号或双引号的字段整体加引号。本规则之前创建的容器仍以 `-v` 记录(`HostConfig.Binds`),读取挂载时与 `--mount` 合并比较,不因此判为过期;启动已停止的容器前逐个检查 bind 源,缺失时报错并提示恢复该路径,或从 grant 中删除该挂载后 `agentbox grant apply`,不调用 `docker start`。status/doctor 对已停止的容器做同一检查(只 stat 源路径),缺失时以与启动前预检相同的文案报告为阻止;运行中容器的挂载已生效,不检查;
 * **hostname**:`managed-<project>[-<profile>]`(第 3 节),让宿主与容器共用的 statusline 配置能区分两边;不参与身份判定,不写 label,`validateCandidate` 也不校验。实际值从 `docker inspect` 的 `Config.Hostname` 读取,与推导值不符(如本功能之前创建的容器,Docker 默认用容器 ID 前 12 位)时 `list` / `status --details` / `doctor` 标 `stale-hostname`,`agentbox upgrade` 后生效。snapshot 镜像携带的旧 hostname 被显式 `--hostname` 覆盖;
 * **PID 1**:`--init` 提供 tini 收割孤儿;主进程 `sleep infinity` 保持容器 running 以供 exec;
 * **运行用户**:镜像构建时删除继承的 `node` 用户、组及 `/home/node`,不设置 `USER` 或 `ENV HOME`。rootful Docker 以 `--user <host-uid>:<host-gid>` 运行 CLI;rootless 使用 `0:0`,映射当前宿主用户。两者 `USER`、`HOME` 均为宿主值。模式按进程缓存,由 `docker info.SecurityOptions` 的 `name=rootless` 判定,检测失败报错;rootless 要求当前 Docker 端点为当前 uid 拥有的 unix socket,SSH/TCP 或他人的 daemon 拒绝。容器用户比对随模式改变而要求重建;status/doctor 检测失败时仅标用户项未知。宿主 uid 为 0 仍拒绝 manage 与 create;
@@ -130,7 +130,7 @@ docker create
 * **security-opt**:不设 `--security-opt`,维持 Docker 默认 seccomp 与 AppArmor。容器即隔离边界,不额外创建 user namespace(rootless daemon 自带映射),也不支持嵌套 bwrap。内层沙箱与审批起始默认由第 8.6 节写入各 CLI 配置,不插模式 flag;
 * env、挂载、设备只在 create 时固化,profile、metadata 或 workspace grant 变更需要 recreate。workspace 文件里的 `permission`(第 8.6、15 节)每次 exec 读取,不用 recreate。
 
-rootless 的 `network = "proxy"` 在创建、维护与 `agentbox proxy` 子命令执行前拒绝;status/doctor 报告不支持,不探测 keeper/sidecar。rootful 代理 grant 的 create 另加 `--network agentbox-proxy`、network/topology label 和本代 resolv.conf 的只读挂载;网络先于 docker create 创建。启动经临时 NET_ADMIN helper 注入路由,workspace 不获得该 capability。详见 [06](06-network-proxy.md)。
+rootless 的 `network = "proxy"` 在创建、维护与 `agentbox proxy` 子命令执行前拒绝;status/doctor 报告不支持,不探测 keeper/sidecar。rootful 代理 grant 的 create 另加 `--network agentbox-proxy`、network/topology label 和本容器 resolv.conf 的只读挂载;网络先于 docker create 创建。启动经临时 NET_ADMIN helper 注入路由,workspace 不获得该 capability。详见 [06](06-network-proxy.md)。
 
 ## 7. 文件系统模型
 
@@ -140,11 +140,11 @@ rootless 的 `network = "proxy"` 在创建、维护与 `agentbox proxy` 子命�
 
 额外的宿主路径与设备只能经 workspace grant(第 15 节)显式授予。
 
-容器自身的 root filesystem(可写层)可由 agent 经 `sudo` 修改,例如 `sudo apt-get install` 补齐工具链所需的动态库。这些修改随容器 stop/start 保留,也随兼容 `upgrade` 与 snapshot `upgrade` 保留。跨 epoch rebuild 不合并旧可写层;旧代容器仍可 rollback。
+容器自身的 root filesystem(可写层)可由 agent 经 `sudo` 修改,例如 `sudo apt-get install` 补齐工具链所需的动态库。这些修改随容器 stop/start 保留,也随同一 epoch 的 `upgrade` 与 `grant apply` 保留。跨 epoch 的 `upgrade` 不合并旧可写层(经 y/N 确认),`reset` 丢弃可写层;旧容器不保留。
 
-workspace 或 grant 挂载位于宿主 HOME 内时,挂载点嵌套在本 workspace 的 HOME 子目录中。create 前,只挂 HOME 卷的辅助容器以容器用户补建这些挂载点及其中间目录(已有路径不改,遇到 symlink 或非目录即停止,余下交给 Docker),避免 rootful dockerd 把它们建成 root 属主,导致容器内不可写、`home rm` 删不掉。普通容器只挂载自己的 `homes/<id>/home`,看不到其他 workspace 的 HOME。不影响当前容器已挂载 workspace 或 grant 内的正常操作。
+workspace 或 grant 挂载位于宿主 HOME 内时,挂载点嵌套在本 workspace 的 HOME 子目录中。create 前,只挂 HOME 卷的辅助容器以容器用户补建这些挂载点及其中间目录(已有路径不改,遇到 symlink 或非目录即停止,余下交给 Docker),避免 rootful dockerd 把它们建成 root 属主,导致容器内不可写、删除 HOME 时删不掉。普通容器只挂载自己的 `homes/<id>/home`,看不到其他 workspace 的 HOME。不影响当前容器已挂载 workspace 或 grant 内的正常操作。
 
-`home rm` 的辅助容器以 root 运行,不跟随 symlink,先删除 `identity.json` 以外的内容,最后删除 `identity.json`;中途失败时条目仍可识别,修复后可重试。`identity.json` 已缺失或无效的条目 Agentbox 不删除,只报告原因并给出手动删除命令。
+删除 HOME(`unmanage` 确认删除或 `--delete-home`)的辅助容器以 root 运行,不跟随 symlink,先删除 `identity.json` 以外的内容,最后删除 `identity.json`;中途失败时条目仍可识别,修复后可重试。`identity.json` 已缺失或无效的条目 Agentbox 不删除,只报告原因并给出手动删除命令。
 
 ## 8. Agent config 与凭据
 
@@ -272,7 +272,7 @@ optional = true                                  # 默认 false
 * 曾经快照过、宿主现已删除的文件(只可能是 `optional` 条目,必需条目缺失时会话已失败):尽力删除。`files/markers/` 下的独立标记保留,每次 exec 都在清单中带 `remove`,直到某次会话确认容器内 wrapper 协议一致且已运行,才删除该标记。并发会话只可清除自己观察到的标记;
 * 宿主从未提供过的路径,或已从 `[[session.files]]` 移除的条目:容器 `$HOME` 内已有文件保持不动。
 
-协议探测对**运行中的容器**执行 `docker exec <container> agentbox-exec --aux-protocol`(而非镜像 tag:`agentbox image pull` 后未重建的 stale 容器仍是旧 wrapper),结果缓存在 `run/<container>/aux-protocol`,容器 create/start 时丢弃。协议不一致或探测失败(探测失败不缓存)时附属文件无法安装:本次有需要投递的必需条目则会话以退出码 92 失败,提示 `agentbox image pull` 后 `agentbox upgrade`;只有 `optional` 条目时记为提示(`03` 第 6 节)。`doctor` 对镜像 tag 做同样检查,不一致时报 fail。Grok 配置投影经同一清单以 `guest = ".grok/config.toml"` 安装,视为必需条目:协议失败则会话失败,不降成提示后继续跑无配置的 grok。
+协议探测对**运行中的容器**执行 `docker exec <container> agentbox-exec --aux-protocol`(而非镜像 tag:新镜像已拉取但尚未 upgrade 的 stale 容器仍是旧 wrapper),结果缓存在 `run/<container>/aux-protocol`,容器 create/start 时丢弃。协议不一致或探测失败(探测失败不缓存)时附属文件无法安装:本次有需要投递的必需条目则会话以退出码 92 失败,提示 `agentbox upgrade`;只有 `optional` 条目时记为提示(`03` 第 6 节)。`doctor` 对镜像 tag 做同样检查,不一致时报 fail。Grok 配置投影经同一清单以 `guest = ".grok/config.toml"` 安装,视为必需条目:协议失败则会话失败,不降成提示后继续跑无配置的 grok。
 
 ### 8.5 Grok 配置桥
 
@@ -358,7 +358,7 @@ managed 的 `cliArgv` 是工具层内 Grok ELF 的绝对路径 + 调用者 argv,
 
 容器即隔离边界,内层沙箱(bwrap)在默认 seccomp 下不可用(`00` 第 10 节)。Codex 的 `sandbox_mode` 属于基础设施,与审批默认分开写入。
 
-每次 exec 读取 workspace 文件的顶层 `permission`(`15` 节),省略或文件不存在视为 `full`。合法值只有 `full` 与 `ask`;其它值是配置错误,会话以退出码 95 失败。该键每次 exec 生效,不进 grant digest,不用 `upgrade`。不扫描调用者 argv 再决定写不写:配置永远作为默认写入,flag 自己盖。调用者自带 `--settings` 时 Claude 通道整份让位(8.3 节),是唯一不写入审批默认的情况。
+每次 exec 读取 workspace 文件的顶层 `permission`(`15` 节),省略或文件不存在视为 `full`。合法值只有 `full` 与 `ask`;其它值是配置错误,会话以退出码 95 失败。该键每次 exec 生效,不进 grant digest,不用 `grant apply`。不扫描调用者 argv 再决定写不写:配置永远作为默认写入,flag 自己盖。调用者自带 `--settings` 时 Claude 通道整份让位(8.3 节),是唯一不写入审批默认的情况。
 
 优先级(高到低):本次 argv 上的原生模式 flag → Agentbox 写入的配置 → 各 CLI 内置默认(近期 Claude 交互会话常常是 `auto`)。
 
@@ -405,7 +405,7 @@ docker exec
 * `docker create --name` 的名字唯一性是原子的,名字冲突时重新查询 label 作为兜底;
 * 镜像不存在时先 pull,并在 stderr 输出进度。
 
-用户正常只需 `agentbox manage .`,不需要手动 `docker run`。`agentbox start` 可选:它在终端里走同一流程,使 grant 错误与镜像拉取发生在终端而非首个 AionUI 会话中。
+用户正常只需 `agentbox manage .`,不需要手动 `docker run`。在终端中 `manage` 询问 `Create the container now? [y/N]`(默认 N,非交互时不询问),回答 y 或运行 `agentbox exec PATH -- true` 走同一流程,使 grant 错误与镜像拉取发生在终端而非首个 AionUI 会话中。首次创建的进度写到 stderr(`agentbox: creating container ...`、`agentbox: pulling ... (not present locally)`、`agentbox: applying grant ...`、`agentbox: container ready (Ns)`),启动已停止的容器只输出 `agentbox: starting container NAME`。
 
 ## 10. Container metadata
 
@@ -431,13 +431,16 @@ docker exec
 ## 11. 生命周期
 
 * 容器长期存在,会话退出不删除,idle 时保持 running;
-* 暂无自动 GC,用户手动 `agentbox stop/rm`;
-* `agentbox upgrade [PATH]` 在维护独占锁内停止旧容器、`docker commit` 可写层、用当前 grant/create 参数创建新代并验证后再切换 active;旧代保持停止并显示 stale,需 `agentbox prune --generation N` 显式删除。活动会话时拒绝。新增或改变的挂载会遮蔽已有文件时默认拒绝,`--allow-shadow` 显式接受;HOME 内的其他子路径同样按此处理,目标在旧容器中不存在或为空目录时直接通过。替换 HOME、覆盖上述 HOME 保留路径或 `/run/agentbox` 的挂载始终拒绝。创建参数更新本身不推进 revision。hostname 是可延后的显示变化，不单独触发重建，随下一次必要的新代创建应用;
-* 兼容升级(`agentbox upgrade`)保留 apt 包、`/etc`、`/usr/local`、`/opt`;跨 epoch 的 `--rebuild` 从新镜像创建新代并保留旧代。回退是 `agentbox rollback --generation N`;
-* 保留:workspace、grant 挂载源内容、`agentbox-homes-v1` 中该 workspace 的 HOME 子目录(CLI 配置与会话历史)、grant 文件;`agentbox rm` 与 `unmanage` 也不删除这份 HOME。`rm` 拒绝在仍有 stale 代时删除 active;active 容器已在 Agentbox 之外删除时,`rm` 清除该 workspace 的 environment state(见 04 第 3.3 节);
-* workspace 改名或移动后 hash 变化,新路径生成新容器,旧容器 label 中的路径不再存在,`agentbox list` 标记为 `orphan`,由 `agentbox rm` 清理;旧 `homes/<id>/` 成为 volume 内孤立目录,`home list` 标 `home-orphan`,由 `agentbox home rm` 或 `home export` 处理,不自动合并;
-* `docker volume prune --all` 在最后一个容器引用消失后可能删除整卷 `agentbox-homes-v1`;`rm` / `unmanage` / `doctor` / `status --details` 提示此风险,不创建占位容器来阻止 prune;
-* 维护只由用户手动触发，旧代与快照通过 `agentbox prune` 显式回收，HOME 历史不随回收删除。
+* workspace 只有三种状态:`not created`(已登记,容器尚未创建)、`stopped`、`running`;登记与容器一体,不存在"已 unmanage 但容器还在"或"已登记但容器被删除"的状态;
+* 暂无自动 GC,用户手动 `agentbox stop`;重启容器用 `agentbox stop` 后任意会话或 `agentbox exec PATH -- true`;
+* `agentbox grant apply [PATH]` 在维护独占锁内保存可写层、用当前 grant/create 参数创建新容器并验证后删除旧容器;只涉及会话级项时不动容器。活动会话时拒绝。新增或改变的挂载会遮蔽已有文件时列出被遮蔽的路径并询问 `Continue? [y/N]`,非交互时须 `--yes`;HOME 内的其他子路径同样按此处理,目标在旧容器中不存在或为空目录时直接通过。替换 HOME、覆盖上述 HOME 保留路径或 `/run/agentbox` 的挂载始终拒绝。创建参数更新本身不推进 revision。hostname 是可延后的显示变化，不单独触发换容器，随下一次必要的换容器应用;
+* 同一 epoch 的 `agentbox upgrade` 在原容器内迁移,保留 apt 包、`/etc`、`/usr/local`、`/opt`;跨 epoch 的 `upgrade` 从新镜像创建容器,不合并旧可写层,经 y/N 确认。`agentbox reset [PATH]` 用当前镜像和 grant 新建容器并丢弃可写层,经 y/N 确认(容器已不存在时不确认)。三个维护命令成功后都删除旧容器和不再被引用的旧快照,不保留旧代,不提供 rollback;失败时保留旧容器和 journal,重跑同一命令续做;
+* 容器在 Agentbox 之外被删除时,会话以非零退出码失败并提示 `agentbox reset`,status 显示同样的说明,不自动重建(见 04 第 3.3 节);
+* 保留:workspace、grant 挂载源内容、`agentbox-homes-v1` 中该 workspace 的 HOME 子目录(CLI 配置与会话历史)、grant 文件;
+* `agentbox unmanage [PATH|--id ID]` 删除该 workspace 的全部资源(全部容器、独有快照、grant 文件、environment state、run 目录、锁文件、登记条目),HOME 只在确认或 `--delete-home` 时删除;保留的 HOME 在 `agentbox list` 中显示为 `home only`,重新 manage 同一路径时自动复用;
+* workspace 改名或移动后 hash 变化,新路径生成新容器;旧路径的 workspace 仍可用原路径的字面形式或 `unmanage --id` 前缀删除,HOME 可先用 `agentbox export --id ID` 导出;不自动合并;
+* `docker volume prune --all` 在最后一个容器引用消失后可能删除整卷 `agentbox-homes-v1`;只在 `unmanage` 确认与 `doctor` 中提示此风险,不创建占位容器来阻止 prune。备份用 `agentbox export` / `agentbox export --all`;
+* 维护只由用户手动触发，HOME 历史不随维护删除。
 
 ## 12. Profiles
 
@@ -474,7 +477,7 @@ workspace = "/home/alice/src/fpga-proj"   # 必填,canonical path
 
 # 审批起始默认,每次会话读取,不用 recreate(第 8.6 节)
 # permission = "full"   # full(默认) | ask
-# network = "default"   # default(默认) | proxy,改变后 upgrade
+# network = "default"   # default(默认) | proxy,改变后 grant apply
 
 # 每个 [[mount]] 块是一项,重复该块即可挂载多个路径
 [[mount]]
@@ -492,23 +495,23 @@ path = "/dev/ttyUSB0"     # 仅 Linux 宿主
 TOML 的行内数组(`mount = [{ path = "..." }, ...]`)解析结果相同,模板与文档只示范 `[[mount]]` 块形式。
 
 * `workspace` 必须等于该 workspace 的 canonical path。hash 单向,文件内路径用于校验以及人和 `doctor` 反查归属;不一致时拒绝创建容器;
-* `network` 可选,只接受 `"default"` / `"proxy"`,进入 digest 与 generation 快照。省略和显式 default 的 digest 与旧版本一致;proxy 要求宿主配置,变更后执行 upgrade,详见 [06](06-network-proxy.md)。
+* `network` 可选,只接受 `"default"` / `"proxy"`,进入 digest。省略和显式 default 的 digest 与旧版本一致;proxy 要求宿主配置,变更后执行 `agentbox grant apply`,详见 [06](06-network-proxy.md)。
 * `permission` 可选,值为 `"full"` 或 `"ask"`;省略或文件不存在视为 `full`。非法值是配置错误,managed 调用以退出码 95 失败。该键每次 exec 读取,不进第 15.4 节的 digest;
 * 解析分两步:先 Decode(TOML、未知键、`workspace`、`permission`),再校验挂载与设备。create 两步都做;已有容器的 exec 只取 Decode 的 `permission`,挂载源缺失时仍应用审批默认,并沿用 `grant-error` 提示;
-* workspace 改名或移动后 hash 变化,旧文件成为 orphan,与旧容器同样处理(第 11 节),由 `doctor` 报告,不自动迁移;
-* `unmanage`、`rm`、`upgrade` 均不删除 grant 文件;
+* workspace 改名或移动后 hash 变化,旧文件成为 orphan,由 `doctor` 报告,随旧 workspace 一起由 `unmanage --id` 删除,不自动迁移;
+* `grant apply`、`upgrade`、`reset` 不删除 grant 文件,`unmanage` 删除;
 * 不支持 env、`/etc` 等宿主配置透传,也不处理 license、hostname、MAC 绑定。工具链所需的环境变量与配置由 agent 在容器内自行设置;
 * 未知键(例如把 `[[mount]]` 写成 `[[mounts]]`、`mode` 写成 `Mode`)是校验错误。grant 是显式授权,拼错的键若被忽略会得到空 grant,摘要与"无文件"相同,`list` 也不会显示 `stale-grant`,用户无从察觉。
 
 #### 模板生成
 
-`manage` 在首次登记时生成模板(内部调用 `agentbox grant init`,用户通常无需直接调用),使插入配置的时机落在容器创建之前:manage 之后、首次 managed 调用或 `agentbox start` 之前编辑即可。不需要 grant 时无须任何操作,容器按空 grant 创建。
+`manage` 在首次登记时生成模板,使插入配置的时机落在容器创建之前:manage 之后、首次 managed 调用或 `agentbox exec` 之前编辑(`agentbox grant edit`)即可。不需要 grant 时无须任何操作,容器按空 grant 创建。
 
 模板内容:
 
 * 已填好的 `workspace` 字段(注明不要修改);
-* 说明:挂载与设备只在容器创建时读取、修改后需 `agentbox upgrade` 以及 recreate 丢失的内容、`stale-grant` 的含义;`permission` 每次会话读取、不用 recreate;env、Claude/Codex/Grok 白名单设置、附属文件不在此处而在全局 `config.toml`;
-* Linux 模板在所有表之前加入注释 `# gpu = true`,说明全部 GPU 共享且变更需 upgrade;顶层 network 示例同样位于表之前;
+* 说明:挂载与设备只在容器创建时读取、修改后需 `agentbox grant apply`(换容器并保留可写层)、`stale-grant` 的含义;`permission` 每次会话读取、不用 recreate;env、Claude/Codex/Grok 白名单设置、附属文件不在此处而在全局 `config.toml`;
+* Linux 模板在所有表之前加入注释 `# gpu = true`,说明全部 GPU 共享且变更需 `grant apply`;顶层 network 示例同样位于表之前;
 * 注释掉的 `permission` 示例与取值说明(`full` / `ask`,见第 8.6 节);
 * `[[mount]]` 段:两个注释掉的示例块(表明可重复)、常见限制摘要(绝对 canonical 路径、不含 `:`、默认 `ro`、主要拒绝的源与目标关系),完整规则指向本节;
 * `[[device]]` 段:Linux 宿主写两个注释掉的示例块与属组说明;macOS 宿主只写一行"本平台不支持设备透传";
@@ -529,7 +532,7 @@ warning: grant file already exists, not overwritten:
 
 * 只有注释的文件同样警告,摘要为 `0 mounts, 0 devices`;
 * 校验失败时以 `error:` 前缀给出原因,并说明容器创建会被拒绝;manage 仍成功——宿主状态(第 15.4 节)在创建前还可能变化,创建时会再次校验;
-* 已有容器且摘要与文件不一致时追加 `container differs from this grant (stale-grant); run agentbox upgrade`;
+* 已有容器且摘要与文件不一致时追加 `container differs from this grant (stale-grant); run agentbox grant apply`;
 * 已 manage 的 workspace 再次 `manage`:文件存在时同样输出上述警告与摘要,文件缺失时重新生成模板;
 * 不提供 `--force` 覆盖:重新生成只需删除文件后再 `manage`。
 
@@ -569,18 +572,18 @@ GPU 为共享资源,不独占、不调度、不提供显存/算力配额。CUDA 
 ### 15.4 变更与 stale
 
 * 挂载、设备与 GPU 开关只在 docker create 时读取。规范化后的 grant(挂载按 `path` 排序,含 `mode`;设备按 `path` 排序,含宿主属组 gid)计算 sha256,写入 label `agentbox.grants-digest`;仅启用 GPU 时在 network 记录之后、mount 之前追加 `gpu all` 摘要记录,省略/false 的旧摘要保持不变;`permission` 不进入摘要。无 grant 文件时为空集合的摘要。缺少该 label 的旧容器视为空集合,不因升级而整体变为 stale;
-* grant 摘要与当前文件不一致(含设备属组变化)时 `agentbox list` 标记 `stale-grant`(区别于镜像的 `stale`),grant 文件不可读或校验失败时标记 `grant-error`;会话中两者都记为提示(`03` 第 6 节)。不自动 recreate,由用户执行 `agentbox upgrade`(第 11 节),避免丢失容器内安装的内容;
+* grant 摘要与当前文件不一致(含设备属组变化)时 `agentbox list` 标记 `stale-grant`(区别于镜像的 `stale`),grant 文件不可读或校验失败时标记 `grant-error`;会话中两者都记为提示(`03` 第 6 节)。不自动换容器,由用户执行 `agentbox grant apply`(第 11 节),它保存可写层后换容器,不丢失容器内安装的内容;
 * grant 文件读取或校验失败时:容器不存在则以退出码 95 拒绝创建;容器已存在则照常复用——挂载与设备只在 create 时使用,已有容器的配置本身有效——并记为提示,`list` 与 `doctor` 报告错误。`permission` 非法或 TOML/未知键错误属于 Decode 失败,已有容器的本次会话也以退出码 95 失败(第 8.6 节);
 * 校验失败有两类来源。文件内容错误:TOML 语法、未知键、`workspace` 不匹配(多为从其他 workspace 复制)、路径为空或非绝对、含 `:`、非 canonical(例如 `/opt/xilinx` 是指向 `/tools/Xilinx` 的 symlink,macOS 上 `/tmp` 解析为 `/private/tmp`)、`mode` 非法、命中第 15.2/15.3 节的拒绝规则、设备重复、macOS 上存在 `[[device]]`。宿主状态变化:挂载源被删除或重命名、NAS 或移动硬盘未挂载、USB 设备拔出或重新枚举为其他节点、目录被换成 symlink、权限变化。后一类意味着同一文件可能今天有效、明天失效,校验只以创建那一刻为准;
-* `network = "proxy"` 依赖的 `[proxy]` 段与 Docker 平台支持在加载 grant 后立即校验:start、recreate、upgrade、reset、rebuild 及其续做在写入 operation、分配 generation 之前失败;status 按 invalid grant 报告,`config check` 同样报告;grant 无效期间 status 不提示 `agentbox upgrade`/`reset`(它们必然失败),待应用的变化只提示先修正 grant 并运行 `agentbox config check`,会话也不显示升级提示;
+* `network = "proxy"` 依赖的 `[proxy]` 段与 Docker 平台支持在加载 grant 后立即校验:首次创建、`grant apply`、`upgrade`、`reset` 及其续做在写入 operation 之前失败;status 按 invalid grant 报告,`grant check` 同样报告;grant 无效期间 status 不提示 `agentbox grant apply`/`upgrade`/`reset`(它们必然失败),待应用的变化只提示先修正 grant 并运行 `agentbox grant check`,会话也不显示升级提示;
 * Docker 不支持对已存在容器增删挂载,因此修改挂载列表只能 recreate。经宿主 root 的 mount propagation 或 `nsenter` 热挂载只适用于 Linux、需要宿主 root,且须借 symlink 维持路径一致而破坏 realpath 一致性,不采用;
 * 挂载源**目录内容**的变化实时可见,无需 recreate。例外是源目录本身被替换(删除后重建、重命名、升级时换新目录):bind mount 绑定的是 create 时的目录,容器会继续看到旧目录。create 时把每个挂载源的 `(dev, inode)` 记入 `run/<container>/grants.json`,`doctor` 与当前宿主 stat 比较,不一致时提示 recreate。
 
-GPU 开关变化须 upgrade 创建新代,stop/start 不能改变请求;不要求单独 rebuild 或拉取基础镜像。编辑 grant 或升级失败都不会撤销旧代 GPU;rollback 恢复目标代原请求,目标仍拥有全部 GPU 而当前 grant 关闭时单独警告,保留旧代也可被用户直接通过 Docker 启动。维护继续遵循忙碌拒绝、HOME/可写层保留与失败恢复规则。
+GPU 开关变化须 `agentbox grant apply` 换容器,stop/start 不能改变请求;不要求单独拉取基础镜像。编辑 grant 或 grant apply 失败都不会撤销旧容器的 GPU:失败时旧容器保留原请求,重跑同一命令续做。维护继续遵循忙碌拒绝、HOME/可写层保留与失败恢复规则。
 
-NVIDIA Toolkit 为 bind mount 在 rootfs 创建的空目标(`/usr/bin/nvidia-*`、驱动库、`/usr/lib/firmware/nvidia/<版本>/*.bin`)及指向它们的库软链会被 docker commit 带入快照。快照新代启动并完成 ensure-user 后,以容器 root 删除这些 0 字节文件、无非空目标的 `libcuda*` / `libnvidia-*` 软链及清空的固件目录,有删除时运行 `ldconfig`。真实或正在挂载的文件不为空,因此 GPU 开启的新代同样适用,也清掉驱动升级后遗留的旧版本空目标。规则只按名称与空文件判断,用户自建的同名空文件同样会被删除。清理失败只警告,不使维护失败:残留不授予 GPU 访问。全新创建与 reset 不经快照,不执行清理。
+NVIDIA Toolkit 为 bind mount 在 rootfs 创建的空目标(`/usr/bin/nvidia-*`、驱动库、`/usr/lib/firmware/nvidia/<版本>/*.bin`)及指向它们的库软链会被 docker commit 带入快照。保存可写层后的新容器启动并完成 ensure-user 后,以容器 root 删除这些 0 字节文件、无非空目标的 `libcuda*` / `libnvidia-*` 软链及清空的固件目录,有删除时运行 `ldconfig`。真实或正在挂载的文件不为空,因此 GPU 开启的新容器同样适用,也清掉驱动升级后遗留的旧版本空目标。规则只按名称与空文件判断,用户自建的同名空文件同样会被删除。清理失败只警告,不使维护失败:残留不授予 GPU 访问。全新创建与 reset 不经快照,不执行清理。
 
-实际状态从 inspect 的 `HostConfig.DeviceRequests` 核对:无请求为关闭;恰好一条、Count=-1、无 DeviceIDs/Options、Driver 为空或 nvidia、Capabilities 任一组包含 gpu 为全部;其余不匹配。缺少 HostConfig 或 inspect 失败为未知,不假定通过且不阻止维护自行检查。候选除 digest/bind mounts 外也须核对实际请求。候选启动失败即清理并恢复当前代;已有代不删除。保留 Docker 原因并提示配置 Toolkit 或关闭 GPU 后 upgrade,不回退无 GPU 容器。
+实际状态从 inspect 的 `HostConfig.DeviceRequests` 核对:无请求为关闭;恰好一条、Count=-1、无 DeviceIDs/Options、Driver 为空或 nvidia、Capabilities 任一组包含 gpu 为全部;其余不匹配。缺少 HostConfig 或 inspect 失败为未知,不假定通过且不阻止维护自行检查。候选除 digest/bind mounts 外也须核对实际请求。候选启动失败即清理候选并保留旧容器的原有运行状态。保留 Docker 原因并提示配置 Toolkit 或关闭 GPU 后 `grant apply`,不回退无 GPU 容器。
 
 GPU 容器启动成功后将宿主 `/proc/driver/nvidia/version` 首行原子记录为 run 目录的 `gpu-driver`;读取失败移除旧记录。进入会话前,实际全部 GPU 且运行中的容器若驱动记录变化,在启动锁内检查会话,空闲则 stop/start 并更新记录,有会话则拒绝进入并提示结束会话后重试。不终止任务,不循环重试;无记录/无法读取不重启。手动 stop/start 同样更新记录。同版本驱动的挂载重新注入已有原型证据,真实驱动升级后的恢复仍待维护窗口验收。
 

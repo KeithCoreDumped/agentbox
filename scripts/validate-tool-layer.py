@@ -83,24 +83,24 @@ def guest(script):
 
 
 cid = None
-home_id = None
+workspace_id = None
 old = None
 volume_existed = docker('volume', 'inspect', 'agentbox-homes-v1', check=False).returncode == 0
 try:
     fixture('1.0.0')
     ab('manage', ws)
-    ab('start', ws)
+    ab('exec', ws, '--', 'true')
     ids = docker('ps', '-aq', '--filter', 'label=agentbox.workspace='+str(ws)).stdout.decode().split()
     assert len(ids) == 1, ids
     cid = ids[0]
     info = json.loads(docker('inspect', cid).stdout)[0]
-    home_id = info['Config']['Labels']['agentbox.home-id']
+    workspace_id = info['Config']['Labels']['agentbox.workspace-id']
     assert '1.0.0 fixture' in guest('claude --version')
     assert guest('uv --version').strip() == run([bindir/'uv', '--version']).stdout.decode().strip()
     assert guest('cat /etc/uv/uv.toml').find('/not-the-guest-cache') < 0
     assert guest('python3 -m pip config --global get global.index-url').strip() == 'https://pypi.org/simple'
     assert '/must-be-omitted' not in guest('cat /etc/pip.conf')
-    print('PASS start initializes tools and generated uv/pip configuration')
+    print('PASS first creation initializes tools and generated uv/pip configuration')
     for sub in ('.local/share/claude', '.codex/packages', '.grok/downloads'):
         guest('if touch "$HOME/'+sub+'/forbidden" 2>/dev/null; then exit 1; fi')
     print('PASS updater destinations reject writes')
@@ -134,7 +134,7 @@ try:
     sentinel = base/'sentinel'
     sentinel.mkdir()
     (sentinel/'safe').write_text('unchanged')
-    runtime = base/'state'/'agentbox'/'run'/info['Name'].lstrip('/')
+    runtime = Path(next(m['Source'] for m in info['Mounts'] if m['Destination'] == '/run/agentbox'))
     shutil.rmtree(runtime/'tools'/'bin')
     (runtime/'tools'/'bin').symlink_to(sentinel)
     denied = run([shim/'claude', '--print', 'fixture'], check=False)
@@ -149,15 +149,21 @@ finally:
             old.wait(timeout=10)
         except subprocess.TimeoutExpired:
             old.kill()
+    # unmanage removes this workspace's container, snapshot, grant, state, run
+    # directories and (with --delete-home) HOME; direct cleanup below only
+    # handles leftovers after a failed or blocked unmanage.
+    unmanaged = ab('unmanage', ws, '--yes', '--delete-home', check=False).returncode == 0
     ids = docker('ps', '-aq', '--filter', 'label=agentbox.workspace='+str(ws), check=False).stdout.decode().split()
     for item in ids:
         docker('rm', '-f', item, check=False)
-    # Containers were removed directly, so the isolated state still points at
-    # the deleted active container and `home rm` would refuse; drop it first.
-    shutil.rmtree(base / 'state', ignore_errors=True)
-    home_removed = not home_id or ab('home', 'rm', '--id', home_id, '--yes', check=False).returncode == 0
+    home_removed = True
+    if not unmanaged and workspace_id:
+        # Containers were removed directly, so the isolated state may still point
+        # at a deleted container; drop it and remove the HOME-only leftover by ID.
+        shutil.rmtree(base / 'state', ignore_errors=True)
+        home_removed = ab('unmanage', '--id', workspace_id, '--yes', '--delete-home', check=False).returncode == 0
     if not volume_existed:
         docker('volume', 'rm', 'agentbox-homes-v1', check=False)
     shutil.rmtree(base)
     if not home_removed:
-        raise SystemExit('cleanup failed: isolated HOME ' + home_id + ' remains in agentbox-homes-v1')
+        raise SystemExit('cleanup failed: isolated HOME ' + workspace_id[:12] + ' remains in agentbox-homes-v1')
