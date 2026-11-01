@@ -155,6 +155,8 @@ jobs:
           reported=$(docker run --rm "$ref" /usr/local/bin/agentbox-exec --aux-protocol)
           test "$label" = "${{ steps.helper.outputs.protocol }}"
           test "$reported" = "$label"
+          # Cross-epoch replay baseline (docs/plans/261102-cross-epoch-replay.md).
+          docker run --rm --entrypoint sh "$ref" -c 'grep -q "^{\"format\":1," /usr/share/agentbox/baseline.json'
 
       - name: Export digest
         run: |
