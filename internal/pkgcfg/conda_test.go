@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/KeithCoreDumped/agentbox/internal/testutil"
 )
 
 func fakeCondaPrefix(t *testing.T, dir string) string {
@@ -20,7 +22,7 @@ func fakeCondaPrefix(t *testing.T, dir string) string {
 }
 
 func TestRefreshWritesCondaLinkAndConfig(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.CanonicalTempDir(t)
 	run := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_CONFIG_DIRS", filepath.Join(home, "xdg"))
@@ -174,7 +176,7 @@ func TestCondaMountPaths(t *testing.T) {
 }
 
 func TestRefreshFirstRunInvalidCondarcKeepsAgentboxDirs(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.CanonicalTempDir(t)
 	run := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_CONFIG_DIRS", filepath.Join(home, "xdg"))

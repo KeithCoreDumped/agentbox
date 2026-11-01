@@ -8,6 +8,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
+	"github.com/KeithCoreDumped/agentbox/internal/testutil"
 )
 
 func TestCreateArgsRevokesCondaSnapshotMetadata(t *testing.T) {
@@ -88,9 +89,9 @@ func TestDetectCondaRejectsOverlapWithPlannedMounts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ws := t.TempDir()
+	ws := testutil.CanonicalTempDir(t)
 	inside := filepath.Join(ws, "env")
-	outside := filepath.Join(t.TempDir(), "miniforge3")
+	outside := filepath.Join(testutil.CanonicalTempDir(t), "miniforge3")
 	fake(inside)
 	fake(outside)
 	if _, err := detectConda(grants.Grant{Conda: true, CondaPrefix: inside}, ws, "/run/x", "/home/test"); err == nil || !strings.Contains(err.Error(), "overlaps") {

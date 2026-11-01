@@ -5,13 +5,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/KeithCoreDumped/agentbox/internal/testutil"
 )
 
 func TestCondaGrant(t *testing.T) {
 	old := hostOS
 	t.Cleanup(func() { hostOS = old })
 	hostOS = "linux"
-	prefix := filepath.Join(t.TempDir(), "custom-prefix")
+	prefix := filepath.Join(testutil.CanonicalTempDir(t), "custom-prefix")
 	exe := filepath.Join(prefix, "condabin", "conda")
 	if e := os.MkdirAll(filepath.Dir(exe), 0o700); e != nil {
 		t.Fatal(e)

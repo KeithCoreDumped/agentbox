@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -110,17 +111,25 @@ func TestDoctorHealthy(t *testing.T) {
 		t.Fatalf("doctor exit = %d:\n%s", code, out.String())
 	}
 	got := out.String()
+	// Non-Linux hosts download the matching Linux artifact instead of
+	// inspecting the native CLI.
+	hostCLI := func(name string) string {
+		if runtime.GOOS != "linux" {
+			return name + " resolves to "
+		}
+		return name + " 2.0.5 from"
+	}
 	for _, want := range []string{
 		"Docker\n  [ok]   server version",
 		"Image\n  [ok]   ghcr.io/keithcoredumped/agentbox-base:dev present",
 		"PATH\n  [ok]   shim dir",
-		"Claude\n  [ok]   host claude 2.0.5 from",
+		"Claude\n  [ok]   host " + hostCLI("claude"),
 
 		"[ok]   ANTHROPIC_AUTH_TOKEN set",
-		"Codex\n  [ok]   host codex 2.0.5 from",
+		"Codex\n  [ok]   host " + hostCLI("codex"),
 
 		"[ok]   credential source: env",
-		"Grok\n  [ok]   host grok 2.0.5 from",
+		"Grok\n  [ok]   host " + hostCLI("grok"),
 
 		"Files\n",
 		"[ok]   image helper compatible",
