@@ -4,6 +4,7 @@ package container
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -172,10 +173,16 @@ func TestRecreateResumesRecordedGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A failed creating attempt restarted the old generation (OldRunning);
+	// the resume must stop it again rather than leave it running.
+	old, err := Find(id)
+	if err != nil || old == nil || !old.Running() {
+		t.Fatalf("old = %+v, %v", old, err)
+	}
 	st.NextAlloc = 3
 	st.Operation = &envstate.Operation{
 		Kind:                envstate.OpRecreate,
-		Status:              envstate.StatusInProgress,
+		Status:              envstate.StatusFailed,
 		Phase:               envstate.PhaseCreating,
 		SourceGeneration:    1,
 		CandidateGeneration: 2,
@@ -201,6 +208,113 @@ func TestRecreateResumesRecordedGeneration(t *testing.T) {
 	if st.ActiveGeneration != 2 || st.NextAlloc != 3 {
 		t.Fatalf("active=%d next=%d", st.ActiveGeneration, st.NextAlloc)
 	}
+	assertOldStopped(t, old.ID)
+}
+
+// assertOldStopped checks the resumed maintenance stopped the source
+// generation and left it stopped.
+func assertOldStopped(t *testing.T, oldID string) {
+	t.Helper()
+	calls, err := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(calls), "stop "+oldID+"\n") {
+		t.Fatalf("old generation %s was not stopped:\n%s", oldID, calls)
+	}
+	got, err := inspectByNameOrID(oldID)
+	if err != nil || got == nil {
+		t.Fatalf("inspect old = %+v, %v", got, err)
+	}
+	if got.Running() {
+		t.Fatalf("old generation %s left running after resume", oldID)
+	}
+}
+
+// Resuming at Commit without a recorded snapshot must stop a running old
+// generation before committing it.
+func TestRecreateResumeAtCommitStopsOldBeforeCommit(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	fakeReaper(t)
+	root := "/Users/alice/src/demo-app"
+	id := workspace.ID(root, "default")
+	startEnsureDocker(t, id, root)
+	old, _, err := Ensure(root, "default", "img:tag", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := envstate.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.NextAlloc = 3
+	st.Operation = &envstate.Operation{
+		Kind:                envstate.OpRecreate,
+		Status:              envstate.StatusFailed,
+		Phase:               envstate.PhaseCommit,
+		SourceGeneration:    1,
+		CandidateGeneration: 2,
+		CandidateName:       workspace.GenerationName(root, "default", 2),
+		OldRunning:          true,
+	}
+	if err := envstate.Save(id, st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Recreate(root, "default", "img:tag", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	assertOldStopped(t, old.ID)
+	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
+	s := string(calls)
+	stopAt := strings.LastIndex(s, "stop "+old.ID+"\n")
+	commitAt := strings.Index(s, "commit ")
+	if commitAt < 0 || stopAt < 0 || stopAt > commitAt {
+		t.Fatalf("want stop before commit:\n%s", s)
+	}
+}
+
+// A reset resumed at Creating (resumeRebuild) stops an old generation that a
+// failed attempt restarted.
+func TestResetResumeStopsRestartedOld(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	fakeReaper(t)
+	root := "/Users/alice/src/demo-app"
+	id := workspace.ID(root, "default")
+	startEnsureDocker(t, id, root)
+	old, _, err := Ensure(root, "default", "img:tag", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := envstate.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := ImageVersion("img:tag")
+	st.NextAlloc = 3
+	st.Operation = &envstate.Operation{
+		Kind:                envstate.OpReset,
+		Status:              envstate.StatusFailed,
+		Phase:               envstate.PhaseCreating,
+		SourceGeneration:    1,
+		CandidateGeneration: 2,
+		CandidateName:       workspace.GenerationName(root, "default", 2),
+		OldRunning:          true,
+		TargetEpoch:         target.Epoch,
+		TargetRevision:      target.Revision,
+	}
+	if err := envstate.Save(id, st); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Name != workspace.GenerationName(root, "default", 2) {
+		t.Fatalf("name = %s", c.Name)
+	}
+	assertOldStopped(t, old.ID)
 }
 
 func TestRecreateShadowRestoresStoppedContainer(t *testing.T) {
@@ -309,5 +423,72 @@ func TestUpgradeRejectsInvalidGrantBeforeMaintenance(t *testing.T) {
 	}
 	if _, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard); err == nil || !strings.Contains(err.Error(), "workspace grant") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// network = "proxy" without [proxy] fails before maintenance writes an
+// operation, allocates a generation or commits a snapshot.
+func TestMaintenanceRejectsProxyGrantWithoutConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(root string) error
+	}{
+		{"recreate", func(root string) error { _, err := Recreate(root, "default", "img:tag", io.Discard); return err }},
+		{"reset", func(root string) error {
+			_, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard)
+			return err
+		}},
+		{"upgrade", func(root string) error {
+			_, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard)
+			return err
+		}},
+		{"rebuild", func(root string) error {
+			_, err := Upgrade(root, "default", "img:tag", UpgradeOptions{Rebuild: true}, io.Discard)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			fakeReaper(t)
+			root := "/Users/alice/src/demo-app"
+			id := workspace.ID(root, "default")
+			startEnsureDocker(t, id, root)
+			c, _, err := Ensure(root, "default", "img:tag", io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := envstate.Load(id)
+			if err != nil || before == nil {
+				t.Fatal(err)
+			}
+			path := grants.FilePath(root, "default")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("workspace = \""+root+"\"\nnetwork = \"proxy\"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			a := EvaluateExisting(root, "default", "img:tag", c, before)
+			if !a.Blocked || !strings.Contains(a.Messages(), "invalid grant: network=proxy requires [proxy] configuration") {
+				t.Fatalf("status = %+v", a.Findings)
+			}
+			err = tc.run(root)
+			var proxyErr *ProxyConfigError
+			if err == nil || !errors.As(err, &proxyErr) || !strings.Contains(err.Error(), "requires [proxy]") {
+				t.Fatalf("err = %v", err)
+			}
+			st, err := envstate.Load(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.Operation != nil || st.NextAlloc != before.NextAlloc || st.ActiveGeneration != before.ActiveGeneration {
+				t.Fatalf("state changed: op=%+v next=%d/%d", st.Operation, st.NextAlloc, before.NextAlloc)
+			}
+			calls, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
+			if strings.Contains(string(calls), "\ncommit ") || strings.Contains(string(calls), "stop "+c.ID) {
+				t.Fatalf("maintenance touched the container:\n%s", calls)
+			}
+		})
 	}
 }

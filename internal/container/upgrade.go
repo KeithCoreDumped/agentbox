@@ -98,8 +98,8 @@ func Upgrade(root, profile, imageTag string, opts UpgradeOptions, progress io.Wr
 	if err != nil {
 		return nil, err
 	}
-	if _, err := grants.LoadWithConda(root, profile, recordedCondaPrefix(currentContainer)); err != nil {
-		return nil, fmt.Errorf("workspace grant: %w", err)
+	if _, err := CheckWorkspaceGrant(root, profile, currentContainer); err != nil {
+		return nil, err
 	}
 	// Revoke GPU authorization before migrations that may need to start the
 	// source container. Snapshotting a stopped container does not require its
@@ -482,6 +482,8 @@ func resumeRebuild(root, profile, id, imageTag string, old Info, st *envstate.Fi
 		if err := setOpPhase(id, st, envstate.PhaseCreating); err != nil {
 			return nil, failMaintenance(id, st, &old, wasRunning, err)
 		}
+	} else if err := stopOldForResume(id, st, &old, wasRunning); err != nil {
+		return nil, err
 	}
 
 	fmt.Fprintf(progress, "agentbox: rebuilding %s at %s; previous generation %d is kept for rollback\n", name, target, old.Generation())

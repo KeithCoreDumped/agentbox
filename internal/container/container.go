@@ -653,12 +653,27 @@ func prepareCreate(root, profile, imageTag string, progress io.Writer) (grants.G
 		return grants.Grant{}, err
 	}
 	current, _ := Find(workspace.ID(root, profile))
-	g, err := grants.LoadWithConda(root, profile, recordedCondaPrefix(current))
+	g, err := CheckWorkspaceGrant(root, profile, current)
 	if err != nil {
-		return grants.Grant{}, fmt.Errorf("workspace grant: %w", err)
+		return grants.Grant{}, err
 	}
 	if err := RequireLocalImage(imageTag); err != nil {
 		return grants.Grant{}, err
+	}
+	return g, nil
+}
+
+// CheckWorkspaceGrant loads the workspace grant as create does and checks
+// the host configuration it requires, so maintenance fails before it
+// records an operation or allocates a generation. c supplies the recorded
+// conda prefix; nil detects it on the host.
+func CheckWorkspaceGrant(root, profile string, c *Info) (grants.Grant, error) {
+	g, err := grants.LoadWithConda(root, profile, recordedCondaPrefix(c))
+	if err != nil {
+		return grants.Grant{}, fmt.Errorf("workspace grant: %w", err)
+	}
+	if err := CheckGrantRequirements(g); err != nil {
+		return grants.Grant{}, fmt.Errorf("workspace grant: %w", err)
 	}
 	return g, nil
 }

@@ -570,6 +570,7 @@ GPU 为共享资源,不独占、不调度、不提供显存/算力配额。CUDA 
 * grant 摘要与当前文件不一致(含设备属组变化)时 `agentbox list` 标记 `stale-grant`(区别于镜像的 `stale`),grant 文件不可读或校验失败时标记 `grant-error`;会话中两者都记为提示(`03` 第 6 节)。不自动 recreate,由用户执行 `agentbox upgrade`(第 11 节),避免丢失容器内安装的内容;
 * grant 文件读取或校验失败时:容器不存在则以退出码 95 拒绝创建;容器已存在则照常复用——挂载与设备只在 create 时使用,已有容器的配置本身有效——并记为提示,`list` 与 `doctor` 报告错误。`permission` 非法或 TOML/未知键错误属于 Decode 失败,已有容器的本次会话也以退出码 95 失败(第 8.6 节);
 * 校验失败有两类来源。文件内容错误:TOML 语法、未知键、`workspace` 不匹配(多为从其他 workspace 复制)、路径为空或非绝对、含 `:`、非 canonical(例如 `/opt/xilinx` 是指向 `/tools/Xilinx` 的 symlink,macOS 上 `/tmp` 解析为 `/private/tmp`)、`mode` 非法、命中第 15.2/15.3 节的拒绝规则、设备重复、macOS 上存在 `[[device]]`。宿主状态变化:挂载源被删除或重命名、NAS 或移动硬盘未挂载、USB 设备拔出或重新枚举为其他节点、目录被换成 symlink、权限变化。后一类意味着同一文件可能今天有效、明天失效,校验只以创建那一刻为准;
+* `network = "proxy"` 依赖的 `[proxy]` 段与 Docker 平台支持在加载 grant 后立即校验:start、recreate、upgrade、reset、rebuild 及其续做在写入 operation、分配 generation 之前失败;status 按 invalid grant 报告,`config check` 同样报告;
 * Docker 不支持对已存在容器增删挂载,因此修改挂载列表只能 recreate。经宿主 root 的 mount propagation 或 `nsenter` 热挂载只适用于 Linux、需要宿主 root,且须借 symlink 维持路径一致而破坏 realpath 一致性,不采用;
 * 挂载源**目录内容**的变化实时可见,无需 recreate。例外是源目录本身被替换(删除后重建、重命名、升级时换新目录):bind mount 绑定的是 create 时的目录,容器会继续看到旧目录。create 时把每个挂载源的 `(dev, inode)` 记入 `run/<container>/grants.json`,`doctor` 与当前宿主 stat 比较,不一致时提示 recreate。
 
