@@ -56,8 +56,8 @@ func TestShmLifecycle(t *testing.T) {
 		if err := os.WriteFile(grants.FilePath(root, "default"), []byte(fmt.Sprintf("workspace=%q\n%s\n", root, tc.grant)), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if !Evaluate(root, "default", "img:tag").Recreate {
-			t.Fatal("grant change did not request rebuild")
+		if a := Evaluate(root, "default", "img:tag"); !a.Recreate {
+			t.Fatalf("grant %q did not request rebuild: %+v", tc.grant, a)
 		}
 		next, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard)
 		if err != nil {

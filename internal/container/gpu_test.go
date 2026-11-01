@@ -63,6 +63,9 @@ func setGPUGrant(t *testing.T, root string, enabled bool) {
 
 func gpuFixture(t *testing.T) (string, string, *Info) {
 	t.Helper()
+	// Linux-only grant parsing also needs Linux memory information when
+	// this fixture runs on macOS, which has no /proc/meminfo.
+	t.Cleanup(grants.SetMemInfoForTest("MemTotal: 16777216 kB\n"))
 	root, id, c := unifiedFixture(t)
 	setGPUGrant(t, root, true)
 	c, err := Recreate(root, "default", "img:tag", io.Discard)

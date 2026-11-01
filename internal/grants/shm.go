@@ -10,6 +10,8 @@ import (
 
 var shmSizePattern = regexp.MustCompile(`^[0-9]+[mg]$`)
 
+var readMemInfo = func() ([]byte, error) { return os.ReadFile("/proc/meminfo") }
+
 // GPUShmSize is the private shared memory limit for GPU workspaces, in bytes.
 const GPUShmSize int64 = 2 << 30
 
@@ -40,7 +42,7 @@ func parseShmSize(value, platform string) (int64, error) {
 		return 0, fmt.Errorf("shm_size must be at least 64m")
 	}
 	if platform == "linux" {
-		data, err := os.ReadFile("/proc/meminfo")
+		data, err := readMemInfo()
 		if err != nil {
 			return 0, fmt.Errorf("shm_size: %w", err)
 		}

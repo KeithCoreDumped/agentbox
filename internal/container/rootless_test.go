@@ -112,10 +112,49 @@ func TestRootlessProxyExpectedGrantDiagnostic(t *testing.T) {
 		if !found {
 			t.Fatalf("missing unsupported expected proxy: %+v", a.Findings)
 		}
+		if !a.Blocked || !strings.Contains(a.Messages(), "invalid grant:") || !strings.Contains(a.Messages(), "agentbox config check") {
+			t.Fatalf("unsupported proxy must block and explain how to fix the grant: %+v", a.Findings)
+		}
+		for _, f := range a.Findings {
+			if strings.Contains(f.Message, "agentbox upgrade") || strings.Contains(f.Message, "agentbox reset") {
+				t.Fatalf("suggests maintenance that must fail: %q", f.Message)
+			}
+		}
+		if a.Upgrade || a.Rebuild {
+			t.Fatalf("unsupported proxy requested an upgrade notice: %+v", a)
+		}
 	}
 	c.Labels[LabelNetwork] = "proxy"
 	if got := strings.Join(ProxyNotes(*c), " "); !strings.Contains(got, "rootless Docker does not support proxy") {
 		t.Fatalf("proxy notes: %s", got)
+	}
+}
+
+func TestProxyDaemonProbeFailureRemainsDiagnostic(t *testing.T) {
+	root, _, c := unifiedFixture(t)
+	path := grants.FilePath(root, "default")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(fmt.Sprintf("workspace = %q\nnetwork = %q\n", root, "proxy")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stubContainerMode(t, false, errors.New("probe unavailable"))
+	a := EvaluateExisting(root, "default", "img:tag", c, nil)
+	found := false
+	for _, f := range a.Findings {
+		if strings.Contains(f.Message, "probe unavailable") {
+			found = true
+			if f.Blocked {
+				t.Fatalf("probe failure must remain diagnostic: %+v", a.Findings)
+			}
+		}
+		if strings.Contains(f.Message, "invalid grant:") {
+			t.Fatalf("probe failure does not prove the grant is invalid: %+v", a.Findings)
+		}
+	}
+	if !found {
+		t.Fatalf("missing daemon probe diagnostic: %+v", a.Findings)
 	}
 }
 

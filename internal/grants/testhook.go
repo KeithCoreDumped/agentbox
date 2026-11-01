@@ -9,3 +9,12 @@ func SetHostOSForTest(goos string) (restore func()) {
 	hostOS = goos
 	return func() { hostOS = old }
 }
+
+// SetMemInfoForTest supplies Linux memory information when tests simulate
+// a Linux host. Call the returned function via t.Cleanup to restore real I/O.
+// Production code must not call it.
+func SetMemInfoForTest(data string) (restore func()) {
+	old := readMemInfo
+	readMemInfo = func() ([]byte, error) { return []byte(data), nil }
+	return func() { readMemInfo = old }
+}

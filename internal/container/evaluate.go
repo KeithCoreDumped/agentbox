@@ -177,7 +177,13 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 	}
 	if grantErr == nil && g.Network == "proxy" {
 		if err := checkRootlessNetwork(g.Network); err != nil {
-			a.add(false, err.Error())
+			var proxyErr *ProxyConfigError
+			if errors.As(err, &proxyErr) {
+				grantInvalid = true
+				a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox config check`", err))
+			} else {
+				a.add(false, err.Error())
+			}
 		} else if err := CheckGrantRequirements(g); err != nil {
 			grantInvalid = true
 			a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox config check`", err))

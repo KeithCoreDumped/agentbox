@@ -43,7 +43,8 @@ func TestConfigCheckReportsManagedGrantErrors(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("PATH", t.TempDir())
 	for _, tc := range []struct{ name, body, want string }{
-		{"home mount", "[[mount]]\npath = \"/home\"\n", "path depth is less than 2"},
+		// Unlike /home (a symlink on macOS), / is canonical on both hosts.
+		{"root mount", "[[mount]]\npath = \"/\"\n", "path is /"},
 		{"proxy without config", "network = \"proxy\"\n", "network=proxy requires [proxy] configuration"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
