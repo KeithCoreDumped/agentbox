@@ -14,6 +14,7 @@ import (
 	"strings"
 	"unicode"
 
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
@@ -696,6 +697,13 @@ func (d *doctor) grantWorkspace(cfg config.Config, root, path string, g grants.G
 				m.Path, strings.Join(escaped, ", "))
 		}
 	}
+	// Access follows the grant, not host group membership (design 02
+	// §15.3); point out the difference so it is not mistaken for a bug.
+	for _, dev := range g.Devices {
+		if !hostCanAccessDevice(dev.Path) {
+			d.info("grant device %s is not read-write for the host user; rootful containers still get access through its group (gid %d), rootless may not", dev.Path, dev.GID)
+		}
+	}
 	if len(g.Mounts) == 0 {
 		return
 	}
@@ -728,6 +736,12 @@ func (d *doctor) grantWorkspace(cfg config.Config, root, path string, g grants.G
 	} else {
 		d.ok("host glibc %s is compatible with image %s", hostGlibc, imgGlibc)
 	}
+}
+
+// hostCanAccessDevice reports whether the host user may read and write a
+// granted device node. Tests replace it.
+var hostCanAccessDevice = func(path string) bool {
+	return unix.Access(path, unix.R_OK|unix.W_OK) == nil
 }
 
 // replacedMounts lists grant mount sources whose (dev, inode) no longer

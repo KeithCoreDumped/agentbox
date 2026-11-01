@@ -45,7 +45,13 @@ func TestDockerModeRootfulAndCached(t *testing.T) {
 }
 
 func TestDockerModeRootlessOwnershipAndContext(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "docker.sock")
+	// t.TempDir() on macOS exceeds the 104-byte unix socket path limit.
+	dir, err := os.MkdirTemp("/tmp", "abx-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "docker.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)

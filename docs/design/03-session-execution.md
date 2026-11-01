@@ -134,10 +134,11 @@ AionCore 取消会话的方式是协议内 interrupt,超时后对 shim 的**进�
 
 **容器内 `agentbox-exec` wrapper**
 
-1. 把真实 CLI 放进独立进程组(`setpgid`),stdio 直接继承,不经手任何字节;stdin 为 wrapper 的 controlling tty(第 1.1 节交互终端模式,以 `TIOCGPGRP` 成功判定)时,还须把该进程组设为伪终端的前台进程组(`tcsetpgrp`,Go 中为 `SysProcAttr{Foreground: true, Ctty: 0}`),否则 CLI 处于后台进程组,读终端或切 raw 模式时收到 SIGTTIN/SIGTTOU 被挂起;`--kill` 仍按进程组生效,语义不变;
-2. 把子进程 PID 写到 `/run/agentbox/exec/<exec-id>.pid`;
-3. 等待子进程退出,以其 exit code 退出,并删除 pid 文件;
-4. `--kill <exec-id>` 模式:读取 pid 文件,对进程组先 TERM,宽限 5 秒后 KILL。
+1. 启动真实 CLI 前,若 umask 为 0(OrbStack 上 `docker exec` 的进程即如此,workspace 中新建文件在宿主会是 0666)则改为 022;其他取值(用户设置的 077、Linux 默认的 022 等)保持不变。不提供配置项,不改宿主 umask;
+2. 把真实 CLI 放进独立进程组(`setpgid`),stdio 直接继承,不经手任何字节;stdin 为 wrapper 的 controlling tty(第 1.1 节交互终端模式,以 `TIOCGPGRP` 成功判定)时,还须把该进程组设为伪终端的前台进程组(`tcsetpgrp`,Go 中为 `SysProcAttr{Foreground: true, Ctty: 0}`),否则 CLI 处于后台进程组,读终端或切 raw 模式时收到 SIGTTIN/SIGTTOU 被挂起;`--kill` 仍按进程组生效,语义不变;
+3. 把子进程 PID 写到 `/run/agentbox/exec/<exec-id>.pid`;
+4. 等待子进程退出,以其 exit code 退出,并删除 pid 文件;
+5. `--kill <exec-id>` 模式:读取 pid 文件,对进程组先 TERM,宽限 5 秒后 KILL。
 
 **宿主侧 reaper**
 

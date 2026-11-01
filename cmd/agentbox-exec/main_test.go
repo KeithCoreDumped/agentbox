@@ -226,3 +226,22 @@ func TestSandboxEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeUmask(t *testing.T) {
+	orig := syscall.Umask(0o022)
+	t.Cleanup(func() { syscall.Umask(orig) })
+	for _, tc := range []struct {
+		set  int
+		want string
+	}{{0, "0022"}, {0o077, "0077"}, {0o002, "0002"}} {
+		syscall.Umask(tc.set)
+		normalizeUmask()
+		out, err := exec.Command("sh", "-c", "umask").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSpace(string(out)); got != tc.want {
+			t.Errorf("umask %04o: child umask = %s, want %s", tc.set, got, tc.want)
+		}
+	}
+}

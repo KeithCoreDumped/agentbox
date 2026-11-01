@@ -49,6 +49,9 @@ func TestGPUInspect(t *testing.T) {
 
 func setGPUGrant(t *testing.T, root string, enabled bool) {
 	t.Helper()
+	// gpu = true is Linux-only; parse it as Linux so the lifecycle runs on
+	// every development host.
+	t.Cleanup(grants.SetHostOSForTest("linux"))
 	path := grants.FilePath(root, "default")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)

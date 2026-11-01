@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/BurntSushi/toml"
+	"github.com/KeithCoreDumped/agentbox/internal/testutil"
 	"gopkg.in/yaml.v3"
 )
 
@@ -164,7 +165,7 @@ func TestRefreshRepairsTamperingAndRejectsEscapingSymlink(t *testing.T) {
 }
 
 func TestCondaDetectionConfigurationAndReplacement(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.CanonicalTempDir(t)
 	prefix := filepath.Join(home, "miniforge3")
 	pkgs := filepath.Join(home, "shared", "pkgs")
 	if e := os.MkdirAll(pkgs, 0o700); e != nil {
