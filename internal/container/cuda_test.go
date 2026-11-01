@@ -12,7 +12,6 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
-	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -88,7 +87,7 @@ func TestCUDACreateMountsEnvAndLinker(t *testing.T) {
 	root, _, _ := unifiedFixture(t)
 	host = fakeToolkit(t, "13.2")
 	writeGrant(t, root, "gpu = true")
-	c, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard)
+	c, err := applyGrant(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +102,7 @@ func TestCUDACreateMountsEnvAndLinker(t *testing.T) {
 	if !strings.Contains(string(calls), "exec -u 0 "+c.ID+" ldconfig") {
 		t.Fatal("ldconfig not run after ensure-user")
 	}
-	if a := Evaluate(root, "default", "img:tag"); a.Recreate || a.Blocked {
+	if a := Evaluate(root, "default", "img:tag"); a.GrantApply || a.Blocked {
 		t.Fatalf("recorded CUDA mounts must not look like drift: %+v", a.Findings)
 	}
 	s := CUDAStateOf(*c, grants.Grant{GPU: true})
@@ -113,7 +112,7 @@ func TestCUDACreateMountsEnvAndLinker(t *testing.T) {
 
 	// Disabling GPU revokes mounts, label and environment.
 	writeGrant(t, root, "gpu = false")
-	c, err = Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard)
+	c, err = applyGrant(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,14 +155,14 @@ func TestCUDAWithoutToolkit(t *testing.T) {
 	}
 }
 
-func TestCUDAHostDefaultDriftRequiresRebuild(t *testing.T) {
+func TestCUDAHostDefaultDriftNeedsGrantApply(t *testing.T) {
 	host := ""
 	setHostCUDA(t, &host)
 	root, _, _ := unifiedFixture(t)
 	first := fakeToolkit(t, "13.2")
 	host = first
 	writeGrant(t, root, "gpu = true")
-	old, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard)
+	old, err := applyGrant(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,14 +170,14 @@ func TestCUDAHostDefaultDriftRequiresRebuild(t *testing.T) {
 
 	host = fakeToolkit(t, "13.4")
 	a := Evaluate(root, "default", "img:tag")
-	if a.Recreate || a.Blocked || !strings.Contains(a.Messages()+fmt.Sprint(a.Findings), "upgrade --rebuild") {
-		t.Fatalf("drift: recreate=%v findings=%+v", a.Recreate, a.Findings)
+	if a.GrantApply || a.Blocked || !strings.Contains(a.Messages()+fmt.Sprint(a.Findings), "agentbox grant apply") {
+		t.Fatalf("drift: grant apply=%v findings=%+v", a.GrantApply, a.Findings)
 	}
-	c, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard)
+	c, err := Upgrade(root, "default", "img:tag", Options{}, io.Discard)
 	if err != nil || c.ID != old.ID {
-		t.Fatalf("plain upgrade rebuilt on host drift: %v", err)
+		t.Fatalf("upgrade replaced the container on host drift: %v", err)
 	}
-	c, err = Upgrade(root, "default", "img:tag", UpgradeOptions{Rebuild: true}, io.Discard)
+	c, err = applyGrant(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +187,7 @@ func TestCUDAHostDefaultDriftRequiresRebuild(t *testing.T) {
 	if c.SnapshotImage() == "" {
 		t.Fatal("rebuild did not keep the writable layer")
 	}
-	if a := Evaluate(root, "default", "img:tag"); a.Recreate || strings.Contains(fmt.Sprint(a.Findings), "CUDA") {
+	if a := Evaluate(root, "default", "img:tag"); a.GrantApply || strings.Contains(fmt.Sprint(a.Findings), "CUDA") {
 		t.Fatalf("after rebuild: %+v", a.Findings)
 	}
 }
@@ -218,7 +217,7 @@ func TestCUDADiagnostics(t *testing.T) {
 				t.Fatalf("%+v", s)
 			}
 			blocked, note := s.Note()
-			if blocked != tc.missing || (tc.rebuild || tc.missing) != strings.Contains(note, "`agentbox upgrade --rebuild`") {
+			if blocked != tc.missing || (tc.rebuild || tc.missing) != strings.Contains(note, "`agentbox grant apply`") {
 				t.Fatalf("note %v %q", blocked, note)
 			}
 			if lines := s.Lines(); (lines[2][1] == "yes") == (tc.rebuild || tc.missing) {
@@ -242,7 +241,7 @@ func TestCUDAExplicitAndCandidate(t *testing.T) {
 	explicit := fakeToolkit(t, "12.8")
 	host = fakeToolkit(t, "13.2")
 	writeGrant(t, root, fmt.Sprintf("gpu = true\ncuda = %q", explicit))
-	c, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard)
+	c, err := applyGrant(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +256,7 @@ func TestCUDAExplicitAndCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o.BaseImage, o.BaseDigest, o.RunDir = c.Labels[LabelImage], c.Labels[LabelImageDigest], paths.RunDir(c.Name)
+	o.BaseImage, o.BaseDigest, o.RunDir = c.Labels[LabelImage], c.Labels[LabelImageDigest], c.RunDir()
 	o.HelperProtocol = 0
 	if err := validateCandidate(*c, o); err != nil {
 		t.Fatalf("valid candidate rejected: %v", err)
@@ -289,10 +288,10 @@ func TestCUDAExplicitAndCandidate(t *testing.T) {
 	}
 	// The explicit key is part of the digest; removing it requests an upgrade.
 	writeGrant(t, root, "gpu = true")
-	if a := Evaluate(root, "default", "img:tag"); !a.Recreate {
+	if a := Evaluate(root, "default", "img:tag"); !a.GrantApply {
 		t.Fatal("removing cuda did not request upgrade")
 	}
-	c, err = Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard)
+	c, err = applyGrant(root)
 	if err != nil || c.Labels[LabelCUDA] != host {
 		t.Fatalf("default after removing cuda: %v %+v", err, c)
 	}
@@ -304,14 +303,14 @@ func TestCUDAMissingSourceBlocksSessions(t *testing.T) {
 	root, _, _ := unifiedFixture(t)
 	host = fakeToolkit(t, "13.2")
 	writeGrant(t, root, "gpu = true")
-	if _, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard); err != nil {
+	if _, err := applyGrant(root); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(host); err != nil {
 		t.Fatal(err)
 	}
 	a := Evaluate(root, "default", "img:tag")
-	if !a.Blocked || !strings.Contains(a.Messages(), "upgrade --rebuild") {
+	if !a.Blocked || !strings.Contains(a.Messages(), "agentbox grant apply") {
 		t.Fatalf("missing Toolkit source: %+v", a.Findings)
 	}
 	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err == nil || !strings.Contains(err.Error(), "CUDA Toolkit") {
@@ -326,7 +325,7 @@ func TestCUDAMissingSourceBlocksSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	host = ""
-	c, err := Upgrade(root, "default", "img:tag", UpgradeOptions{Rebuild: true}, io.Discard)
+	c, err := applyGrant(root)
 	if err != nil || c.Labels[LabelCUDA] != "" || c.SnapshotImage() == "" {
 		t.Fatalf("rebuild after missing Toolkit: %v %+v", err, c)
 	}

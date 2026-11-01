@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
 // killRecordingDocker records `docker exec` invocations; inspect reports
@@ -45,7 +46,7 @@ func TestKillExecArgs(t *testing.T) {
 func TestReapExecKillsOrphan(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	fakeDocker(t, killRecordingDocker)
-	execDir := execDir("c")
+	execDir := execDir(paths.RunDir("c"))
 	if err := os.MkdirAll(execDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +96,7 @@ func TestReapExecKillsOrphan(t *testing.T) {
 func TestReapExecSkipsExitedSession(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	fakeDocker(t, killRecordingDocker)
-	execDir := execDir("c")
+	execDir := execDir(paths.RunDir("c"))
 	if err := os.MkdirAll(execDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +123,7 @@ func TestReapExecSkipsExitedSession(t *testing.T) {
 func TestReapExecBlocksUntilRelease(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	fakeDocker(t, killRecordingDocker)
-	execDir := execDir("c")
+	execDir := execDir(paths.RunDir("c"))
 	if err := os.MkdirAll(execDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -164,21 +165,22 @@ func TestEnsureReaperProbesLock(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	spawned := fakeReaper(t)
 
-	// Lock free → spawn.
-	if err := ensureReaper("c"); err != nil {
+	c := Info{ID: "cid", Name: "c"}
+	// Lock free → spawn, keyed by container ID (replacement renames).
+	if err := ensureReaper(c); err != nil {
 		t.Fatal(err)
 	}
-	if len(*spawned) != 1 || (*spawned)[0] != "c" {
-		t.Fatalf("spawned = %v, want [c]", *spawned)
+	if len(*spawned) != 1 || (*spawned)[0] != "cid" {
+		t.Fatalf("spawned = %v, want [cid]", *spawned)
 	}
 
 	// Lock held → no spawn.
-	unlock, err := fslock.Lock(reaperLockPath("c"))
+	unlock, err := fslock.Lock(reaperLockPath(c.RunDir()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unlock()
-	if err := ensureReaper("c"); err != nil {
+	if err := ensureReaper(c); err != nil {
 		t.Fatal(err)
 	}
 	if len(*spawned) != 1 {
@@ -216,7 +218,7 @@ exit 0
 	reaperPollInterval = 10 * time.Millisecond
 	t.Cleanup(func() { reaperPollInterval = oldPoll })
 
-	execDir := execDir("c")
+	execDir := execDir(paths.RunDir("c"))
 	if err := os.MkdirAll(execDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

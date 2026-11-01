@@ -31,7 +31,7 @@ func ToolMountWarnings(c Info) []string {
 			}
 		}
 		if !found {
-			out = append(out, fmt.Sprintf("%s tool/update mount is absent or differs; rebuild this container", m.Destination))
+			out = append(out, fmt.Sprintf("%s tool/update mount is absent or differs; run `agentbox grant apply`", m.Destination))
 		}
 	}
 	return out

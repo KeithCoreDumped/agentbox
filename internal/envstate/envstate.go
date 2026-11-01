@@ -19,22 +19,34 @@ import (
 )
 
 // SchemaVersion is the environment-state schema this CLI writes.
-// Schema 3 adds Operation.SnapshotToken; schema 2 files carry no token
-// and are read as-is, then written as schema 3 on the next save.
-const SchemaVersion = 3
+// Schema 3 adds Operation.SnapshotToken; schema 4 marks state written by
+// the single-container CLI (plan 261102-container-replacement): run
+// directories keyed by workspace and serial, and replacement operations.
+// Schema 2 and 3 files are read as-is and written as schema 4 on the next
+// save; older CLIs refuse schema 4.
+const SchemaVersion = 4
 
 // compatSchemaVersion is the oldest schema read without migration.
 const compatSchemaVersion = 2
 
 // Operation kinds persisted while maintenance is in flight.
+//
+// OpReplace saves the writable layer and replaces the container with one
+// created from it (grant apply, state migration). OpReset and OpRebuild
+// replace the container from an image and discard the writable layer
+// (reset, cross-epoch upgrade). OpUpgrade migrates in place.
+//
+// OpRecreate, OpRollback and OpRemove are journals written by CLIs before
+// plan 261102-container-replacement; `agentbox upgrade` settles them.
 const (
 	OpCreate   = "create"
 	OpUpgrade  = "upgrade"
-	OpRecreate = "recreate"
+	OpReplace  = "replace"
 	OpRebuild  = "rebuild"
+	OpReset    = "reset"
+	OpRecreate = "recreate"
 	OpRollback = "rollback"
 	OpRemove   = "remove"
-	OpReset    = "reset"
 )
 
 // Operation status values.
@@ -48,6 +60,7 @@ const (
 const (
 	PhaseStopping  = "stopping"
 	PhaseCommit    = "commit"
+	PhaseFlatten   = "flatten"
 	PhaseCreating  = "creating"
 	PhaseSwitching = "switching"
 	PhaseMigrating = "migrating"
@@ -109,6 +122,25 @@ type Operation struct {
 	TargetImage          string          `json:"targetImage,omitempty"`
 	TargetProtocol       int             `json:"targetProtocol,omitempty"`
 	TargetManifest       json.RawMessage `json:"targetManifest,omitempty"`
+	// Command is the user command that resumes this operation, for
+	// example "grant apply" or "upgrade".
+	Command string `json:"command,omitempty"`
+	// CommitImageID is the intermediate `docker commit` image of a
+	// replacement, removed once the flattened snapshot is loaded.
+	CommitImageID string `json:"commitImageId,omitempty"`
+	// SourceSnapshotImageID is the snapshot the replaced container was
+	// created from; it is removed after the switch when unreferenced.
+	SourceSnapshotImageID string `json:"sourceSnapshotImageId,omitempty"`
+	// SourceID and SourceName identify the container being replaced.
+	SourceID   string `json:"sourceId,omitempty"`
+	SourceName string `json:"sourceName,omitempty"`
+	// SourceRunDir is the replaced container's run directory.
+	SourceRunDir string `json:"sourceRunDir,omitempty"`
+	// CandidateRunDir is the replacement's run directory.
+	CandidateRunDir string `json:"candidateRunDir,omitempty"`
+	// TargetRef is the configured image reference of a reset or rebuild;
+	// TargetImage holds the pinned image ID.
+	TargetRef string `json:"targetRef,omitempty"`
 }
 
 // OldFormatError is a state file this version will not take over.

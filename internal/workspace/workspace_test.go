@@ -32,12 +32,15 @@ func TestIDNFCNormalization(t *testing.T) {
 
 func TestContainerName(t *testing.T) {
 	got := ContainerName("/Users/alice/src/Flow Scope!", "default")
-	want := "flow-scope--managed-" + ShortID("/Users/alice/src/Flow Scope!", "default")
+	want := "flow-scope--" + ShortID("/Users/alice/src/Flow Scope!", "default")
 	if got != want {
 		t.Fatalf("ContainerName = %q, want %q", got, want)
 	}
-	if GenerationName("/Users/alice/src/Flow Scope!", "default", 7) != want+"-g7" {
-		t.Fatalf("GenerationName = %q", GenerationName("/Users/alice/src/Flow Scope!", "default", 7))
+	if got := CandidateName("/Users/alice/src/Flow Scope!", "default"); got != want+"-new" {
+		t.Fatalf("CandidateName = %q", got)
+	}
+	if got := LegacyContainerName("/Users/alice/src/Flow Scope!", "default"); got != "flow-scope--managed-"+ShortID("/Users/alice/src/Flow Scope!", "default") {
+		t.Fatalf("LegacyContainerName = %q", got)
 	}
 }
 
@@ -60,10 +63,10 @@ func TestSanitizeProjectLeadingChar(t *testing.T) {
 }
 
 // The canonical root "/" has no last element; the name must still be
-// valid rather than "-managed-<hash>".
+// valid rather than "-<hash>".
 func TestContainerNameRootWorkspace(t *testing.T) {
 	got := ContainerName("/", "default")
-	if !strings.HasPrefix(got, "ws-managed-") {
+	if !strings.HasPrefix(got, "ws-") || strings.Contains(got, "managed") {
 		t.Fatalf("ContainerName(/) = %q", got)
 	}
 }

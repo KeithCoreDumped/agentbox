@@ -86,14 +86,14 @@ func TestDaemonFailureIsDiagnosticAndBlocksMaintenance(t *testing.T) {
 			t.Fatal("missing unknown container user finding")
 		}
 	}
-	if _, err := Upgrade(root, "default", "img:tag", UpgradeOptions{}, io.Discard); err == nil {
+	if _, err := Upgrade(root, "default", "img:tag", Options{Yes: true}, io.Discard); err == nil {
 		t.Fatal("upgrade accepted unknown daemon")
 	}
-	if _, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard); err == nil {
+	if _, err := Reset(root, "default", "img:tag", Options{Yes: true}, io.Discard); err == nil {
 		t.Fatal("reset accepted unknown daemon")
 	}
-	if _, err := Rollback(root, "default", 1, io.Discard); err == nil {
-		t.Fatal("rollback accepted unknown daemon")
+	if _, err := ApplyGrant(root, "default", "img:tag", Options{Yes: true}, io.Discard); err == nil {
+		t.Fatal("grant apply accepted unknown daemon")
 	}
 }
 
@@ -112,7 +112,7 @@ func TestRootlessProxyExpectedGrantDiagnostic(t *testing.T) {
 		if !found {
 			t.Fatalf("missing unsupported expected proxy: %+v", a.Findings)
 		}
-		if !a.Blocked || !strings.Contains(a.Messages(), "invalid grant:") || !strings.Contains(a.Messages(), "agentbox config check") {
+		if !a.Blocked || !strings.Contains(a.Messages(), "invalid grant:") || !strings.Contains(a.Messages(), "agentbox grant check") {
 			t.Fatalf("unsupported proxy must block and explain how to fix the grant: %+v", a.Findings)
 		}
 		for _, f := range a.Findings {

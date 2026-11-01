@@ -3,7 +3,6 @@
 package container
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,7 +39,33 @@ func fakeDocker(t *testing.T, script string) {
 	// Inspect fixtures name host paths that do not exist here.
 	oldStat := statBindSource
 	statBindSource = func(string) (fs.FileInfo, error) { return nil, nil }
-	t.Cleanup(func() { refreshRunTools = oldRefresh; prepareStartTools = oldPrepare; statBindSource = oldStat })
+	// The docker save/load round trip of flattening is covered by
+	// internal/flatten and the local Docker validation; stubbed here.
+	oldFlatten := flattenImage
+	var flattenMu sync.Mutex
+	flattenN := 0
+	flattenImage = func(commitID string, base []string, tag string, labels map[string]string) (string, error) {
+		flattenMu.Lock()
+		defer flattenMu.Unlock()
+		flattenN++
+		if dockerBin != "" {
+			f, err := os.OpenFile(filepath.Join(filepath.Dir(dockerBin), "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+			if err == nil {
+				fmt.Fprintf(f, "flatten %s base=%d tag=%s\n", commitID, len(base), tag)
+				f.Close()
+			}
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(dockerBin), "fail-flatten")); err == nil {
+			return "", fmt.Errorf("flatten interrupted")
+		}
+		return fmt.Sprintf("sha256:flat%d", flattenN), nil
+	}
+	t.Cleanup(func() {
+		refreshRunTools = oldRefresh
+		prepareStartTools = oldPrepare
+		statBindSource = oldStat
+		flattenImage = oldFlatten
+	})
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "docker")
 	script = strings.Replace(script, "#!/bin/sh", "#!/bin/sh\nif [ \"$1\" = info ] && [ \"$3\" = '{{json .SecurityOptions}}' ]; then printf '[]\\n'; exit 0; fi\nif [ \"$1\" = image ] && [ \"$4\" = '{{.Architecture}}' ]; then echo "+runtime.GOARCH+"; exit 0; fi", 1)
@@ -236,6 +261,8 @@ case "$1" in
     if [ "$3" = "--format" ]; then
       case "$4" in
         "{{.Id}}") echo "sha256:deadbeef" ;;
+        "{{json .RootFS.Layers}}")
+          if [ "$5" = "sha256:deadbeef" ] || [ "$5" = "img:tag" ]; then echo '["sha256:l1"]'; else echo '["sha256:l1","sha256:l2","sha256:l3"]'; fi ;;
         *) if [ -n "$5" ] && [ -f "$dir/image-labels/$5" ]; then cat "$dir/image-labels/$5"; elif [ -f "$dir/image-labels.json" ]; then cat "$dir/image-labels.json"; else echo '{"io.agentbox.helper-protocol":"5","io.agentbox.compat-epoch":"1"}'; fi ;;
       esac
     fi ;;
@@ -342,9 +369,30 @@ PY
         exit 1 ;;
     esac
     ;;
+  rename)
+    echo "$@" >> "$dir/calls"
+    cid="$2"
+    if [ ! -f "$dir/json/$cid" ] && [ -f "$dir/names/$cid" ]; then cid=$(cat "$dir/names/$cid"); fi
+    if [ ! -f "$dir/json/$cid" ]; then echo "Error: No such container: $2" >&2; exit 1; fi
+    if [ -f "$dir/fail-rename" ]; then echo "rename interrupted" >&2; exit 1; fi
+    old=$(python3 - "$dir/json/$cid" "$3" <<'PY'
+import json, sys
+path, new = sys.argv[1:]
+with open(path) as f: doc = json.load(f)
+old = doc[0]['Name'].lstrip('/')
+doc[0]['Name'] = '/' + new
+with open(path, 'w') as f: json.dump(doc, f)
+print(old)
+PY
+)
+    rm -f "$dir/names/$old"
+    echo "$cid" > "$dir/names/$3"
+    ;;
   rm)
     echo "$@" >> "$dir/calls"
+    if [ -f "$dir/fail-rm" ]; then echo "rm interrupted" >&2; exit 1; fi
     cid="$3"
+    if [ ! -f "$dir/json/$cid" ] && [ -f "$dir/names/$cid" ]; then cid=$(cat "$dir/names/$cid"); fi
     rm -f "$dir/json/$cid"
     if [ -f "$dir/ps" ]; then sed "/^$cid$/d" "$dir/ps" > "$dir/ps.tmp"; mv "$dir/ps.tmp" "$dir/ps"; fi
     ;;
@@ -395,7 +443,7 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 	fakeReaper(t)
 	root := "/Users/alice/src/demo-app"
 	id := workspace.ID(root, "default")
-	name := workspace.GenerationName(root, "default", 1)
+	name := workspace.ContainerName(root, "default")
 	startEnsureDocker(t, id, root)
 	hostUser, hostHome, err := platform.HostUser()
 	if err != nil {
@@ -424,7 +472,7 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 		"--init",
 		"--label agentbox.workspace-id=" + id,
 		"--mount type=bind,src=" + root + ",dst=" + root + " ",
-		"--mount type=bind,src=" + paths.RunDir(name) + ",dst=" + paths.GuestRunDir + " ",
+		"--mount type=bind,src=" + paths.WorkspaceRunDir(id[:12], 1) + ",dst=" + paths.GuestRunDir + " ",
 		"--mount " + homes.CreateMountSpec(hostHome, id),
 		"-e HOME=" + hostHome,
 		"-e USER=" + hostUser,
@@ -439,7 +487,7 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 	}
 
 	// container.json must be written into the run dir before create.
-	meta, err := os.ReadFile(filepath.Join(paths.RunDir(name), "container.json"))
+	meta, err := os.ReadFile(filepath.Join(paths.WorkspaceRunDir(id[:12], 1), "container.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -449,7 +497,7 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 	if !strings.Contains(string(meta), `"sudo": true`) {
 		t.Fatalf("container.json missing sudo: %s", meta)
 	}
-	if _, err := os.Stat(filepath.Join(paths.RunDir(name), grants.SnapshotName)); err != nil {
+	if _, err := os.Stat(filepath.Join(paths.WorkspaceRunDir(id[:12], 1), grants.SnapshotName)); err != nil {
 		t.Fatalf("grants.json: %v", err)
 	}
 	if !strings.Contains(string(calls), "exec -u 0") || !strings.Contains(string(calls), "--ensure-user") {
@@ -730,65 +778,25 @@ func TestEnsureRejectsInvalidGrant(t *testing.T) {
 	}
 }
 
-func TestRecreateRemovesThenCreates(t *testing.T) {
+func TestApplyGrantRefusesActiveExec(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	fakeReaper(t)
 	root := "/Users/alice/src/demo-app"
 	id := workspace.ID(root, "default")
 	startEnsureDocker(t, id, root)
-
-	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	var progress bytes.Buffer
-	c, err := Recreate(root, "default", "img:tag", &progress)
+	c, _, err := Ensure(root, "default", "img:tag", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantName := workspace.GenerationName(root, "default", 2)
-	if c.Name != wantName {
-		t.Fatalf("name = %s, want %s", c.Name, wantName)
-	}
-	if !strings.Contains(progress.String(), "snapshot") {
-		t.Fatalf("progress = %q", progress.String())
-	}
-	calls, err := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(string(calls), "create ") != 2 {
-		t.Fatalf("want 2 creates:\n%s", calls)
-	}
-	if !strings.Contains(string(calls), "commit") {
-		t.Fatalf("want commit:\n%s", calls)
-	}
-	for _, line := range strings.Split(string(calls), "\n") {
-		if strings.HasPrefix(line, "rm ") {
-			t.Fatalf("snapshot recreate must keep the old container:\n%s", calls)
-		}
-	}
-}
-
-func TestRecreateRefusesActiveExec(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	fakeReaper(t)
-	root := "/Users/alice/src/demo-app"
-	id := workspace.ID(root, "default")
-	name := workspace.GenerationName(root, "default", 1)
-	startEnsureDocker(t, id, root)
-	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	lockPath := filepath.Join(paths.RunExecDir(name), "sess.lock")
+	lockPath := filepath.Join(paths.RunExecDir(c.RunDir()), "sess.lock")
 	unlock, err := fslock.Lock(lockPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unlock()
 
-	_, err = Recreate(root, "default", "img:tag", io.Discard)
+	_, err = ApplyGrant(root, "default", "img:tag", Options{Yes: true}, io.Discard)
 	if !errors.Is(err, ErrActiveExec) {
 		t.Fatalf("err = %v", err)
 	}
@@ -858,15 +866,15 @@ func TestEnsureUserFailureRemovesContainer(t *testing.T) {
 	}
 }
 
-func TestRecreateInvalidGrantKeepsContainer(t *testing.T) {
+func TestApplyGrantInvalidGrantKeepsContainer(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	fakeReaper(t)
 	root := "/Users/alice/src/demo-app"
 	id := workspace.ID(root, "default")
-	name := workspace.GenerationName(root, "default", 1)
 	startEnsureDocker(t, id, root)
-	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
+	c, _, err := Ensure(root, "default", "img:tag", io.Discard)
+	if err != nil {
 		t.Fatal(err)
 	}
 	path := grants.FilePath(root, "default")
@@ -877,7 +885,7 @@ func TestRecreateInvalidGrantKeepsContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := Recreate(root, "default", "img:tag", io.Discard)
+	_, err = ApplyGrant(root, "default", "img:tag", Options{Yes: true}, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "workspace grant") {
 		t.Fatalf("err = %v", err)
 	}
@@ -885,7 +893,7 @@ func TestRecreateInvalidGrantKeepsContainer(t *testing.T) {
 	if strings.Contains(string(calls), "rm -f") {
 		t.Fatalf("invalid grant must not remove the container:\n%s", calls)
 	}
-	if _, err := os.Stat(filepath.Join(paths.RunDir(name), "container.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(c.RunDir(), "container.json")); err != nil {
 		t.Fatalf("run dir must survive: %v", err)
 	}
 }
@@ -918,7 +926,7 @@ func TestUpgradeMissingChain(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = Upgrade(root, "default", testPublishedImage, UpgradeOptions{}, io.Discard)
+	_, err = Upgrade(root, "default", testPublishedImage, Options{}, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "missing") {
 		t.Fatalf("err = %v", err)
 	}
@@ -945,7 +953,7 @@ func TestLoadReleaseRejectsCacheForDifferentImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, err := loadRelease("ghcr.io/another/agentbox-base:dev")
-	if err == nil || m != nil || !strings.Contains(err.Error(), "agentbox image pull") {
+	if err == nil || m != nil || !strings.Contains(err.Error(), "agentbox upgrade") {
 		t.Fatalf("different image accepted cached manifest: %+v %v", m, err)
 	}
 }
@@ -955,7 +963,7 @@ func TestCandidateRetryRejectsWrongWorkspaceBeforeStart(t *testing.T) {
 	root := "/Users/alice/src/demo-app"
 	id := workspace.ID(root, "default")
 	startEnsureDocker(t, id, root)
-	name := workspace.GenerationName(root, "default", 1)
+	name := workspace.ContainerName(root, "default")
 	o := createOpts{Name: name, Root: root, Profile: "default", ID: id, ImageTag: "img:tag", RunDir: paths.RunDir(name),
 		Home: mustHome(), Generation: 1, Version: envver.Version{Epoch: 1}, BaseImage: "img:tag", BaseDigest: "sha256:deadbeef"}
 	bad := strings.NewReplacer("__CID__", "foreign", "__NAME__", name, "__GEN__", "1", "__STATE__", "exited").Replace(ensureInspectTemplate(id, root))

@@ -3,8 +3,6 @@ package container
 import (
 	"errors"
 	"fmt"
-	"io"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -26,14 +24,20 @@ type Finding struct {
 
 // Assessment is shared by status, doctor, provisioning and maintenance.
 // Evaluation only reads local metadata and Docker inspect results.
+//
+// Each finding names exactly one command (plan 261102-container-replacement
+// §2.3): Upgrade means `agentbox upgrade` has work (new revision, epoch,
+// helper protocol, image files, state migration); Rebuild marks the
+// cross-epoch case of it; GrantApply means the container differs from the
+// grant or from host-derived resources and `agentbox grant apply` replaces
+// it; Migrate means state from an earlier Agentbox version.
 type Assessment struct {
-	Container                                 *Info
-	State                                     *envstate.File
-	Applied, Target                           envver.Version
-	Findings                                  []Finding
-	Blocked, Upgrade, Recreate, Rebuild, Busy bool
-	Retained, Snapshots                       int
-	Bytes                                     int64
+	Container                                   *Info
+	State                                       *envstate.File
+	Applied, Target                             envver.Version
+	Findings                                    []Finding
+	Blocked, Upgrade, GrantApply, Rebuild, Busy bool
+	Migrate                                     bool
 	// Unknown is set when the applied environment cannot be determined
 	// (for example the active container was removed outside Agentbox);
 	// Applied and Target are then meaningless.
@@ -55,13 +59,19 @@ func (a Assessment) Messages() string {
 }
 
 // UpgradeHint is the single-line session notice for usable workspaces
-// with pending changes; it names the flag upgrade will require.
+// with pending maintenance.
 func (a Assessment) UpgradeHint() string {
-	if a.Rebuild {
-		return "workspace has pending changes; run `agentbox upgrade --rebuild` (writable layer will not be merged)"
+	switch {
+	case a.Upgrade && a.GrantApply:
+		return "workspace has pending changes; run `agentbox upgrade` and `agentbox grant apply`"
+	case a.GrantApply:
+		return "the container differs from the workspace grant; run `agentbox grant apply`"
 	}
 	return "workspace has pending changes; run `agentbox upgrade`"
 }
+
+// Pending reports whether the session notice applies.
+func (a Assessment) Pending() bool { return a.Upgrade || a.GrantApply }
 
 func AppliedProtocol(c Info) (int, error) {
 	st, err := envstate.Load(c.WorkspaceID())
@@ -82,13 +92,13 @@ var ErrNewerCLIRequired = errors.New("requires a newer Agentbox CLI; install a n
 func RequireLocalImage(image string) error {
 	p, err := ImageAuxProtocol(image)
 	if err != nil {
-		return fmt.Errorf("target image unavailable: %w; run `agentbox image pull`", err)
+		return fmt.Errorf("target image unavailable: %w; run `agentbox upgrade` to pull it", err)
 	}
 	if p > auxfiles.ProtocolVersion {
 		return fmt.Errorf("image: %w", ErrNewerCLIRequired)
 	}
 	if p < auxfiles.ProtocolVersion {
-		return fmt.Errorf("target image helper is incompatible; run `agentbox image pull`")
+		return fmt.Errorf("target image helper is incompatible; run `agentbox upgrade` to pull a compatible image")
 	}
 	return nil
 }
@@ -103,21 +113,15 @@ func Evaluate(root, profile, image string) Assessment {
 	c, err := Find(id)
 	if err != nil {
 		a := Assessment{State: st, Unknown: "active container cannot be resolved"}
+		if st != nil && st.Operation != nil {
+			// An interrupted replacement may have removed the old
+			// container already; resuming it is the fix.
+			a.add(true, pendingOperationError(st).Error())
+			return a
+		}
 		a.add(true, err.Error())
 		if errors.Is(err, ErrActiveMissing) {
-			a.Unknown = "active container is missing"
-			var retained []string
-			if st != nil {
-				for k := range st.Generations {
-					if k != strconv.Itoa(st.ActiveGeneration) {
-						retained = append(retained, k)
-					}
-				}
-			}
-			if len(retained) > 0 {
-				sort.Slice(retained, func(i, j int) bool { return atoi(retained[i]) < atoi(retained[j]) })
-				a.add(false, fmt.Sprintf("retained generations %s remain, so `agentbox rm` refuses; switch to one with `agentbox rollback --generation N`, or remove them with `agentbox prune` first", strings.Join(retained, ", ")))
-			}
+			a.Unknown = "container is missing"
 		}
 		return a
 	}
@@ -128,39 +132,6 @@ func Evaluate(root, profile, image string) Assessment {
 		for _, note := range ProxyNotes(*c) {
 			a.add(false, ProxyNoteMessage(note))
 		}
-	}
-	if st != nil {
-		for k, g := range st.Generations {
-			if k != strconv.Itoa(st.ActiveGeneration) {
-				a.Bytes += containerSize(g.ContainerID)
-			}
-		}
-	}
-	if st != nil {
-		seen := map[string]bool{}
-		active, _ := st.Active()
-		for k, g := range st.Generations {
-			if k == strconv.Itoa(st.ActiveGeneration) || g.SnapshotImageID == "" || g.SnapshotImageID == active.SnapshotImageID || seen[g.SnapshotImageID] {
-				continue
-			}
-			seen[g.SnapshotImageID] = true
-			a.Bytes += imageSize(g.SnapshotImageID)
-		}
-		a.Snapshots = len(seen)
-	}
-	if scan, err := orphanSnapshots(id); err != nil {
-		a.add(false, fmt.Sprintf("cannot inspect orphan snapshots: %v", err))
-	} else {
-		a.Snapshots += len(scan.Orphans)
-		for _, snap := range scan.Orphans {
-			a.Bytes += imageSize(snap)
-		}
-		if note := scan.undeterminedNote(); note != "" {
-			a.add(false, note)
-		}
-	}
-	if a.Retained > 0 || a.Snapshots > 0 {
-		a.add(false, fmt.Sprintf("reclaimable: %d generations, %d snapshots, %d logical bytes including snapshot layers (shared layers may be counted more than once); run `agentbox prune`", a.Retained, a.Snapshots, a.Bytes))
 	}
 	return a
 }
@@ -173,20 +144,20 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 	g, grantErr := grants.LoadWithConda(root, profile, recordedCondaPrefix(c))
 	grantInvalid := grantErr != nil
 	if grantErr != nil {
-		a.add(true, fmt.Sprintf("invalid grant: %v; fix the grant file and run `agentbox config check`", grantErr))
+		a.add(true, fmt.Sprintf("invalid grant: %v; fix the grant file and run `agentbox grant check`", grantErr))
 	}
 	if grantErr == nil && g.Network == "proxy" {
 		if err := checkRootlessNetwork(g.Network); err != nil {
 			var proxyErr *ProxyConfigError
 			if errors.As(err, &proxyErr) {
 				grantInvalid = true
-				a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox config check`", err))
+				a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox grant check`", err))
 			} else {
 				a.add(false, err.Error())
 			}
 		} else if err := CheckGrantRequirements(g); err != nil {
 			grantInvalid = true
-			a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox config check`", err))
+			a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox grant check`", err))
 		}
 	}
 	// pending reports a change that upgrade would apply. upgrade, reset and
@@ -194,7 +165,7 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 	// anything, so while it is invalid the hint points at the grant instead.
 	pending := func(blocked bool, change, hint string) {
 		if grantInvalid {
-			a.add(blocked, change+"; fix the workspace grant first (`agentbox config check`)")
+			a.add(blocked, change+"; fix the workspace grant first (`agentbox grant check`)")
 			return
 		}
 		a.add(blocked, change+"; "+hint)
@@ -203,13 +174,13 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 	imageReady := false
 	if p, err := ImageAuxProtocol(image); err != nil {
 		if c != nil {
-			a.add(false, "target image is unavailable; run `agentbox image pull` before upgrading")
+			a.add(false, "target image is not present locally; run `agentbox upgrade` to pull it")
 		}
 	} else if p > auxfiles.ProtocolVersion {
 		a.add(true, "target image requires a newer Agentbox CLI; install a newer CLI")
 	} else if p < auxfiles.ProtocolVersion {
 		if c != nil {
-			a.add(false, "target image helper is incompatible; run `agentbox image pull` before upgrading")
+			a.add(false, "target image helper is incompatible; run `agentbox upgrade` to pull a compatible image")
 		}
 	} else {
 		imageReady = true
@@ -219,26 +190,21 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 		if st.Operation != nil {
 			a.add(true, pendingOperationError(st).Error())
 		}
-		snaps := map[string]bool{}
-		for k, g := range st.Generations {
-			if k == strconv.Itoa(st.ActiveGeneration) {
-				continue
-			}
-			a.Retained++
-			if g.SnapshotImageID != "" {
-				snaps[g.SnapshotImageID] = true
-			}
-
-		}
-		a.Snapshots = len(snaps)
 	}
 	if c == nil {
 		if imageReady {
-			a.add(false, "container not created; run `agentbox start`")
+			a.add(false, "container not created; it is created on the first claude/codex/grok or `agentbox exec` run")
 		} else {
-			a.add(true, "container not created and the image is unavailable or incompatible; run `agentbox image pull`, then `agentbox start`")
+			a.add(true, "container not created and the image is not present locally or is incompatible; run `agentbox upgrade` to pull it")
 		}
 		return a
+	}
+	if legacy := legacyFindings(st, *c); len(legacy) > 0 {
+		a.Migrate = true
+		a.Upgrade = true
+		for _, m := range legacy {
+			a.add(false, m+"; run `agentbox upgrade`")
+		}
 	}
 	if st == nil {
 		a.Applied = c.Version()
@@ -250,7 +216,7 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 		a.add(false, "workspace is busy; maintenance must wait until active sessions or operations end")
 	}
 	// Busy is informational; it blocks maintenance but ordinary sessions remain usable.
-	if held, err := heldExecLocks(c.Name); err != nil {
+	if held, err := heldExecLocks(*c); err != nil {
 		a.add(true, err.Error())
 	} else if len(held) > 0 {
 		a.Busy = true
@@ -269,16 +235,16 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 		if targetID := ImageDigest(image); targetID != "" && targetID != st.BaseImageDigest {
 			a.Upgrade = true
 			a.Rebuild = true
-			pending(false, "unversioned target image changed", "run `agentbox upgrade --rebuild`; writable layer will not be merged; previous generation is retained")
+			pending(false, "unversioned target image changed", "run `agentbox upgrade` (creates a new system environment; asks before discarding container changes)")
 		}
 	}
 	if a.Target.Versioned() && (!a.Applied.Versioned() || a.Target.Epoch > a.Applied.Epoch) {
 		a.Upgrade = true
 		a.Rebuild = true
-		pending(false, "environment requires a rebuild", "run `agentbox upgrade --rebuild`; writable layer will not be merged; previous generation is retained")
+		pending(false, fmt.Sprintf("new environment %s is available with a new system environment", a.Target), "run `agentbox upgrade` (asks before discarding container changes)")
 	} else if a.Target.Epoch == a.Applied.Epoch && a.Target.Revision > a.Applied.Revision {
 		a.Upgrade = true
-		pending(false, "compatible environment upgrade available", "run `agentbox upgrade`; container modifications are preserved")
+		pending(false, fmt.Sprintf("environment %s is available", a.Target), "run `agentbox upgrade` (migrates in place; container changes are kept)")
 	}
 	if a.Applied.Versioned() && a.Target.Versioned() && (a.Target.Epoch < a.Applied.Epoch || (a.Target.Epoch == a.Applied.Epoch && a.Target.Revision < a.Applied.Revision)) {
 		a.add(false, "configured environment is older than the applied environment; upgrade cannot downgrade it")
@@ -286,8 +252,6 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 	if grantErr == nil {
 		if actual := c.GPUState(); actual == GPUUnknown {
 			a.add(false, "current GPU request: unknown (Docker inspect lacks HostConfig)")
-		} else if actual != ExpectedGPU(g.GPU) {
-			a.Recreate = true
 		}
 		if c.GPUState() == GPUAll {
 			a.add(false, "GPU driver: "+GPUDriverState(*c))
@@ -295,86 +259,8 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 		if blocked, note := CUDAStateOf(*c, g).Note(); note != "" {
 			a.add(blocked, note)
 		}
-
-		if grants.Digest(g) != c.GrantsDigest() || len(grants.ReplacedMounts(paths.RunDir(c.Name))) > 0 {
-			a.Recreate = true
-		}
-		if _, home, err := platform.HostUser(); err == nil {
-			wanted := plannedMounts(g, root, paths.RunDir(c.Name), home)
-			if g.Conda {
-				wanted = append(wanted, recordedCondaMounts(c)...)
-			}
-			wanted = append(wanted, recordedCUDAMounts(c)...)
-			if g.UV {
-				wanted = append(wanted, recordedUVPythonMount(c)...)
-			}
-			if cuErr == nil && c.User != nil && *c.User != cu {
-				a.Recreate = true
-			}
-			if c.Init != nil && !*c.Init {
-				a.Recreate = true
-			}
-			if c.Env != nil {
-				found := false
-				for _, kv := range c.Env {
-					if kv == "HOME="+home {
-						found = true
-					}
-				}
-				if !found {
-					a.Recreate = true
-				}
-			}
-			if c.Devices != nil {
-				if len(*c.Devices) != len(g.Devices) {
-					a.Recreate = true
-				}
-				for _, d := range g.Devices {
-					found := false
-					for _, have := range *c.Devices {
-						if have.PathOnHost == d.Path && have.PathInContainer == d.Path && have.CgroupPermissions == "rwm" {
-							found = true
-						}
-					}
-					if !found {
-						a.Recreate = true
-					}
-				}
-				for _, want := range deviceGroups(g.Devices) {
-					found := false
-					for _, gid := range c.GroupAdd {
-						if gid == strconv.Itoa(want) {
-							found = true
-						}
-					}
-					if !found {
-						a.Recreate = true
-					}
-				}
-			}
-			for _, have := range c.LiveMounts() {
-				found := false
-				for _, want := range wanted {
-					if have.Destination == want.Destination {
-						found = true
-					}
-				}
-				if !found {
-					a.Recreate = true
-				}
-			}
-			for _, want := range wanted {
-				found := false
-				for _, have := range c.LiveMounts() {
-					if want.Destination == have.Destination && want.Source == have.Source && mountMode(want.Mode) == mountMode(have.Mode) {
-						found = true
-						break
-					}
-				}
-				if !found {
-					a.Recreate = true
-				}
-			}
+		if createDrift(root, c, g, cu, cuErr) {
+			a.GrantApply = true
 		}
 	}
 	for _, n := range HomeNotes(*c) {
@@ -384,16 +270,15 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 			a.add(true, "legacy shared HOME is not migrated; preserve/export its volume and follow docs/install-fresh.md")
 		}
 	}
-	if a.Recreate {
-		a.Upgrade = true
-		pending(false, "creation parameters changed", "run `agentbox upgrade`; writable layer is saved in a snapshot and previous generation is retained; new mounts may require --allow-shadow")
+	if a.GrantApply {
+		pending(false, "the container differs from the workspace grant or host resources", "run `agentbox grant apply` (keeps container changes)")
 	}
 	if len(HostnameNotes(*c)) > 0 {
-		a.add(false, "hostname display differs; applied with the next necessary new generation")
+		a.add(false, "hostname display differs; applied when the container is next replaced")
 	}
-	// Upgrade and Rebuild drive the session upgrade notice.
+	// Upgrade, GrantApply and Rebuild drive the session notice.
 	if grantInvalid {
-		a.Upgrade, a.Rebuild = false, false
+		a.Upgrade, a.Rebuild, a.GrantApply = false, false, false
 	}
 	// A running container's mounts are live. A stopped one whose bind
 	// source is gone cannot start; report it with start's own message.
@@ -409,36 +294,107 @@ func atoi(s string) int {
 	return n
 }
 
-func containerSize(id string) int64 {
-	if id == "" {
-		return 0
-	}
-	out, err := runDocker("inspect", "--size", "--format", "{{.SizeRw}}", id)
-	if err != nil {
-		return 0
-	}
-	n, _ := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
-	return n
-}
-
 func protocolFromLabels(labels map[string]string) int {
 	n, _ := strconv.Atoi(labels[LabelHelperProtocol])
 	return n
 }
-func reportRetained(id string, w io.Writer) {
-	c, err := Find(id)
-	if err != nil || c == nil {
-		return
-	}
-	a := Evaluate(c.Workspace(), c.Profile(), c.Image)
-	if a.Retained > 0 || a.Snapshots > 0 {
-		fmt.Fprintf(w, "agentbox: retained %d generations, %d snapshots, %d logical bytes including snapshot layers (shared layers may be counted more than once); run `agentbox prune` to reclaim\n", a.Retained, a.Snapshots, a.Bytes)
-	}
-}
-
 func mountMode(mode string) string {
 	if mode == "" {
 		return "rw"
 	}
 	return mode
+}
+
+// createDrift reports whether c's creation parameters differ from what a
+// container created now from g would get: GPU request, grant digest,
+// replaced mount sources, container user, init, HOME, devices and their
+// groups, and the planned mount set (including the recorded conda, CUDA
+// and uv Python mounts).
+func createDrift(root string, c *Info, g grants.Grant, cu string, cuErr error) bool {
+	if actual := c.GPUState(); actual != GPUUnknown && actual != ExpectedGPU(g.GPU) {
+		return true
+	}
+	if grants.Digest(g) != c.GrantsDigest() || len(grants.ReplacedMounts(c.RunDir())) > 0 {
+		return true
+	}
+	_, home, err := platform.HostUser()
+	if err != nil {
+		return false
+	}
+	wanted := plannedMounts(g, root, c.RunDir(), home)
+	if g.Conda {
+		wanted = append(wanted, recordedCondaMounts(c)...)
+	}
+	wanted = append(wanted, recordedCUDAMounts(c)...)
+	if g.UV {
+		wanted = append(wanted, recordedUVPythonMount(c)...)
+	}
+	if cuErr == nil && c.User != nil && *c.User != cu {
+		return true
+	}
+	if c.Init != nil && !*c.Init {
+		return true
+	}
+	if c.Env != nil {
+		found := false
+		for _, kv := range c.Env {
+			if kv == "HOME="+home {
+				found = true
+			}
+		}
+		if !found {
+			return true
+		}
+	}
+	if c.Devices != nil {
+		if len(*c.Devices) != len(g.Devices) {
+			return true
+		}
+		for _, d := range g.Devices {
+			found := false
+			for _, have := range *c.Devices {
+				if have.PathOnHost == d.Path && have.PathInContainer == d.Path && have.CgroupPermissions == "rwm" {
+					found = true
+				}
+			}
+			if !found {
+				return true
+			}
+		}
+		for _, want := range deviceGroups(g.Devices) {
+			found := false
+			for _, gid := range c.GroupAdd {
+				if gid == strconv.Itoa(want) {
+					found = true
+				}
+			}
+			if !found {
+				return true
+			}
+		}
+	}
+	for _, have := range c.LiveMounts() {
+		found := false
+		for _, want := range wanted {
+			if have.Destination == want.Destination {
+				found = true
+			}
+		}
+		if !found {
+			return true
+		}
+	}
+	for _, want := range wanted {
+		found := false
+		for _, have := range c.LiveMounts() {
+			if want.Destination == have.Destination && want.Source == have.Source && mountMode(want.Mode) == mountMode(have.Mode) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return true
+		}
+	}
+	return false
 }

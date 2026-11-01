@@ -79,8 +79,8 @@ func Exec(c container.Info, execID, cwd string, argv, environ []string, wl confi
 func ExecHeld(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvPassthrough, extraEnv []string) (int, error) {
 	return execSession(c, execID, cwd, argv, environ, wl, extraEnv, true)
 }
-func LockExec(name, id string) (func(), error) {
-	path := filepath.Join(paths.RunExecDir(name), id+".lock")
+func LockExec(runDir, id string) (func(), error) {
+	path := filepath.Join(paths.RunExecDir(runDir), id+".lock")
 	unlock, e := fslock.Lock(path)
 	if e != nil {
 		return nil, e
@@ -111,7 +111,7 @@ func execSession(c container.Info, execID, cwd string, argv, environ []string, w
 	// file is removed; on SIGKILL only the kernel release remains, which
 	// is precisely what the reaper needs to observe (design 03 §4).
 	if !held {
-		unlock, e := LockExec(c.Name, execID)
+		unlock, e := LockExec(c.RunDir(), execID)
 		if e != nil {
 			return 0, &ProvisionError{Cause: "exec lock: " + e.Error()}
 		}

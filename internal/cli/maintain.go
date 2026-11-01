@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/KeithCoreDumped/agentbox/internal/config"
@@ -67,15 +67,15 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "CLI commit: %s\nImage commit: %s\n", version, labels[container.LabelCommit])
 		if a.State != nil {
 			fmt.Fprintf(stdout, "State schema: %d\n", a.State.SchemaVersion)
-			var nums []int
-			for k := range a.State.Generations {
-				n, _ := strconv.Atoi(k)
-				nums = append(nums, n)
-			}
-			sort.Ints(nums)
-			for _, n := range nums {
-				g, _ := a.State.Generation(n)
-				fmt.Fprintf(stdout, "Generation %d: %s, e%d-r%d, snapshot %s\n", n, g.Name, g.CompatEpoch, g.Revision, g.SnapshotImageID)
+			if g, ok := a.State.Active(); ok {
+				saved := "none (created from the base image)"
+				if g.SnapshotImageID != "" {
+					saved = container.SnapshotTag(a.State.ContainerID)
+					if a.Container != nil {
+						saved = container.SnapshotTag(a.Container.WorkspaceID())
+					}
+				}
+				fmt.Fprintf(stdout, "Container: %s, e%d-r%d, saved changes %s\n", g.Name, g.CompatEpoch, g.Revision, saved)
 			}
 		}
 		if a.Container != nil {
@@ -91,112 +91,202 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
-	if code, handled := runAll(args, stdout, stderr, cmdUpgrade); handled {
-		return code
+// maintenanceOptions answers confirmations with --yes, or asks on the
+// terminal when both stdin and stderr are terminals. Otherwise a needed
+// confirmation fails with exit 2 (plan 261102-cli-workspace-unit §4).
+func maintenanceOptions(yes bool, stderr io.Writer) container.Options {
+	o := container.Options{Yes: yes}
+	if !yes && isTerminal(os.Stdin) && isTerminal(stderr) {
+		o.Confirm = container.PromptConfirm(os.Stdin, stderr)
 	}
-	opts := container.UpgradeOptions{}
-	var pathArgs []string
-	for _, a := range args {
-		switch a {
-		case "--rebuild":
-			opts.Rebuild = true
-		case "--allow-shadow":
-			opts.AllowShadow = true
-		case "--overwrite-components":
-			opts.OverwriteComponents = true
-		default:
-			if strings.HasPrefix(a, "--") {
-				fmt.Fprintf(stderr, "unknown option %s\n", a)
-				return 2
-			}
-			pathArgs = append(pathArgs, a)
-		}
+	return o
+}
+
+// maintenanceFailure maps maintenance errors to exit codes: 2 for a
+// confirmation that needs --yes, 95 for configuration errors, 1 otherwise.
+func maintenanceFailure(command string, err error, root string, stderr io.Writer) int {
+	var need *container.ConfirmationRequiredError
+	if errors.As(err, &need) {
+		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
+		return 2
 	}
-	root, _, entry, err := resolveManaged(pathArgs)
-	if err != nil {
+	if errors.Is(err, container.ErrDeclined) || errors.Is(err, container.ErrActiveExec) {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
+	}
+	var grantErr *grants.FileError
+	var proxyErr *container.ProxyConfigError
+	if errors.As(err, &grantErr) || errors.As(err, &proxyErr) {
+		return configFailure(err, root, stderr)
+	}
+	fmt.Fprintf(stderr, "Agentbox: %s failed: %v\n", command, err)
+	return 1
+}
+
+// parseMaintenanceArgs accepts PATH, --yes/-y and, when allowAll, --all.
+func parseMaintenanceArgs(args []string, allowAll bool, stderr io.Writer) (paths []string, yes, all bool, code int) {
+	for _, a := range args {
+		switch {
+		case a == "--yes" || a == "-y":
+			yes = true
+		case a == "--all" && allowAll:
+			all = true
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(stderr, "Agentbox: unknown option %s\n", a)
+			return nil, false, false, 2
+		default:
+			paths = append(paths, a)
+		}
+	}
+	if all && len(paths) > 0 {
+		fmt.Fprintln(stderr, "Agentbox: --all cannot be combined with PATH")
+		return nil, false, false, 2
+	}
+	return paths, yes, all, 0
+}
+
+// cmdUpgrade implements `agentbox upgrade [PATH|--all] [--yes]` (plan
+// 261102-container-replacement §2): pull the configured image and its
+// environment manifest, migrate earlier-version state, then migrate in
+// place or create a new system environment across epochs. With --all every
+// workspace's plan is shown and confirmed once.
+func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
+	pathArgs, yes, all, code := parseMaintenanceArgs(args, true, stderr)
+	if code != 0 {
+		return code
+	}
+	var root string
+	var entry workspace.Entry
+	if !all {
+		var err error
+		root, _, entry, err = resolveManaged(pathArgs)
+		if err != nil {
+			fmt.Fprintf(stderr, "Agentbox: %v\n", err)
+			return 1
+		}
 	}
 	cfg, cfgErr := config.Load()
 	if cfgErr != nil {
 		return configFailure(cfgErr, root, stderr)
 	}
-	c, err := container.Upgrade(root, entry.Profile, cfg.Image.Ref(), opts, stderr)
-	if err != nil {
-		var grantErr *grants.FileError
-		var proxyErr *container.ProxyConfigError
-		if errors.As(err, &grantErr) || errors.As(err, &proxyErr) {
-			return configFailure(err, root, stderr)
-		}
-		if errors.Is(err, container.ErrActiveExec) {
-			fmt.Fprintf(stderr, "Agentbox: %v\n", err)
-			return 1
-		}
+	ref := cfg.Image.Ref()
+	if err := container.PullImageAndRelease(ref, stderr); err != nil {
 		fmt.Fprintf(stderr, "Agentbox: upgrade failed: %v\n", err)
 		return 1
+	}
+	if cfg.Proxy != nil {
+		if err := container.PullImage(cfg.Proxy.Ref(), stderr); err != nil {
+			fmt.Fprintf(stderr, "Agentbox: warning: proxy image pull failed: %v\n", err)
+		}
+	}
+	opts := maintenanceOptions(yes, stderr)
+	if !all {
+		return upgradeOne(root, entry.Profile, ref, opts, stdout, stderr)
+	}
+	entries, err := workspace.Entries()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	roots := make([]string, 0, len(entries))
+	for r := range entries {
+		roots = append(roots, r)
+	}
+	sort.Strings(roots)
+	plans := map[string]*container.Plan{}
+	var prompts []container.Prompt
+	failed := 0
+	for _, r := range roots {
+		fmt.Fprintf(stdout, "Workspace: %s\n", r)
+		plan, err := container.PlanUpgrade(r, entries[r].Profile, ref)
+		if err != nil {
+			fmt.Fprintf(stdout, "  cannot upgrade: %v\n", err)
+			failed++
+			continue
+		}
+		plans[r] = plan
+		for _, a := range plan.Actions {
+			fmt.Fprintf(stdout, "  %s\n", a)
+		}
+		prompts = append(prompts, plan.Prompts...)
+	}
+	keys := map[string]bool{}
+	if len(prompts) > 0 && !yes {
+		summary := container.Prompt{Kind: "all", Summary: "The upgrade needs these confirmations:", Question: fmt.Sprintf("Upgrade %d workspaces?", len(plans))}
+		for _, p := range prompts {
+			summary.Items = append(summary.Items, strings.ReplaceAll(strings.TrimRight(p.Text(), "\n"), "\n", "\n  ")+" -> "+p.Question)
+		}
+		if opts.Confirm == nil {
+			fmt.Fprintf(stderr, "Agentbox: %v\n", &container.ConfirmationRequiredError{Prompt: summary})
+			return 2
+		}
+		ok, err := opts.Confirm(summary)
+		if err != nil || !ok {
+			fmt.Fprintf(stderr, "Agentbox: %v\n", container.ErrDeclined)
+			return 1
+		}
+		for _, p := range prompts {
+			keys[p.Key()] = true
+		}
+	}
+	for _, r := range roots {
+		if plans[r] == nil {
+			continue
+		}
+		fmt.Fprintf(stdout, "Workspace: %s\n", r)
+		o := container.Options{Yes: yes, Confirm: container.AcceptKeys(keys, opts.Confirm)}
+		if upgradeOne(r, entries[r].Profile, ref, o, stdout, stderr) != 0 {
+			failed++
+		}
+	}
+	fmt.Fprintf(stdout, "Processed %d workspaces: %d succeeded, %d failed or busy\n", len(roots), len(roots)-failed, failed)
+	if failed > 0 {
+		return 1
+	}
+	return 0
+}
+
+func upgradeOne(root, profile, ref string, opts container.Options, stdout, stderr io.Writer) int {
+	c, err := container.Upgrade(root, profile, ref, opts, stderr)
+	if err != nil {
+		return maintenanceFailure("upgrade", err, root, stderr)
+	}
+	if c == nil {
+		fmt.Fprintf(stdout, "%s: container not created; it is created from the current image on first use\n", root)
+		return 0
 	}
 	fmt.Fprintf(stdout, "upgraded %s (%s)\n", c.Name, container.AppliedVersion(c.WorkspaceID(), *c))
 	return 0
 }
 
-func cmdRollback(args []string, stdout, stderr io.Writer) int {
-	gen, pathArgs, err := parseGenerationFlag(args)
-	if err != nil {
-		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
-		return 2
+// cmdReset implements `agentbox reset [PATH] [--yes]`: a new container
+// from the current image and grant, discarding the writable layer after
+// confirmation (none when the container is already gone).
+func cmdReset(args []string, out, errout io.Writer) int {
+	paths, yes, _, code := parseMaintenanceArgs(args, false, errout)
+	if code != 0 {
+		return code
 	}
-	root, _, entry, err := resolveManaged(pathArgs)
+	root, _, e, err := resolveManaged(paths)
 	if err != nil {
-		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
+		fmt.Fprintf(errout, "Agentbox: %v\n", err)
 		return 1
 	}
-	c, err := container.Rollback(root, entry.Profile, gen, stderr)
+	cfg, err := config.Load()
 	if err != nil {
-		var proxyErr *container.ProxyConfigError
-		if errors.As(err, &proxyErr) {
-			return configFailure(err, root, stderr)
-		}
-		fmt.Fprintf(stderr, "Agentbox: rollback failed: %v\n", err)
-		return 1
+		return configFailure(err, root, errout)
 	}
-	fmt.Fprintf(stdout, "rolled back to %s\n", c.Name)
+	c, err := container.Reset(root, e.Profile, cfg.Image.Ref(), maintenanceOptions(yes, errout), errout)
+	if err != nil {
+		return maintenanceFailure("reset", err, root, errout)
+	}
+	fmt.Fprintf(out, "reset %s\n", c.Name)
 	return 0
 }
 
-func parseGenerationFlag(args []string) (int, []string, error) {
-	gen := 0
-	var path []string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "--generation" || a == "-g":
-			if i+1 >= len(args) {
-				return 0, nil, fmt.Errorf("usage: --generation N")
-			}
-			n, err := strconv.Atoi(args[i+1])
-			if err != nil || n <= 0 {
-				return 0, nil, fmt.Errorf("invalid generation %q", args[i+1])
-			}
-			gen = n
-			i++
-		case strings.HasPrefix(a, "--generation="):
-			n, err := strconv.Atoi(strings.TrimPrefix(a, "--generation="))
-			if err != nil || n <= 0 {
-				return 0, nil, fmt.Errorf("invalid generation %q", a)
-			}
-			gen = n
-		default:
-			path = append(path, a)
-		}
-	}
-	if gen == 0 {
-		return 0, nil, fmt.Errorf("usage: --generation N")
-	}
-	return gen, path, nil
-}
-
-// runAll keeps processing other managed workspaces after a busy or failed one.
+// runAll keeps processing other managed workspaces after a busy or failed
+// one. Commands that need one summarized confirmation (upgrade --all) plan
+// first instead.
 func runAll(args []string, out, errout io.Writer, command func([]string, io.Writer, io.Writer) int) (int, bool) {
 	all := false
 	var flags []string
@@ -210,14 +300,8 @@ func runAll(args []string, out, errout io.Writer, command func([]string, io.Writ
 	if !all {
 		return 0, false
 	}
-	// Only options (and prune option values) may accompany --all.
-	for i := 0; i < len(flags); i++ {
-		a := flags[i]
-		if a == "--keep" || a == "--generation" {
-			i++
-			continue
-		}
-		if !strings.HasPrefix(a, "--") {
+	for _, a := range flags {
+		if !strings.HasPrefix(a, "-") {
 			fmt.Fprintln(errout, "--all cannot be combined with PATH")
 			return 2, true
 		}
@@ -245,87 +329,4 @@ func runAll(args []string, out, errout io.Writer, command func([]string, io.Writ
 		return 1, true
 	}
 	return 0, true
-}
-func cmdReset(args []string, out, errout io.Writer) int {
-	opts := container.RecreateOptions{}
-	var paths []string
-	for _, a := range args {
-		if a == "--allow-shadow" {
-			opts.AllowShadow = true
-		} else if strings.HasPrefix(a, "--") {
-			fmt.Fprintf(errout, "unknown option %s\n", a)
-			return 2
-		} else {
-			paths = append(paths, a)
-		}
-	}
-	root, _, e, err := resolveManaged(paths)
-	if err != nil {
-		fmt.Fprintln(errout, err)
-		return 1
-	}
-	cfg, err := config.Load()
-	if err != nil {
-		return configFailure(err, root, errout)
-	}
-	c, err := container.Reset(root, e.Profile, cfg.Image.Ref(), opts, errout)
-	if err != nil {
-		var proxyErr *container.ProxyConfigError
-		if errors.As(err, &proxyErr) {
-			return configFailure(err, root, errout)
-		}
-		fmt.Fprintln(errout, err)
-		return 1
-	}
-	fmt.Fprintf(out, "reset to %s; previous generation retained\n", c.Name)
-	return 0
-}
-func cmdPrune(args []string, out, errout io.Writer) int {
-	if code, handled := runAll(args, out, errout, cmdPrune); handled {
-		return code
-	}
-	keep, gen := 0, 0
-	hasKeep, hasGen := false, false
-	var paths []string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--keep" || a == "--generation" {
-			if i+1 == len(args) {
-				fmt.Fprintln(errout, "option requires a number")
-				return 2
-			}
-			n, err := strconv.Atoi(args[i+1])
-			if err != nil || n < 0 || (a == "--generation" && n == 0) {
-				fmt.Fprintln(errout, "invalid number")
-				return 2
-			}
-			i++
-			if a == "--keep" {
-				keep = n
-				hasKeep = true
-			} else {
-				gen = n
-				hasGen = true
-			}
-		} else if strings.HasPrefix(a, "--") {
-			fmt.Fprintf(errout, "unknown option %s\n", a)
-			return 2
-		} else {
-			paths = append(paths, a)
-		}
-	}
-	if hasKeep && hasGen {
-		fmt.Fprintln(errout, "--keep and --generation are mutually exclusive")
-		return 2
-	}
-	root, _, e, err := resolveManaged(paths)
-	if err != nil {
-		fmt.Fprintln(errout, err)
-		return 1
-	}
-	if err := container.Prune(root, e.Profile, keep, gen, errout); err != nil {
-		fmt.Fprintln(errout, err)
-		return 1
-	}
-	return 0
 }

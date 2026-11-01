@@ -6,7 +6,6 @@ package workspace
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"strconv"
 	"strings"
 
 	"golang.org/x/text/unicode/norm"
@@ -35,16 +34,25 @@ func Project(canonicalPath string) string {
 	return SanitizeProject(projectName(canonicalPath))
 }
 
-// ContainerName returns "<project>-managed-<short-hash>" where project is
-// the sanitized last path element of the canonical root (design 02 §3).
-// Generation-specific docker names are ContainerName + "-gN".
+// ContainerName returns "<project>-<short-hash>" where project is the
+// sanitized last path element of the canonical root (design 02 §3, plan
+// 261102-container-replacement §4). A workspace has exactly one container.
 func ContainerName(canonicalPath, profile string) string {
-	return Project(canonicalPath) + "-managed-" + ShortID(canonicalPath, profile)
+	return Project(canonicalPath) + "-" + ShortID(canonicalPath, profile)
 }
 
-// GenerationName is the unique docker name for one retained generation.
-func GenerationName(canonicalPath, profile string, generation int) string {
-	return ContainerName(canonicalPath, profile) + "-g" + strconv.Itoa(generation)
+// CandidateName is the temporary name of a replacement container while the
+// old one still exists; it is renamed to ContainerName once the old one is
+// removed.
+func CandidateName(canonicalPath, profile string) string {
+	return ContainerName(canonicalPath, profile) + "-new"
+}
+
+// LegacyContainerName is the "<project>-managed-<short-hash>" prefix used
+// before plan 261102-container-replacement; old containers carry it with a
+// "-gN" suffix and are migrated by `agentbox upgrade`.
+func LegacyContainerName(canonicalPath, profile string) string {
+	return Project(canonicalPath) + "-managed-" + ShortID(canonicalPath, profile)
 }
 
 // Hostname returns the display-only container hostname

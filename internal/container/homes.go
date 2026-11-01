@@ -330,7 +330,7 @@ func runHomeHelperAs(cu, image string, extra []string, argv []string, stdin io.R
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		if helperUnsupported(stderr.String()) {
-			return nil, fmt.Errorf("image %s agentbox-exec does not support HOME volume helpers; run `agentbox image pull`", image)
+			return nil, fmt.Errorf("image %s agentbox-exec does not support HOME volume helpers; run `agentbox upgrade` to pull a newer image", image)
 		}
 		return nil, dockerError(err, stderr.String())
 	}

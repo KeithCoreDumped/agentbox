@@ -47,7 +47,7 @@ func (c Info) SharedMemoryWarnings(g grants.Grant) []string {
 	if c.ShmSize == nil {
 		warnings = append(warnings, "shared memory: unknown (HostConfig missing)")
 	} else if validateSharedMemory(c, g) != nil {
-		warnings = append(warnings, "shared memory configuration mismatch; explicitly set shm_size in the grant and run agentbox upgrade (snapshot rebuild, preserves writable layer), or agentbox reset (discards writable layer, retains old generation)")
+		warnings = append(warnings, "shared memory configuration mismatch; explicitly set shm_size in the grant and run `agentbox grant apply` (keeps container changes)")
 	}
 	return append(warnings, c.SharedMemoryMountWarnings(g)...)
 }

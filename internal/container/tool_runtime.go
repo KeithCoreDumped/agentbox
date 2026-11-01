@@ -13,7 +13,6 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/linkagent"
-	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/release"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
@@ -74,7 +73,7 @@ func refreshRuntime(c Info, offline bool) (map[string]tools.Entry, pkgcfg.Report
 	}
 	o.UVLinks = c.Labels[uvcache.Label] == "true"
 	o.Offline = offline
-	entries, err := tools.Refresh(paths.RunDir(c.Name), o)
+	entries, err := tools.Refresh(c.RunDir(), o)
 	if errors.Is(err, tools.ErrInterrupted) {
 		// The user stopped a download; do not continue the invocation.
 		return nil, pkgcfg.Report{}, err
@@ -106,19 +105,19 @@ func refreshRuntime(c Info, offline bool) (map[string]tools.Entry, pkgcfg.Report
 		opts.UVCacheDir = uvcache.GuestMerged
 		opts.UVLinkMode = "hardlink"
 		if s := ensureUVCache(); !s.Active {
-			_ = linkagent.Unregister(paths.RunDir(c.Name))
+			_ = linkagent.Unregister(c.RunDir())
 			warning = uvcache.WarningPrefix + s.Reason
 			if s.MountRetained {
 				return entries, pkgcfg.Report{Warnings: []string{warning}}, fmt.Errorf("%scannot invalidate previous cache view: %s; restore the host cache/FUSE dependencies and retry", uvcache.WarningPrefix, s.Reason)
 			}
 		} else if c.Running() {
 			if err := ensureUVLinks(c, s); err != nil {
-				_ = linkagent.Unregister(paths.RunDir(c.Name))
+				_ = linkagent.Unregister(c.RunDir())
 				warning = linkagent.WarningPrefix + err.Error()
 			}
 		}
 	}
-	report, err := pkgcfg.Refresh(paths.RunDir(c.Name), opts)
+	report, err := pkgcfg.Refresh(c.RunDir(), opts)
 	if warning != "" {
 		report.Warnings = append(report.Warnings, warning)
 	}
@@ -128,7 +127,7 @@ func refreshRuntime(c Info, offline bool) (map[string]tools.Entry, pkgcfg.Report
 // ToolRecords reads only a small report; entries are container-controlled and
 // are never used as host filesystem paths.
 func ToolRecords(c Info) map[string]tools.Entry {
-	root, err := os.OpenRoot(paths.RunDir(c.Name))
+	root, err := os.OpenRoot(c.RunDir())
 	if err != nil {
 		return nil
 	}

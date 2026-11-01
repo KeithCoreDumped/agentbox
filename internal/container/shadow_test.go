@@ -63,11 +63,8 @@ func TestCheckShadowHomeSubpathIsSoft(t *testing.T) {
 	if err != nil || len(cs) != 1 || isUnsafeShadow(cs[0]) || cs[0].Path != "/home/a/secret" {
 		t.Fatalf("HOME subpath with content: conflicts = %+v, %v", cs, err)
 	}
-	if err := shadowConflictError(cs, false); err == nil || !strings.Contains(err.Error(), "--allow-shadow") {
-		t.Fatalf("without --allow-shadow: %v", err)
-	}
-	if err := shadowConflictError(cs, true); err != nil {
-		t.Fatalf("with --allow-shadow: %v", err)
+	if hard, soft := classifyShadow(cs); len(hard) != 0 || len(soft) != 1 {
+		t.Fatalf("hiding existing files must need confirmation, not refuse: hard %v soft %v", hard, soft)
 	}
 }
 
@@ -94,8 +91,8 @@ func TestCheckShadowReservedPathsAreUnsafe(t *testing.T) {
 			if !found {
 				t.Fatalf("want unsafe conflict at %s, got %+v", p, cs)
 			}
-			if err := shadowConflictError(cs, true); err == nil {
-				t.Fatal("--allow-shadow must not accept an unsafe mount")
+			if hard, _ := classifyShadow(cs); len(hard) == 0 {
+				t.Fatal("confirmation must not accept an unsafe mount")
 			}
 		})
 	}

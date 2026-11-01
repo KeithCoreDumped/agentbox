@@ -30,8 +30,8 @@ func TestImageFileWarnings(t *testing.T) {
 		t.Fatalf("warnings: %q", w)
 	}
 	for _, s := range w {
-		if !strings.Contains(s, "not migrated") || !strings.Contains(s, "agentbox reset") {
-			t.Errorf("no manual handling in %q", s)
+		if !strings.Contains(s, "run `agentbox upgrade`") || strings.Contains(s, "agentbox reset") {
+			t.Errorf("does not point at upgrade only: %q", s)
 		}
 	}
 }

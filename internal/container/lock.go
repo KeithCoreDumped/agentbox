@@ -58,23 +58,31 @@ func pendingOperationError(st *envstate.File) error {
 	}
 	op := st.Operation
 	hint := "run the matching maintenance command to retry"
-	switch op.Kind {
-	case envstate.OpUpgrade:
-		hint = "run `agentbox upgrade`"
-	case envstate.OpRecreate:
-		hint = "run `agentbox upgrade`"
-	case envstate.OpRebuild:
-		hint = "run `agentbox upgrade --rebuild`"
-	case envstate.OpRollback:
-		hint = fmt.Sprintf("run `agentbox rollback --generation %d`", op.TargetGeneration)
-	case envstate.OpReset:
-		hint = "run `agentbox reset`"
-	case envstate.OpRemove:
-		hint = fmt.Sprintf("run `agentbox prune --generation %d`", op.TargetGeneration)
-	case envstate.OpCreate:
-		hint = "run `agentbox start`"
+	switch {
+	case op.Command != "":
+		hint = "run `agentbox " + op.Command + "` to resume it"
+	case op.Kind == envstate.OpCreate:
+		hint = "run any claude/codex/grok session or `agentbox exec` to finish creating the container"
+	case op.Kind == envstate.OpUpgrade:
+		hint = "run `agentbox upgrade` to resume it"
+	case op.Kind == envstate.OpRecreate, op.Kind == envstate.OpRebuild, op.Kind == envstate.OpReset,
+		op.Kind == envstate.OpRollback, op.Kind == envstate.OpRemove:
+		// Journals written by an earlier Agentbox version (§5).
+		hint = "it was started by an earlier Agentbox version; run `agentbox upgrade` to settle it"
 	}
-	msg := fmt.Sprintf("unfinished %s operation (%s", op.Kind, op.Status)
+	kind := map[string]string{
+		envstate.OpReplace:  "container replacement",
+		envstate.OpRecreate: "container replacement",
+		envstate.OpRebuild:  "container replacement",
+		envstate.OpRemove:   "removal",
+	}[op.Kind]
+	if kind == "" {
+		kind = op.Kind
+	}
+	if op.Command != "" {
+		kind = op.Command
+	}
+	msg := fmt.Sprintf("unfinished %s operation (%s", kind, op.Status)
 	if op.Phase != "" {
 		msg += ", " + op.Phase
 	}

@@ -17,7 +17,6 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/logging"
-	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
@@ -39,14 +38,12 @@ Usage:
   agentbox start [PATH]       create or start the workspace container
   agentbox stop [PATH]        stop the workspace container
   agentbox rm [PATH]          remove the active container (no stale generations)
-  agentbox upgrade [PATH|--all] [--rebuild] [--allow-shadow] [--overwrite-components]
-                              apply non-destructive maintenance
-  agentbox reset [PATH] [--allow-shadow]
-                              create a fresh generation, retaining the previous one
-  agentbox rollback --generation N [PATH]
-                              switch back to a retained generation
-  agentbox prune [PATH|--all] [--keep N | --generation N]
-                              explicitly delete retained generations and snapshots
+  agentbox upgrade [PATH|--all] [--yes]
+                              pull the image; migrate in place, or create a new
+                              system environment across epochs (asks first)
+  agentbox reset [PATH] [--yes]
+                              new container from the current image and grant;
+                              discards container changes (asks first)
   agentbox exec [PATH] -- CMD run a command inside the workspace container
   agentbox image pull  pull the managed image and environment manifest
   agentbox setup              link shims to this binary and write the config template
@@ -84,10 +81,6 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdStatus(args[1:], stdout, stderr)
 	case "upgrade":
 		return cmdUpgrade(args[1:], stdout, stderr)
-	case "rollback":
-		return cmdRollback(args[1:], stdout, stderr)
-	case "prune":
-		return cmdPrune(args[1:], stdout, stderr)
 	case "start":
 		return cmdStart(args[1:], stdout, stderr)
 	case "stop":
@@ -221,7 +214,7 @@ func cmdManage(args []string, stdout, stderr io.Writer) int {
 		} else {
 			fmt.Fprintf(stdout, "grant: %d mounts, %d devices, GPU %s, digest %s\n", len(summary.Grant.Mounts), len(summary.Grant.Devices), container.ExpectedGPU(summary.Grant.GPU), summary.Digest)
 			if c, err := container.Find(workspace.ID(canonical, workspace.DefaultProfile)); err == nil && c != nil && c.GrantsDigest() != summary.Digest {
-				fmt.Fprintln(stdout, "stale-grant: run `agentbox upgrade` to apply the grant")
+				fmt.Fprintln(stdout, "stale-grant: run `agentbox grant apply` to apply the grant")
 			}
 		}
 	}
@@ -532,15 +525,21 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(tw, "managed at:\t%s\n", entry.ManagedAt)
 	fmt.Fprintf(tw, "workspace id:\t%s\n", id)
 	displayName := name
+	runDir := ""
 	if st, err := envstate.Load(id); err == nil && st != nil && st.ActiveGeneration > 0 {
 		fmt.Fprintf(tw, "environment:\t%s\n", st.Version())
-		fmt.Fprintf(tw, "active generation:\t%d\n", st.ActiveGeneration)
 		if g, ok := st.Active(); ok && g.Name != "" {
 			displayName = g.Name
+			runDir = g.RunDir
 		}
 	}
+	if c, err := container.Find(id); err == nil && c != nil {
+		displayName, runDir = c.Name, c.RunDir()
+	}
 	fmt.Fprintf(tw, "container name:\t%s\n", displayName)
-	fmt.Fprintf(tw, "run dir:\t%s\n", paths.RunDir(displayName))
+	if runDir != "" {
+		fmt.Fprintf(tw, "run dir:\t%s\n", runDir)
+	}
 	fmt.Fprintf(tw, "configured image:\t%s\n", cfg.Image.Ref())
 	if cfgErr != nil {
 		fmt.Fprintf(tw, "config error:\t%v\n", cfgErr)
@@ -805,7 +804,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	var release func()
 	c, _, err := container.EnsureHeldRegister(root, entry.Profile, cfg.Image.Ref(), stderr, func(c *container.Info) error {
 		var err error
-		release, err = session.LockExec(c.Name, execID)
+		release, err = session.LockExec(c.RunDir(), execID)
 		return err
 	})
 	if release != nil {

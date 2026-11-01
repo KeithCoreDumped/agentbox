@@ -163,7 +163,7 @@ func TestExecUsesRequestedSubdirectoryAsWorkingDirectory(t *testing.T) {
 	dockerDir := t.TempDir()
 	execArgs := filepath.Join(dockerDir, "execargs")
 	id := workspace.ID(canonicalRoot, workspace.DefaultProfile)
-	name := workspace.GenerationName(canonicalRoot, workspace.DefaultProfile, 1)
+	name := workspace.ContainerName(canonicalRoot, workspace.DefaultProfile)
 	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"5","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
 		name, id, id, canonicalRoot, cliHostHome(t), "homes/"+id+"/home")
 	stub := fmt.Sprintf(`#!/bin/sh
@@ -228,7 +228,7 @@ func TestListShowsEveryGenerationWithCorrectActiveID(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := workspace.ID(root, "default")
-	n1, n2 := workspace.GenerationName(root, "default", 1), workspace.GenerationName(root, "default", 2)
+	n1, n2 := workspace.LegacyContainerName(root, "default")+"-g1", workspace.LegacyContainerName(root, "default")+"-g2"
 	st := &envstate.File{ContainerID: "cid2", ActiveGeneration: 2}
 	st.PutGeneration(1, envstate.Generation{ContainerID: "cid1", Name: n1})
 	st.PutGeneration(2, envstate.Generation{ContainerID: "cid2", Name: n2})
@@ -433,7 +433,7 @@ func TestUpgradeCurrentDoesNotSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := workspace.ID(canonical, workspace.DefaultProfile)
-	name := workspace.GenerationName(canonical, workspace.DefaultProfile, 1)
+	name := workspace.ContainerName(canonical, workspace.DefaultProfile)
 	dockerDir := t.TempDir()
 	created := filepath.Join(t.TempDir(), "created")
 	_, home, err := platform.HostUser()
@@ -468,6 +468,8 @@ case "$1" in
   volume) printf '[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]\n' ;;
   run) : ;;
   create)
+    # Throwaway containers that read the environment manifest.
+    if [ "$2" = --platform ]; then echo tmpcid; exit 0; fi
     n=$("$cat" "$dir/seq" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$dir/seq"
     cid="cid$n"
     shift
@@ -546,7 +548,7 @@ func TestStatusCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := workspace.ID(canonical, workspace.DefaultProfile)
-	name := workspace.GenerationName(canonical, workspace.DefaultProfile, 1)
+	name := workspace.ContainerName(canonical, workspace.DefaultProfile)
 	if err := envstate.SeedActive(id, "cid123", name, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -631,7 +633,7 @@ func TestStatusCLIActiveMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := workspace.ID(canonical, workspace.DefaultProfile)
-	name := workspace.GenerationName(canonical, workspace.DefaultProfile, 1)
+	name := workspace.ContainerName(canonical, workspace.DefaultProfile)
 	if err := envstate.SeedActive(id, "cid123", name, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -645,8 +647,8 @@ func TestStatusCLIActiveMissing(t *testing.T) {
 	if code := Run([]string{"status", root}, &out, &errb); code != 1 {
 		t.Fatalf("status exit = %d, stdout = %s, stderr = %s", code, out.String(), errb.String())
 	}
-	if !strings.Contains(out.String(), "Environment: unknown (active container is missing)\n") ||
-		strings.Contains(out.String(), "->") || !strings.Contains(out.String(), "agentbox rm") {
+	if !strings.Contains(out.String(), "Environment: unknown (container is missing)\n") ||
+		strings.Contains(out.String(), "->") || !strings.Contains(out.String(), "agentbox reset") {
 		t.Fatalf("status = %q", out.String())
 	}
 }

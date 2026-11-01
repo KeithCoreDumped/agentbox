@@ -311,7 +311,7 @@ func TestDoctorImageMissingHintsPull(t *testing.T) {
 	if code := Run([]string{"doctor"}, &out, &errb); code != 1 {
 		t.Fatalf("doctor exit = %d, want 1:\n%s", code, out.String())
 	}
-	want := "run `agentbox image pull`, then `agentbox start`"
+	want := "container not created and the image is not present locally or is incompatible; run `agentbox upgrade` to pull it"
 	if !strings.Contains(out.String(), want) {
 		t.Fatalf("want %q:\n%s", want, out.String())
 	}
@@ -580,7 +580,7 @@ func TestInspectShowsContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := workspace.ID(canonical, workspace.DefaultProfile)
-	name := workspace.GenerationName(canonical, workspace.DefaultProfile, 1)
+	name := workspace.ContainerName(canonical, workspace.DefaultProfile)
 
 	dockerDir := t.TempDir()
 	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"5","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.image":"ghcr.io/keithcoredumped/agentbox-base:dev"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,

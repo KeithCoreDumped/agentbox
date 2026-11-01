@@ -73,7 +73,7 @@ func CheckShadow(old []LiveMount, g grants.Grant, workspace, runDir, home string
 			return nil, fmt.Errorf("uv = true: %w", err)
 		}
 		// Nested in the HOME volume by default; the check below still refuses to
-		// hide container-installed interpreters at that path without --allow-shadow.
+		// hide container-installed interpreters at that path without confirmation.
 		newMounts = append(newMounts, LiveMount{Type: "bind", Source: dir, Destination: dir, Mode: "ro"})
 		packageMounts[path.Clean(dir)] = true
 	}
