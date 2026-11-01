@@ -137,9 +137,11 @@ func HomeRel(id string) string {
 	return path.Join("homes", id, "home")
 }
 
+const identityName = "identity.json"
+
 // IdentityRel is homes/<id>/identity.json.
 func IdentityRel(id string) string {
-	return path.Join("homes", id, "identity.json")
+	return path.Join("homes", id, identityName)
 }
 
 // CreateMountSpec is the docker --mount value for a workspace container.

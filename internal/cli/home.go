@@ -241,6 +241,17 @@ func cmdHomeRm(args []string, stdout, stderr io.Writer) int {
 	}
 	if target == nil || target.Error != "" || !target.Home {
 		fmt.Fprintf(stderr, "Agentbox: homes/%s is missing or invalid; refusing to delete\n", id)
+		if target != nil {
+			reason := target.Error
+			if reason == "" {
+				reason = "home/ is missing"
+			}
+			// Without a valid identity Agentbox cannot confirm what the
+			// directory is; leave the decision and the deletion to the user.
+			fmt.Fprintf(stderr, "agentbox: homes/%s: %s\n", id, reason)
+			fmt.Fprintf(stderr, "agentbox: if its contents are not needed, delete it manually: docker run --rm --network none --user 0 --mount type=volume,src=%s,dst=/v --entrypoint rm %s -rf -- /v/%s\n",
+				homes.VolumeName, cfg.Image.Ref(), homes.EntryRel(id))
+		}
 		return 1
 	}
 	fmt.Fprintf(stderr, "agentbox: delete homes/%s (workspace %s, profile %s, %d bytes)\n", id, target.Identity.Workspace, target.Identity.Profile, target.Bytes)

@@ -142,7 +142,9 @@ rootless 的 `network = "proxy"` 在创建、维护与 `agentbox proxy` 子命�
 
 容器自身的 root filesystem(可写层)可由 agent 经 `sudo` 修改,例如 `sudo apt-get install` 补齐工具链所需的动态库。这些修改随容器 stop/start 保留,也随兼容 `upgrade` 与 snapshot `upgrade` 保留。跨 epoch rebuild 不合并旧可写层;旧代容器仍可 rollback。
 
-workspace 或 grant 挂载位于宿主 HOME 内时,Docker 会在本 workspace 的 HOME 子目录中创建嵌套挂载点。普通容器只挂载自己的 `homes/<id>/home`,看不到其他 workspace 的 HOME。不影响当前容器已挂载 workspace 或 grant 内的正常操作。
+workspace 或 grant 挂载位于宿主 HOME 内时,挂载点嵌套在本 workspace 的 HOME 子目录中。create 前,只挂 HOME 卷的辅助容器以容器用户补建这些挂载点及其中间目录(已有路径不改,遇到 symlink 或非目录即停止,余下交给 Docker),避免 rootful dockerd 把它们建成 root 属主,导致容器内不可写、`home rm` 删不掉。普通容器只挂载自己的 `homes/<id>/home`,看不到其他 workspace 的 HOME。不影响当前容器已挂载 workspace 或 grant 内的正常操作。
+
+`home rm` 的辅助容器以 root 运行,不跟随 symlink,先删除 `identity.json` 以外的内容,最后删除 `identity.json`;中途失败时条目仍可识别,修复后可重试。`identity.json` 已缺失或无效的条目 Agentbox 不删除,只报告原因并给出手动删除命令。
 
 ## 8. Agent config 与凭据
 

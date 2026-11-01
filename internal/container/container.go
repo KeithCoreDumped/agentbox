@@ -873,6 +873,9 @@ func createWorkspaceContainer(o *createOpts) error {
 	if err := prepareUVPython(o); err != nil {
 		return err
 	}
+	if err := prepareHomeMountPoints(*o); err != nil {
+		return err
+	}
 	if o.Grant.Network == "proxy" {
 		unlock, err := fslock.Lock(paths.ProxyLock())
 		if err != nil {

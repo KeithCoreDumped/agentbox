@@ -105,6 +105,87 @@ func prepareToolMountPoints(id, image string) error {
 	return nil
 }
 
+// homeMountPointScript creates, as the container user, the missing
+// directories leading to bind-mount targets inside the workspace HOME.
+// Without it rootful dockerd creates them as root, leaving directories
+// the user cannot write in and `home rm` cannot delete. Existing paths
+// are never changed; a symlink, a non-directory or a directory the user
+// cannot write ends that target and leaves the rest to Docker.
+const homeMountPointScript = `set -f
+cd "$1" || exit 1
+shift
+IFS=/
+for rel do
+  p=
+  for part in $rel; do
+    [ -n "$part" ] || continue
+    p=${p:+$p/}$part
+    [ -L "$p" ] && break
+    [ -d "$p" ] && continue
+    [ -e "$p" ] && break
+    mkdir -m 755 -- "$p" 2>/dev/null || break
+  done
+done
+exit 0`
+
+// homeMountTargets lists bind-mount destinations that lie inside the
+// workspace HOME, relative to it. Tool update mounts are prepared
+// separately by prepareToolMountPoints.
+func homeMountTargets(o createOpts) []string {
+	dests := []string{o.Root}
+	for _, m := range o.Grant.Mounts {
+		dests = append(dests, m.Path)
+	}
+	if o.Conda != nil {
+		for _, m := range o.Conda.Mounts {
+			dests = append(dests, m.Path)
+		}
+	}
+	if o.Grant.UV && o.UVPython != "" {
+		dests = append(dests, o.UVPython)
+	}
+	home := path.Clean(o.Home)
+	seen := map[string]bool{}
+	var rels []string
+	for _, d := range dests {
+		d = path.Clean(d)
+		if !strings.HasPrefix(d, home+"/") || homes.CoversCLIState(d, home) {
+			continue
+		}
+		rel := strings.TrimPrefix(d, home+"/")
+		if !seen[rel] {
+			seen[rel] = true
+			rels = append(rels, rel)
+		}
+	}
+	return rels
+}
+
+// prepareHomeMountPoints runs homeMountPointScript as the container user
+// with only the HOME volume mounted.
+func prepareHomeMountPoints(o createOpts) error {
+	rels := homeMountTargets(o)
+	if len(rels) == 0 {
+		return nil
+	}
+	cu, err := containerUser()
+	if err != nil {
+		return err
+	}
+	args := []string{"run", "--rm", "--network", "none"}
+	if cu != "" {
+		args = append(args, "--user", cu)
+	}
+	args = append(args,
+		"--mount", "type=volume,src="+homes.VolumeName+",dst="+homes.GuestRoot,
+		"--entrypoint", "sh", o.ImageTag, "-c", homeMountPointScript, "sh",
+		path.Join(homes.GuestRoot, homes.HomeRel(o.ID)))
+	if _, err := runDocker(append(args, rels...)...); err != nil {
+		return fmt.Errorf("preparing HOME mount points: %w", err)
+	}
+	return nil
+}
+
 func initHomeRoot(image string) error {
 	cu, err := containerUser()
 	if err != nil {
@@ -211,6 +292,18 @@ func runHomeHelper(image string, extra []string, argv []string, stdin io.Reader)
 	if err != nil {
 		return nil, err
 	}
+	return runHomeHelperAs(cu, image, extra, argv, stdin)
+}
+
+// helperUnsupported reports whether stderr is the usage text agentbox-exec
+// prints for arguments it does not recognise. Every agentbox-exec version,
+// including those that predate HOME helpers, prints this prefix; errors
+// from a recognised helper start with "agentbox-exec: --home-...:" instead.
+func helperUnsupported(stderr string) bool {
+	return strings.Contains(stderr, "agentbox-exec: usage:")
+}
+
+func runHomeHelperAs(cu, image string, extra []string, argv []string, stdin io.Reader) ([]byte, error) {
 	args := []string{"run", "--rm"}
 	if stdin != nil {
 		args = append(args, "-i")
@@ -236,8 +329,7 @@ func runHomeHelper(image string, extra []string, argv []string, stdin io.Reader)
 	cmd.Stdin = stdin
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if strings.Contains(msg, "usage:") || strings.Contains(msg, "--home-") {
+		if helperUnsupported(stderr.String()) {
 			return nil, fmt.Errorf("image %s agentbox-exec does not support HOME volume helpers; run `agentbox image pull`", image)
 		}
 		return nil, dockerError(err, stderr.String())
@@ -353,7 +445,10 @@ func RemoveHome(image, id string) error {
 	if err := RequireLocalImage(image); err != nil {
 		return err
 	}
-	_, err := runHomeHelper(image, nil, []string{GuestExecBin, "--home-rm", homes.GuestRoot, id}, nil)
+	// Root, like the other HOME maintenance helpers: rootful dockerd
+	// creates nested mount points (and their parents) inside the HOME as
+	// root, which the container user cannot unlink.
+	_, err := runHomeHelperAs("0", image, nil, []string{GuestExecBin, "--home-rm", homes.GuestRoot, id}, nil)
 	return err
 }
 

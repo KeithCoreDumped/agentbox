@@ -237,3 +237,64 @@ func TestInitRootAcceptsContainerUIDZero(t *testing.T) {
 		t.Fatal("accepted negative UID")
 	}
 }
+
+func TestRemoveEntryKeepsIdentityUntilLast(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	root := t.TempDir()
+	id := workspace.ID("/ws", "default")
+	if err := EnsureEntry(root, NewIdentity("/ws", "default", id)); err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(root, filepath.FromSlash(HomeRel(id)))
+	// Stands in for a mount point dockerd created as root: its child
+	// cannot be unlinked by the helper user.
+	locked := filepath.Join(home, "abx-px1")
+	if err := os.MkdirAll(filepath.Join(locked, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	if err := RemoveEntry(root, id); err == nil {
+		t.Fatal("RemoveEntry must report the failed unlink")
+	}
+	ent, err := StatEntry(root, id)
+	if err != nil || ent.Error != "" || ent.Identity.WorkspaceID != id {
+		t.Fatalf("entry after failed rm = %+v %v; identity must survive", ent, err)
+	}
+	if err := os.Chmod(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveEntry(root, id); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(EntryRel(id)))); !os.IsNotExist(err) {
+		t.Fatalf("entry still present: %v", err)
+	}
+}
+
+func TestRemoveEntryDoesNotFollowSymlinks(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	keep := filepath.Join(outside, "keep")
+	if err := os.WriteFile(keep, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	id := workspace.ID("/ws", "default")
+	if err := EnsureEntry(root, NewIdentity("/ws", "default", id)); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, filepath.FromSlash(EntryRel(id)), "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveEntry(root, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("symlink target was followed: %v", err)
+	}
+}

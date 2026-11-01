@@ -205,7 +205,8 @@ func readEntry(root, id string) (Entry, error) {
 
 // RemoveEntry deletes only homes/<id>. It refuses to run if home/ is
 // missing identity, if the directory name is not a workspace id, or if
-// the path escapes the volume.
+// the path escapes the volume. identity.json is removed last so a failed
+// deletion leaves an entry that `home rm` can still identify and retry.
 func RemoveEntry(root, id string) error {
 	if err := validateRoot(root); err != nil {
 		return err
@@ -230,7 +231,23 @@ func RemoveEntry(root, id string) error {
 	if ent.Identity.WorkspaceID != id {
 		return fmt.Errorf("homes/%s identity does not match directory", id)
 	}
-	return os.RemoveAll(entry)
+	children, err := os.ReadDir(entry)
+	if err != nil {
+		return err
+	}
+	for _, c := range children {
+		if c.Name() == identityName {
+			continue
+		}
+		// RemoveAll unlinks symlinks instead of following them.
+		if err := os.RemoveAll(filepath.Join(entry, c.Name())); err != nil {
+			return err
+		}
+	}
+	if err := os.Remove(filepath.Join(entry, identityName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return os.Remove(entry)
 }
 
 func safeRel(rel string) (string, error) {
