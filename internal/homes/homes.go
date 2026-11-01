@@ -15,12 +15,9 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
-const (
-	// VolumeName is the single Agentbox-managed named volume. The v1
-	// suffix is the volume layout version and evolves independently of
-	// the container schema.
-	VolumeName = "agentbox-homes-v1"
+// VolumeName (volume_name.go) is the single Agentbox-managed named volume.
 
+const (
 	// LayoutVersion is stored on the volume, on each identity.json, and
 	// on workspace containers as agentbox.home-layout.
 	LayoutVersion = "shared-volume-subpath-v1"

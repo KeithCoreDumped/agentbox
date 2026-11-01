@@ -28,7 +28,7 @@ func UpgradeNotes(applied, latest envver.Version) []string {
 		return nil
 	}
 	if latest.Epoch > applied.Epoch {
-		return []string{"rebuild-required"}
+		return []string{"new-epoch"}
 	}
 	if latest.Epoch == applied.Epoch && latest.Revision > applied.Revision {
 		return []string{"upgrade"}

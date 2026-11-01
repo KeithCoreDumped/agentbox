@@ -37,7 +37,7 @@ Usage:
   agentbox status [PATH] [--details]  show usability, changes and next steps
   agentbox start [PATH]       create or start the workspace container
   agentbox stop [PATH]        stop the workspace container
-  agentbox rm [PATH]          remove the active container (no stale generations)
+  agentbox rm [PATH]          remove the workspace container (HOME is kept)
   agentbox upgrade [PATH|--all] [--yes]
                               pull the image; migrate in place, or create a new
                               system environment across epochs (asks first)
