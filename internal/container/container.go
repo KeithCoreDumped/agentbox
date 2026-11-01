@@ -75,6 +75,16 @@ var containerUser = func() (string, error) { return platform.ContainerUserForDoc
 // without docker no managed path can ever run.
 var ErrDockerNotFound = errors.New("docker CLI not found in PATH")
 
+// ErrActiveMissing marks environment state whose active container no
+// longer exists in Docker. Daemon failures and identity mismatches are
+// reported as other errors.
+var ErrActiveMissing = errors.New("active container is missing")
+
+func noSuchContainer(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such object") || strings.Contains(msg, "no such container")
+}
+
 // Info is one agentbox container discovered via docker inspect.
 type Info struct {
 	ShmSize *int64
@@ -222,8 +232,11 @@ func Find(workspaceID string) (*Info, error) {
 	}
 	if found == nil {
 		got, err := inspect([]string{st.ContainerID})
-		if err != nil || len(got) == 0 {
-			return nil, fmt.Errorf("active container %s is missing or identity does not match; it was not rebuilt automatically", st.ContainerID)
+		if err != nil && !noSuchContainer(err) {
+			return nil, fmt.Errorf("inspect active container %s: %w", st.ContainerID, err)
+		}
+		if len(got) == 0 {
+			return nil, fmt.Errorf("%w: %s was removed outside Agentbox and was not rebuilt automatically; run `agentbox rm` to clear workspace state (HOME is kept)", ErrActiveMissing, st.ContainerID)
 		}
 		found = &got[0]
 	}
@@ -1732,6 +1745,11 @@ func CheckWritable(id string) error {
 		return fmt.Errorf("container helper requires a newer Agentbox CLI; install a newer CLI")
 	}
 	c, err := Find(id)
+	if errors.Is(err, ErrActiveMissing) {
+		// Nothing to write through; HOME users are still checked by
+		// HomeReferrers against the live containers.
+		c, err = nil, nil
+	}
 	if err != nil {
 		return err
 	}

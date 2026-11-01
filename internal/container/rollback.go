@@ -1,6 +1,7 @@
 package container
 
 import (
+	"errors"
 	"fmt"
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"io"
@@ -80,7 +81,9 @@ func Rollback(root, profile string, generation int, progress io.Writer) (*Info, 
 			return nil, err
 		}
 	}
-	if current, err := Find(id); err != nil {
+	// An active container removed outside Agentbox has nothing to stop;
+	// switching to a retained generation is the recovery.
+	if current, err := Find(id); err != nil && !errors.Is(err, ErrActiveMissing) {
 		return nil, err
 	} else if current != nil {
 		if held, err := heldExecLocks(current.Name); err != nil {
@@ -190,7 +193,7 @@ func Prune(root, profile string, keep, generation int, w io.Writer) error {
 	if st == nil {
 		return fmt.Errorf("no environment state for %s", root)
 	}
-	if c, err := Find(id); err != nil {
+	if c, err := Find(id); err != nil && !errors.Is(err, ErrActiveMissing) {
 		return err
 	} else if c != nil {
 		if held, err := heldExecLocks(c.Name); err != nil {
@@ -377,7 +380,8 @@ func RemoveActive(root, profile string, progress io.Writer) error {
 		return err
 	}
 	c, err := Find(id)
-	if err != nil {
+	missing := errors.Is(err, ErrActiveMissing)
+	if err != nil && !missing {
 		return err
 	}
 	if st != nil && st.Operation != nil {
@@ -386,17 +390,33 @@ func RemoveActive(root, profile string, progress io.Writer) error {
 	if st != nil {
 		for k := range st.Generations {
 			if k != fmt.Sprintf("%d", st.ActiveGeneration) {
+				if missing {
+					return fmt.Errorf("active container %s was removed outside Agentbox and retained generations remain; switch to one with `agentbox rollback --generation N`, or remove them with `agentbox prune` before `agentbox rm`", st.ContainerID)
+				}
 				return fmt.Errorf("stale generations remain; remove them with `agentbox prune --generation N` before `agentbox rm`")
 			}
 		}
 	}
-	if c == nil {
+	if missing {
+		name := ""
+		if g, ok := st.Active(); ok {
+			name = g.Name
+		}
+		if name != "" {
+			if filepath.Base(name) != name || name == "." || name == ".." {
+				return fmt.Errorf("invalid managed generation name")
+			}
+			_ = os.RemoveAll(paths.RunDir(name))
+		}
+		fmt.Fprintf(progress, "agentbox: active container %s was removed outside Agentbox; clearing workspace state\n", st.ContainerID)
+	} else if c == nil {
 		return fmt.Errorf("no container for %s", root)
+	} else {
+		if err := Remove(c.ID); err != nil {
+			return err
+		}
+		_ = os.RemoveAll(paths.RunDir(c.Name))
 	}
-	if err := Remove(c.ID); err != nil {
-		return err
-	}
-	_ = os.RemoveAll(paths.RunDir(c.Name))
 	if st != nil {
 		if g, ok := st.Active(); ok && g.SnapshotImageID != "" {
 			st.DeleteGeneration(st.ActiveGeneration)
