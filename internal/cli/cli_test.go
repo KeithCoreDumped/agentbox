@@ -616,3 +616,37 @@ func addToolMountFixtures(t *testing.T, inspect, home string) string {
 	b, _ := json.Marshal(docs)
 	return string(b)
 }
+
+// An active container removed outside Agentbox has no applied environment
+// to show; status says so instead of rendering unversioned -> unversioned.
+func TestStatusCLIActiveMissing(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := t.TempDir()
+	canonical, err := workspace.Canonicalize(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Manage(canonical, workspace.DefaultProfile); err != nil {
+		t.Fatal(err)
+	}
+	id := workspace.ID(canonical, workspace.DefaultProfile)
+	name := workspace.GenerationName(canonical, workspace.DefaultProfile, 1)
+	if err := envstate.SeedActive(id, "cid123", name, 1); err != nil {
+		t.Fatal(err)
+	}
+	dockerDir := t.TempDir()
+	stub := "#!/bin/sh\ncase \"$1\" in\n  ps) ;;\n  inspect) echo 'Error: No such object: cid123' >&2; exit 1 ;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dockerDir)
+	var out, errb bytes.Buffer
+	if code := Run([]string{"status", root}, &out, &errb); code != 1 {
+		t.Fatalf("status exit = %d, stdout = %s, stderr = %s", code, out.String(), errb.String())
+	}
+	if !strings.Contains(out.String(), "Environment: unknown (active container is missing)\n") ||
+		strings.Contains(out.String(), "->") || !strings.Contains(out.String(), "agentbox rm") {
+		t.Fatalf("status = %q", out.String())
+	}
+}

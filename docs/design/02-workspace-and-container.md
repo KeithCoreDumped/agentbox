@@ -118,7 +118,7 @@ docker create
 
 要点:
 
-* **bind 源**:bind 挂载一律用 `--mount`。`-v` 的源缺失时 dockerd 会在宿主静默创建 root 属主的空目录,`--mount` 则拒绝。`--mount` 按 CSV 解析,含逗号或双引号的字段整体加引号。本规则之前创建的容器仍以 `-v` 记录(`HostConfig.Binds`),读取挂载时与 `--mount` 合并比较,不因此判为过期;启动已停止的容器(含 rollback 目标)前逐个检查 bind 源,缺失时报错并提示恢复该路径,或 rollback/upgrade 到不含该挂载的代,不调用 `docker start`;rollback 在停止当前代之前完成检查;
+* **bind 源**:bind 挂载一律用 `--mount`。`-v` 的源缺失时 dockerd 会在宿主静默创建 root 属主的空目录,`--mount` 则拒绝。`--mount` 按 CSV 解析,含逗号或双引号的字段整体加引号。本规则之前创建的容器仍以 `-v` 记录(`HostConfig.Binds`),读取挂载时与 `--mount` 合并比较,不因此判为过期;启动已停止的容器(含 rollback 目标)前逐个检查 bind 源,缺失时报错并提示恢复该路径,或 rollback/upgrade 到不含该挂载的代,不调用 `docker start`;rollback 在停止当前代之前完成检查。status/doctor 对已停止的 active 代做同一检查(只 stat 源路径),缺失时以与 start 相同的文案报告为阻止;运行中容器的挂载已生效,不检查;
 * **hostname**:`managed-<project>[-<profile>]`(第 3 节),让宿主与容器共用的 statusline 配置能区分两边;不参与身份判定,不写 label,`validateCandidate` 也不校验。实际值从 `docker inspect` 的 `Config.Hostname` 读取,与推导值不符(如本功能之前创建的容器,Docker 默认用容器 ID 前 12 位)时 `list` / `status --details` / `doctor` 标 `stale-hostname`,`agentbox upgrade` 后生效。snapshot 镜像携带的旧 hostname 被显式 `--hostname` 覆盖;
 * **PID 1**:`--init` 提供 tini 收割孤儿;主进程 `sleep infinity` 保持容器 running 以供 exec;
 * **运行用户**:镜像构建时删除继承的 `node` 用户、组及 `/home/node`,不设置 `USER` 或 `ENV HOME`。rootful Docker 以 `--user <host-uid>:<host-gid>` 运行 CLI;rootless 使用 `0:0`,映射当前宿主用户。两者 `USER`、`HOME` 均为宿主值。模式按进程缓存,由 `docker info.SecurityOptions` 的 `name=rootless` 判定,检测失败报错;rootless 要求当前 Docker 端点为当前 uid 拥有的 unix socket,SSH/TCP 或他人的 daemon 拒绝。容器用户比对随模式改变而要求重建;status/doctor 检测失败时仅标用户项未知。宿主 uid 为 0 仍拒绝 manage 与 create;
@@ -570,7 +570,7 @@ GPU 为共享资源,不独占、不调度、不提供显存/算力配额。CUDA 
 * grant 摘要与当前文件不一致(含设备属组变化)时 `agentbox list` 标记 `stale-grant`(区别于镜像的 `stale`),grant 文件不可读或校验失败时标记 `grant-error`;会话中两者都记为提示(`03` 第 6 节)。不自动 recreate,由用户执行 `agentbox upgrade`(第 11 节),避免丢失容器内安装的内容;
 * grant 文件读取或校验失败时:容器不存在则以退出码 95 拒绝创建;容器已存在则照常复用——挂载与设备只在 create 时使用,已有容器的配置本身有效——并记为提示,`list` 与 `doctor` 报告错误。`permission` 非法或 TOML/未知键错误属于 Decode 失败,已有容器的本次会话也以退出码 95 失败(第 8.6 节);
 * 校验失败有两类来源。文件内容错误:TOML 语法、未知键、`workspace` 不匹配(多为从其他 workspace 复制)、路径为空或非绝对、含 `:`、非 canonical(例如 `/opt/xilinx` 是指向 `/tools/Xilinx` 的 symlink,macOS 上 `/tmp` 解析为 `/private/tmp`)、`mode` 非法、命中第 15.2/15.3 节的拒绝规则、设备重复、macOS 上存在 `[[device]]`。宿主状态变化:挂载源被删除或重命名、NAS 或移动硬盘未挂载、USB 设备拔出或重新枚举为其他节点、目录被换成 symlink、权限变化。后一类意味着同一文件可能今天有效、明天失效,校验只以创建那一刻为准;
-* `network = "proxy"` 依赖的 `[proxy]` 段与 Docker 平台支持在加载 grant 后立即校验:start、recreate、upgrade、reset、rebuild 及其续做在写入 operation、分配 generation 之前失败;status 按 invalid grant 报告,`config check` 同样报告;
+* `network = "proxy"` 依赖的 `[proxy]` 段与 Docker 平台支持在加载 grant 后立即校验:start、recreate、upgrade、reset、rebuild 及其续做在写入 operation、分配 generation 之前失败;status 按 invalid grant 报告,`config check` 同样报告;grant 无效期间 status 不提示 `agentbox upgrade`/`reset`(它们必然失败),待应用的变化只提示先修正 grant 并运行 `agentbox config check`,会话也不显示升级提示;
 * Docker 不支持对已存在容器增删挂载,因此修改挂载列表只能 recreate。经宿主 root 的 mount propagation 或 `nsenter` 热挂载只适用于 Linux、需要宿主 root,且须借 symlink 维持路径一致而破坏 realpath 一致性,不采用;
 * 挂载源**目录内容**的变化实时可见,无需 recreate。例外是源目录本身被替换(删除后重建、重命名、升级时换新目录):bind mount 绑定的是 create 时的目录,容器会继续看到旧目录。create 时把每个挂载源的 `(dev, inode)` 记入 `run/<container>/grants.json`,`doctor` 与当前宿主 stat 比较,不一致时提示 recreate。
 

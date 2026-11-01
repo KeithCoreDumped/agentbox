@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -33,6 +34,10 @@ type Assessment struct {
 	Blocked, Upgrade, Recreate, Rebuild, Busy bool
 	Retained, Snapshots                       int
 	Bytes                                     int64
+	// Unknown is set when the applied environment cannot be determined
+	// (for example the active container was removed outside Agentbox);
+	// Applied and Target are then meaningless.
+	Unknown string
 }
 
 func (a *Assessment) add(blocked bool, message string) {
@@ -91,14 +96,29 @@ func Evaluate(root, profile, image string) Assessment {
 	id := workspace.ID(root, profile)
 	st, err := envstate.Load(id)
 	if err != nil {
-		a := Assessment{}
+		a := Assessment{Unknown: "environment state cannot be read"}
 		a.add(true, err.Error())
 		return a
 	}
 	c, err := Find(id)
 	if err != nil {
-		a := Assessment{State: st}
+		a := Assessment{State: st, Unknown: "active container cannot be resolved"}
 		a.add(true, err.Error())
+		if errors.Is(err, ErrActiveMissing) {
+			a.Unknown = "active container is missing"
+			var retained []string
+			if st != nil {
+				for k := range st.Generations {
+					if k != strconv.Itoa(st.ActiveGeneration) {
+						retained = append(retained, k)
+					}
+				}
+			}
+			if len(retained) > 0 {
+				sort.Slice(retained, func(i, j int) bool { return atoi(retained[i]) < atoi(retained[j]) })
+				a.add(false, fmt.Sprintf("retained generations %s remain, so `agentbox rm` refuses; switch to one with `agentbox rollback --generation N`, or remove them with `agentbox prune` first", strings.Join(retained, ", ")))
+			}
+		}
 		return a
 	}
 	a := EvaluateExisting(root, profile, image, c, st)
@@ -151,15 +171,27 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 		a.add(false, fmt.Sprintf("container user: unknown: %v", cuErr))
 	}
 	g, grantErr := grants.LoadWithConda(root, profile, recordedCondaPrefix(c))
+	grantInvalid := grantErr != nil
 	if grantErr != nil {
-		a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox status --details`", grantErr))
+		a.add(true, fmt.Sprintf("invalid grant: %v; fix the grant file and run `agentbox config check`", grantErr))
 	}
 	if grantErr == nil && g.Network == "proxy" {
 		if err := checkRootlessNetwork(g.Network); err != nil {
 			a.add(false, err.Error())
 		} else if err := CheckGrantRequirements(g); err != nil {
+			grantInvalid = true
 			a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox config check`", err))
 		}
+	}
+	// pending reports a change that upgrade would apply. upgrade, reset and
+	// every other maintenance command refuse an invalid grant before doing
+	// anything, so while it is invalid the hint points at the grant instead.
+	pending := func(blocked bool, change, hint string) {
+		if grantInvalid {
+			a.add(blocked, change+"; fix the workspace grant first (`agentbox config check`)")
+			return
+		}
+		a.add(blocked, change+"; "+hint)
 	}
 
 	imageReady := false
@@ -225,22 +257,22 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 		a.add(true, "container helper requires a newer Agentbox CLI; install a newer CLI")
 	} else if p < auxfiles.ProtocolVersion {
 		a.Upgrade = true
-		a.add(true, "container helper is incompatible; run `agentbox upgrade`")
+		pending(true, "container helper is incompatible", "run `agentbox upgrade`")
 	}
 	if st != nil && !a.Applied.Versioned() && !a.Target.Versioned() && st.BaseImageDigest != "" {
 		if targetID := ImageDigest(image); targetID != "" && targetID != st.BaseImageDigest {
 			a.Upgrade = true
 			a.Rebuild = true
-			a.add(false, "unversioned target image changed; run `agentbox upgrade --rebuild`; writable layer will not be merged; previous generation is retained")
+			pending(false, "unversioned target image changed", "run `agentbox upgrade --rebuild`; writable layer will not be merged; previous generation is retained")
 		}
 	}
 	if a.Target.Versioned() && (!a.Applied.Versioned() || a.Target.Epoch > a.Applied.Epoch) {
 		a.Upgrade = true
 		a.Rebuild = true
-		a.add(false, "environment requires `agentbox upgrade --rebuild`; writable layer will not be merged; previous generation is retained")
+		pending(false, "environment requires a rebuild", "run `agentbox upgrade --rebuild`; writable layer will not be merged; previous generation is retained")
 	} else if a.Target.Epoch == a.Applied.Epoch && a.Target.Revision > a.Applied.Revision {
 		a.Upgrade = true
-		a.add(false, "compatible environment upgrade available; run `agentbox upgrade`; container modifications are preserved")
+		pending(false, "compatible environment upgrade available", "run `agentbox upgrade`; container modifications are preserved")
 	}
 	if a.Applied.Versioned() && a.Target.Versioned() && (a.Target.Epoch < a.Applied.Epoch || (a.Target.Epoch == a.Applied.Epoch && a.Target.Revision < a.Applied.Revision)) {
 		a.add(false, "configured environment is older than the applied environment; upgrade cannot downgrade it")
@@ -348,14 +380,29 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 	}
 	if a.Recreate {
 		a.Upgrade = true
-		a.add(false, "creation parameters changed; run `agentbox upgrade`; writable layer is saved in a snapshot and previous generation is retained; new mounts may require --allow-shadow")
+		pending(false, "creation parameters changed", "run `agentbox upgrade`; writable layer is saved in a snapshot and previous generation is retained; new mounts may require --allow-shadow")
 	}
 	if len(HostnameNotes(*c)) > 0 {
 		a.add(false, "hostname display differs; applied with the next necessary new generation")
 	}
-
+	// Upgrade and Rebuild drive the session upgrade notice.
+	if grantInvalid {
+		a.Upgrade, a.Rebuild = false, false
+	}
+	// A running container's mounts are live. A stopped one whose bind
+	// source is gone cannot start; report it with start's own message.
+	if !c.Running() {
+		if err := checkBindSources(*c); err != nil {
+			a.add(true, err.Error())
+		}
+	}
 	return a
 }
+func atoi(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
+}
+
 func containerSize(id string) int64 {
 	if id == "" {
 		return 0
