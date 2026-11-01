@@ -1539,9 +1539,14 @@ func LatestVersion(imageTag string) envver.Version {
 }
 
 // Commit snapshots a container's filesystem as a new image and returns
-// the image ID.
-func Commit(nameOrID string) (string, error) {
-	out, err := runDocker("commit", "--change", "LABEL io.agentbox.snapshot=true", nameOrID)
+// the image ID. A non-empty token is recorded as the operation label so
+// an interrupted commit can be found again (see commitSnapshot).
+func Commit(nameOrID, token string) (string, error) {
+	args := []string{"commit", "--change", "LABEL " + labelSnapshotMark + "=true"}
+	if token != "" {
+		args = append(args, "--change", "LABEL "+labelSnapshotOperation+"="+token)
+	}
+	out, err := runDocker(append(args, nameOrID)...)
 	if err != nil {
 		return "", err
 	}

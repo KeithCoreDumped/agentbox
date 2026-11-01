@@ -362,7 +362,7 @@ func TestGPUDisableRecoversWithoutStartingBrokenOldGeneration(t *testing.T) {
 	if strings.Contains(string(calls), "start "+old.ID) {
 		t.Fatalf("started broken GPU generation: %s", calls)
 	}
-	if !strings.Contains(string(calls), "commit --change LABEL io.agentbox.snapshot=true "+old.ID) {
+	if !strings.Contains(string(calls), "commit --change LABEL io.agentbox.snapshot=true ") || !strings.Contains(string(calls), " "+old.ID+"\n") {
 		t.Fatal("writable layer not committed", string(calls))
 	}
 }

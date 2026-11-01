@@ -220,6 +220,11 @@ case "$1" in
     ;;
   image)
     echo "$@" >> "$dir/calls"
+    if [ "$2" = ls ]; then
+      # Like Docker 29, untagged images (all snapshots) need --all.
+      case " $* " in *" --all "*) if [ -f "$dir/image-ls" ]; then cat "$dir/image-ls"; fi ;; esac
+      exit 0
+    fi
     if [ "$2" = rm ] && [ -f "$dir/rmi-dependent" ]; then
       echo "Error response from daemon: conflict: unable to delete $3 (cannot be forced) - image has dependent child images" >&2
       exit 1
@@ -227,7 +232,7 @@ case "$1" in
     if [ "$3" = "--format" ]; then
       case "$4" in
         "{{.Id}}") echo "sha256:deadbeef" ;;
-        *) if [ -f "$dir/image-labels.json" ]; then cat "$dir/image-labels.json"; else echo '{"io.agentbox.helper-protocol":"5","io.agentbox.compat-epoch":"1"}'; fi ;;
+        *) if [ -n "$5" ] && [ -f "$dir/image-labels/$5" ]; then cat "$dir/image-labels/$5"; elif [ -f "$dir/image-labels.json" ]; then cat "$dir/image-labels.json"; else echo '{"io.agentbox.helper-protocol":"5","io.agentbox.compat-epoch":"1"}'; fi ;;
       esac
     fi ;;
   version)
@@ -305,6 +310,7 @@ PY
     ;;
   commit)
     echo "$@" >> "$dir/calls"
+    if [ -f "$dir/fail-commit" ]; then echo "commit interrupted" >&2; exit 1; fi
     echo "sha256:snapshot1" ;;
   stop|start)
     echo "$@" >> "$dir/calls"

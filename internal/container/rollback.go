@@ -281,7 +281,7 @@ func removeGenerationLocked(id string, st *envstate.File, generation int, w io.W
 		}
 	}
 	if snap := g.SnapshotImageID; snap != "" {
-		protected, err := snapshotProtected(id, generation, snap)
+		protected, _, err := snapshotProtected(id, generation, snap, "")
 		if err != nil {
 			return fail(err)
 		}
@@ -302,19 +302,25 @@ func removeGenerationLocked(id string, st *envstate.File, generation int, w io.W
 	fmt.Fprintf(w, "agentbox: pruned generation %d; HOME history, workspace and grants are retained\n", generation)
 	return nil
 }
-func snapshotProtected(id string, generation int, snap string) (bool, error) {
+
+// snapshotProtected reports whether snap is still referenced by a live
+// container, a generation other than (id, generation), or an operation.
+// token is the image's operation label, matched against operations whose
+// commit has not recorded an image ID yet. When some state file cannot be
+// read, the snapshot is kept and unknown names the reason.
+func snapshotProtected(id string, generation int, snap, token string) (protected bool, unknown string, err error) {
 	infos, err := List()
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	for _, c := range infos {
 		if c.Image == snap || c.ImageID == snap || c.SnapshotImage() == snap {
-			return true, nil
+			return true, "", nil
 		}
 	}
 	files, err := filepath.Glob(filepath.Join(paths.StateDir(), "environments", "*.json"))
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	for _, file := range files {
 		other := strings.TrimSuffix(filepath.Base(file), ".json")
@@ -323,7 +329,10 @@ func snapshotProtected(id string, generation int, snap string) (bool, error) {
 		// the snapshot when they cannot be read.
 		st, err := envstate.LoadReferences(other)
 		if err != nil {
-			return true, nil
+			if unknown == "" {
+				unknown = fmt.Sprintf("state %s cannot be read: %v", file, err)
+			}
+			continue
 		}
 		if st == nil {
 			continue
@@ -333,14 +342,14 @@ func snapshotProtected(id string, generation int, snap string) (bool, error) {
 				continue
 			}
 			if g.SnapshotImageID == snap || g.BaseImageDigest == snap {
-				return true, nil
+				return true, "", nil
 			}
 		}
-		if st.Operation != nil && (st.Operation.SnapshotImageID == snap || st.Operation.TargetImage == snap) {
-			return true, nil
+		if op := st.Operation; op != nil && (op.SnapshotImageID == snap || op.TargetImage == snap || (token != "" && op.SnapshotToken == token)) {
+			return true, "", nil
 		}
 	}
-	return false, nil
+	return unknown != "", unknown, nil
 }
 
 // RemoveActive removes the active container when it is the only generation.
