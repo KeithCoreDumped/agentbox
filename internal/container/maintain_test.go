@@ -421,7 +421,7 @@ func TestMaintenanceRejectsProxyGrantWithoutConfig(t *testing.T) {
 }
 
 // While the grant is invalid every maintenance command refuses, so status
-// must point at the grant and config check, never at upgrade or reset.
+// must point at grant check, never at upgrade or reset.
 func TestStatusInvalidGrantDoesNotSuggestUpgrade(t *testing.T) {
 	for _, tc := range []struct{ name, grant, want string }{
 		{"proxy without config", "network = \"proxy\"\n", "requires [proxy] configuration"},

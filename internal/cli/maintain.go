@@ -183,6 +183,18 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 	if !all {
 		return upgradeOne(root, entry.Profile, ref, opts, stdout, stderr)
 	}
+	return maintainAll("upgrade", "Upgrade", yes, opts, stdout, stderr,
+		func(r, profile string) (*container.Plan, error) { return container.PlanUpgrade(r, profile, ref) },
+		func(r, profile string, o container.Options) int { return upgradeOne(r, profile, ref, o, stdout, stderr) })
+}
+
+// maintainAll runs a maintenance command on every managed workspace: it
+// shows every plan, confirms once for all of them (plan
+// 261102-cli-workspace-unit §4), then runs each workspace with the
+// confirmations already given.
+func maintainAll(command, verb string, yes bool, opts container.Options, stdout, stderr io.Writer,
+	planFn func(root, profile string) (*container.Plan, error),
+	runFn func(root, profile string, o container.Options) int) int {
 	entries, err := workspace.Entries()
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -198,9 +210,9 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 	failed := 0
 	for _, r := range roots {
 		fmt.Fprintf(stdout, "Workspace: %s\n", r)
-		plan, err := container.PlanUpgrade(r, entries[r].Profile, ref)
+		plan, err := planFn(r, entries[r].Profile)
 		if err != nil {
-			fmt.Fprintf(stdout, "  cannot upgrade: %v\n", err)
+			fmt.Fprintf(stdout, "  cannot %s: %v\n", command, err)
 			failed++
 			continue
 		}
@@ -212,7 +224,7 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 	}
 	keys := map[string]bool{}
 	if len(prompts) > 0 && !yes {
-		summary := container.Prompt{Kind: "all", Summary: "The upgrade needs these confirmations:", Question: fmt.Sprintf("Upgrade %d workspaces?", len(plans))}
+		summary := container.Prompt{Kind: "all", Summary: "The " + command + " needs these confirmations:", Question: fmt.Sprintf("%s %d workspaces?", verb, len(plans))}
 		for _, p := range prompts {
 			summary.Items = append(summary.Items, strings.ReplaceAll(strings.TrimRight(p.Text(), "\n"), "\n", "\n  ")+" -> "+p.Question)
 		}
@@ -235,7 +247,7 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "Workspace: %s\n", r)
 		o := container.Options{Yes: yes, Confirm: container.AcceptKeys(keys, opts.Confirm)}
-		if upgradeOne(r, entries[r].Profile, ref, o, stdout, stderr) != 0 {
+		if runFn(r, entries[r].Profile, o) != 0 {
 			failed++
 		}
 	}

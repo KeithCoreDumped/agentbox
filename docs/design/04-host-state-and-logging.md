@@ -6,7 +6,7 @@
 
 ```text
 ~/.config/agentbox/
-    config.toml                 镜像 tag/digest、白名单、日志开关;安装时由 `config init` 生成模板,可选
+    config.toml                 镜像 tag/digest、白名单、日志开关;安装时由 `setup` 生成模板,可选
     workspaces/<project>-<short-hash>.toml   workspace grant 与审批默认 permission(02 §§8.6,15),manage 时生成模板,用户编辑
     profiles/                   预留
 
@@ -103,18 +103,19 @@ agentbox prune [PATH|--all] [--keep N | --generation N]
 agentbox status [PATH]
 agentbox exec [PATH] -- <command>
 agentbox image pull
-agentbox config init | path | show | check
-agentbox grant init [PATH]      manage 内部调用,用户通常无需直接使用
-agentbox logs [...]
+agentbox config path | show | edit | check | apply
+agentbox grant  path | show | edit | check | apply [PATH|--all]
+agentbox logs [...] | --proxy [-f]
+agentbox proxy status | stop [--force]
 agentbox doctor
 agentbox home list|export|import|rm|backup|restore
 ```
 
 配置无效时(第 3.2 节),`start`、`exec`、`upgrade`、`upgrade`、`image`、`home export|import|backup|restore` 以退出码 95 失败;`list`、`status`、`status --details`、`doctor`、`config`、`logs`、`stop`、`rm`、`manage`、`unmanage`、`home list` 报告错误但照常运行,保证用户能在配置损坏时排查与修复。
 
-`doctor` 至少检查:`config check` 的全部项目、docker 可用、镜像存在、各容器工具层来源/退回警告/glibc 要求/影子安装(影子安装为 fail,不阻止会话)与包管理器配置来源、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需凭据环境变量是否存在(`ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`)、当前环境下的 Codex 凭据来源(`02` 第 8.1 节:报告 `env` 或 `host`;`host` 为 warning,因为 managed 会话会共用宿主 Codex 登录;只设置 `AGENTBOX_CODEX_BASE_URL` / `AGENTBOX_CODEX_API_KEY` 其中之一时 fail 并指出缺失的变量名;`host` 来源下检查所选 provider 可解析出合法 endpoint、`auth.json` 为可安全读取且受支持的 API-key schema;`env` 来源下不因 `auth.json` 缺失或不受支持而 fail)、Grok 所需凭据环境变量是否存在(`02` 第 8.5 节:当前 shell 无 `XAI_API_KEY` 时 warning,Claude-only 机器不因此 fail;设置了 `GROK_CONFIG` / `GROK_CONFIG_PATH` 时 warning,只列变量名;宿主 `~/.grok/config.toml` 可解析并列出投影键名,不含值;宿主 status line 配置可解析)、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被丢弃的键(只列键名)、宿主 `statusLine` 配置可解析、`[[session.files]]` 的必需宿主文件存在且可读、镜像 label 中 helper 协议与 CLI 要求一致（不启动容器探测）、workspace grant 各项(`02` 第 15.6 节,含生效审批默认 `full` / `ask`)、HOME 卷标签与 layout、旧容器 `legacy-shared-home`、active 容器 hostname 与推导值不一致(`stale-hostname`,warning,随下一次必要的新代创建应用)、HOME 孤立目录由 `home list` 检查，以及 `docker volume prune --all` 风险。输出按节分组,节内为 `[ok]` / `[warn]` / `[fail]` 行,末尾给出计数摘要。检查不得输出 key、`auth.json` 原文、endpoint、对话内容或任何环境变量值。
+`doctor` 至少检查:`config check` 的全部项目(proxy 的运行时检查见 Proxy 节)、每个已登记 workspace 的 `grant check` 项目、docker 可用、镜像存在、各容器工具层来源/退回警告/glibc 要求/影子安装(影子安装为 fail,不阻止会话)与包管理器配置来源、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需凭据环境变量是否存在(`ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`)、当前环境下的 Codex 凭据来源(`02` 第 8.1 节:报告 `env` 或 `host`;`host` 为 warning,因为 managed 会话会共用宿主 Codex 登录;只设置 `AGENTBOX_CODEX_BASE_URL` / `AGENTBOX_CODEX_API_KEY` 其中之一时 fail 并指出缺失的变量名;`host` 来源下检查所选 provider 可解析出合法 endpoint、`auth.json` 为可安全读取且受支持的 API-key schema;`env` 来源下不因 `auth.json` 缺失或不受支持而 fail)、Grok 所需凭据环境变量是否存在(`02` 第 8.5 节:当前 shell 无 `XAI_API_KEY` 时 warning,Claude-only 机器不因此 fail;设置了 `GROK_CONFIG` / `GROK_CONFIG_PATH` 时 warning,只列变量名;宿主 `~/.grok/config.toml` 可解析并列出投影键名,不含值;宿主 status line 配置可解析)、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被丢弃的键(只列键名)、宿主 `statusLine` 配置可解析、`[[session.files]]` 的必需宿主文件存在且可读、镜像 label 中 helper 协议与 CLI 要求一致（不启动容器探测）、workspace grant 各项(`02` 第 15.6 节,含生效审批默认 `full` / `ask`)、HOME 卷标签与 layout、旧容器 `legacy-shared-home`、active 容器 hostname 与推导值不一致(`stale-hostname`,warning,随下一次必要的新代创建应用)、HOME 孤立目录由 `home list` 检查，以及 `docker volume prune --all` 风险。输出按节分组,节内为 `[ok]` / `[warn]` / `[fail]` 行,末尾给出计数摘要。检查不得输出 key、`auth.json` 原文、endpoint、对话内容或任何环境变量值。
 
-第一阶段只实现实际需要的子集。未来可增加 `profile`。grant 以手写文件维护(`02` 第 15 节),不提供编辑子命令;`status --details` 显示 grant 文件路径与生效摘要、文件中的 `permission` 与生效审批默认(`02` 第 8.6 节),以及 HOME 卷名、子路径、布局与 prune 风险;`list` 的 stale 原因包含 image、profile、grant 与 HOME(`stale-grant` / `grant-error` / `legacy-shared-home` / `home-error` / `home-orphan`)。改 `permission` 不会变成 `stale-grant`。旧的 `agentbox-home-<profile>` 数据不迁移;旧容器重建后旧历史不会出现在新容器,旧卷按计划文档第 5 节显式清理。`home export` / `rm` 支持 `--id ID` 处理孤立目录,`home import` 针对单个 workspace ID,冲突时可显式 `--replace --id ID` 整目录替换,不合并;`home backup` / `restore` 针对整卷,整卷恢复遇到已有 `homes/<id>` 仍拒绝覆盖。
+第一阶段只实现实际需要的子集。未来可增加 `profile`。grant 以手写文件维护(`02` 第 15 节),`grant edit` 打开编辑器并在退出后校验(第 3.2.1 节);`status --details` 显示 grant 文件路径与生效摘要、文件中的 `permission` 与生效审批默认(`02` 第 8.6 节),以及 HOME 卷名、子路径、布局与 prune 风险;`list` 的 stale 原因包含 image、profile、grant 与 HOME(`stale-grant` / `grant-error` / `legacy-shared-home` / `home-error` / `home-orphan`)。改 `permission` 不会变成 `stale-grant`。旧的 `agentbox-home-<profile>` 数据不迁移;旧容器重建后旧历史不会出现在新容器,旧卷按计划文档第 5 节显式清理。`home export` / `rm` 支持 `--id ID` 处理孤立目录,`home import` 针对单个 workspace ID,冲突时可显式 `--replace --id ID` 整目录替换,不合并;`home backup` / `restore` 针对整卷,整卷恢复遇到已有 `homes/<id>` 仍拒绝覆盖。
 
 ### 3.1 manage
 
@@ -124,18 +125,19 @@ agentbox home list|export|import|rm|backup|restore
 
 | 命令 | 作用 |
 |---|---|
-| `config init` | 生成带说明的模板;文件已存在时不覆盖,打印路径与修改时间,退出码 0(重装是正常操作)。`agentbox setup` 在最后调用,`make install` 与 `install.sh` 均经由 setup |
 | `config path` | 打印配置文件路径 |
-| `config show` | 打印合并默认值后的生效配置,每项标注来源 `default` 或 `file` |
-| `config check` | 静态校验,并逐个校验已 manage workspace 的 grant(与创建时同一校验,含 `network = "proxy"` 所需的 `[proxy]` 段与平台支持;docker 不可用时平台检查降为警告),列出全部错误,有错误时退出码 95 |
+| `config show` | 打印合并默认值后的生效配置,每项标注来源 `default` 或 `file`(没有读取环境变量的设置项;文件位置随 `XDG_CONFIG_HOME`,在首行注明);`[proxy]` 标注 `applied: yes/no`,无法比较时为 `unknown` |
+| `config edit` | 文件不存在时先写模板(与 `setup` 相同,已存在时不覆盖),再打开 `$EDITOR`(未设置时依次 `$VISUAL`、`vi`);退出后自动 `config check`,失败时退出 95 且不询问应用;`[proxy]` 有变化时询问 `Apply now? [y/N]`;`[image]` 有变化时提示 `agentbox upgrade --all`。无终端时退出 2,提示用 `config path` |
+| `config check` | 只校验全局配置:静态校验、`[proxy]` 渲染与必需的辅助文件,有 `[proxy]` 时再运行 `mihomo -t` 与 upstream 探测(平台不支持代理时跳过并警告),列出全部错误,配置错误退出 95,代理运行时错误退出 92。不检查 grant |
+| `config apply` | 让 `[proxy]` 生效:渲染配置并重启 sidecar;没有 `[proxy]` 时无操作。其他设置在下次调用时生效 |
 
-不提供 `edit`、`set`、`get`:`set` 需要改写 TOML,会丢失模板中的注释;编辑用 `$EDITOR "$(agentbox config path)"` 后运行 `config check`。
+不提供 `set`、`get`:`set` 需要改写 TOML,会丢失模板中的注释。
 
 模板内容:
 
 * 所有默认值都以注释写出,取消注释才生效。写成生效值会让文件覆盖代码默认值,此后默认白名单的调整不再到达老用户;
 * 说明列表类键(`keys`、`prefixes`、`host_commands.<cli>`、`[[session.files]]`)整体替换默认值而非合并,取消注释即接管整张列表;
-* 说明本文件除 `[image]` 外每次调用生效、无需 recreate;`[image]` 变更后 `list` 显示 `stale`;
+* 说明本文件除 `[image]`、`[proxy]` 外每次调用生效、无需 recreate;`[image]` 变更后 `list` 显示 `stale`,`[proxy]` 由 `config apply` 生效;
 * 附属文件条目说明 `optional` 字段(`02` 第 8.4 节)。
 
 校验规则(`config check`、`doctor` 与每次加载共用同一实现):
@@ -150,7 +152,19 @@ agentbox home list|export|import|rm|backup|restore
 
 "必需附属文件在宿主上存在"依赖宿主状态,不属于静态校验;`config check` 顺带报告,会话在投递时再判定。
 
-代理管理命令为 `proxy status/check/restart/stop [--force]/logs [-f]`,详见 [06 第 6 节](06-network-proxy.md#6-命令与验证)。
+代理的校验与应用由 `config check`、`config apply` 负责,管理命令只剩 `proxy status/stop [--force]`,日志为 `logs --proxy [-f]`,详见 [06 第 6 节](06-network-proxy.md#6-命令与验证)。
+
+### 3.2.1 grant
+
+| 命令 | 作用 |
+|---|---|
+| `grant path [PATH]` | 打印该 workspace 的 grant 文件路径 |
+| `grant show [PATH]` | 文件内容;各项与宿主派生资源(用户 uid、设备 gid、CUDA Toolkit、uv Python 目录、conda prefix)及其是否已在容器中生效 |
+| `grant edit [PATH]` | 文件不存在时先写模板,再打开编辑器;退出后自动 `grant check`,失败时退出 95 且不询问应用;容器未创建时提示 `will apply when the container is created`;已创建且需要换容器时询问 `Apply now? This creates a new container and keeps its writable layer. [y/N]`。无终端时退出 2 |
+| `grant check [PATH\|--all]` | 校验 grant 语法、路径、平台支持,以及 `network = "proxy"` 所需的 `[proxy]` 配置;docker 不可用时平台检查降为警告;错误退出 95 |
+| `grant apply [PATH\|--all]` | 让 grant 生效,语义见容器替换计划 |
+
+配置错误导致退出 95 时,提示按出错的文件给出 `agentbox grant check` 或 `agentbox config check` 之一。
 
 ### 3.3 logs
 
@@ -161,10 +175,11 @@ agentbox logs --errors           只列失败或带提示的记录
 agentbox logs --workspace PATH   按 workspace 过滤
 agentbox logs -f                 持续跟随,用于在终端观察 AionUI 发起的调用
 agentbox logs --json             原样输出 JSONL
+agentbox logs --proxy [-f]       proxy sidecar 与 keeper 日志,不与上述选项组合
 ```
 
 * 读取包括轮转出的旧文件;
-* 修复建议由 `errorCategory`、错误类型与提示 code 映射得出,不做自由推断。例如:配置错误 → 指出文件与 `agentbox config check`;grant 错误 → 指出 grant 文件与 `agentbox status --details`;docker/provisioning → `agentbox doctor`;`stale-grant` → `agentbox upgrade`;
+* 修复建议由 `errorCategory`、错误类型与提示 code 映射得出,不做自由推断。例如:配置错误 → 指出文件与 `agentbox config check`;grant 错误 → 指出 grant 文件与 `agentbox grant check`;docker/provisioning → `agentbox doctor`;`stale-grant` → `agentbox grant apply`;
 * passthrough 记录显示 `reason` 与 cwd,回答"为什么这次没进容器"(例如 AionUI 的 cwd 不在 managed root 内)。完全没有记录说明 shim 未被调用,由 `doctor` 检查 PATH;
 * 输出遵循第 5 节隐私规则,不展示日志未记录的内容。
 

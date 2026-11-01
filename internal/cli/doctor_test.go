@@ -932,3 +932,17 @@ func TestPrintable(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+// doctor summarises every grant as grant check does, including the
+// [proxy] configuration that network = "proxy" needs.
+func TestDoctorGrantNeedsProxyConfig(t *testing.T) {
+	setupDoctor(t, "2.0.5 (Claude Code)", "2.0.5 (Claude Code)", false)
+	_, path := managedWithGrant(t, "network = \"proxy\"\n")
+	var out bytes.Buffer
+	if code := Run([]string{"doctor"}, &out, &out); code != 1 {
+		t.Fatalf("doctor exit = %d, want 1:\n%s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "grant "+path+": network=proxy requires [proxy] configuration") {
+		t.Fatalf("want proxy requirement failure:\n%s", out.String())
+	}
+}

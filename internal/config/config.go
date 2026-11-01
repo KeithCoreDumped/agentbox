@@ -306,7 +306,7 @@ func Template() (string, error) {
 	}
 	return "# Agentbox configuration. Uncomment a setting to override its built-in default.\n" +
 		"# Lists replace their complete built-in list. Compatible image updates use `agentbox upgrade`;\n" +
-		"# workspace grant changes use `agentbox grant apply` (container changes are kept).\n" +
+		"# Workspace grants apply with `agentbox grant apply`; [proxy] with `agentbox config apply`.\n" +
 		"# Other settings apply on the next invocation. files.optional defaults to false.\n" +
 		"# Optional network proxy: workspace grant network = \"proxy\".\n" +
 		"# [proxy]\n# mode = \"host\"\n# final = \"proxy\"\n# reject = []\n# direct = []\n# proxy = []\n# [proxy.host]\n# upstream = \"socks5://127.0.0.1:7890\"\n# relay_port = 17890\n# [proxy.gateway]\n# enable = false\n# port = 18080\n# Whitelist: final=reject; blacklist: reject=[...]; split: direct=[...].\n" +

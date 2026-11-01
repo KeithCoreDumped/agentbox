@@ -14,11 +14,11 @@ func Template(canonical, goos string) string {
 		goos = runtime.GOOS
 	}
 	s := fmt.Sprintf(`# Agentbox workspace grants. Edit before the first managed session.
-# Mounts are read-only unless mode = "rw". Changes require agentbox grant apply.
+# Mounts are read-only unless mode = "rw". Apply changes: agentbox grant apply.
 workspace = %q
 
 # Starting approval mode for managed sessions, read on every session (no
-# grant apply needed). "full" (default): Claude bypassPermissions, Codex
+# recreate). "full" (default): Claude bypassPermissions, Codex
 # approval_policy=never, Grok always-approve. "ask": each CLI's own default.
 # CLI flags such as --permission-mode still override it.
 # permission = "full"
@@ -49,7 +49,7 @@ workspace = %q
 	s += `
 # Optional shared memory limit (GPU default: 2 GiB; otherwise daemon default).
 # Positive integer with m/g suffix, at least 64m; Linux maximum is MemTotal.
-# Consumes host RAM as used, independently of GPU VRAM. Changes require upgrade.
+# Consumes host RAM as used, independently of GPU VRAM. Changes require grant apply.
 # shm_size = "4g"
 
 # [[mount]]

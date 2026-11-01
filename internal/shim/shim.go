@@ -14,6 +14,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/claudebridge"
 	"github.com/KeithCoreDumped/agentbox/internal/codexbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
+	"github.com/KeithCoreDumped/agentbox/internal/confighint"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
@@ -163,7 +164,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	permission, permissionSource, err := grants.LoadPermission(root, profile)
 	if err != nil {
 		id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
-		fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `agentbox status --details`\ndetails: agentbox logs %s\n", err, id)
+		fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `%s`\ndetails: agentbox logs %s\n", err, confighint.Grant, id)
 		return exitConfig
 	}
 	fullAccess := permission == grants.PermissionFull
@@ -253,7 +254,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		var proxyErr *container.ProxyConfigError
 		if errors.As(err, &grantErr) || errors.As(err, &proxyErr) {
 			id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
-			fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `agentbox status --details`\ndetails: agentbox logs %s\n", err, id)
+			fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `%s`\ndetails: agentbox logs %s\n", err, confighint.Command(err), id)
 			return exitConfig
 		}
 		logSession(sessionLog{

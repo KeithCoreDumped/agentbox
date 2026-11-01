@@ -885,3 +885,11 @@ func upgradeHelper(id, image string, c *Info, st *envstate.File, progress io.Wri
 	fmt.Fprintln(progress, "agentbox: helper upgraded in the existing container")
 	return envstate.Save(id, st)
 }
+
+// NotCreated reports that the workspace has no container yet; a grant
+// applies when the container is created.
+func (p *Plan) NotCreated() bool { return p.notCreated }
+
+// Pending reports that running the plan changes the container: there are
+// actions, or an interrupted replacement to resume.
+func (p *Plan) Pending() bool { return p.resumeOnly || len(p.Actions) > 0 }
