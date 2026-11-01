@@ -15,7 +15,7 @@
     locks/proxy.lock                     全局代理维护独占 / 启动及登记共享
     locks/<workspace-id>.lock            provisioning 锁
     locks/<workspace-id>.maintain.lock   会话共享 / 维护独占
-    environments/<workspace-id>.json     active generation、已应用 revision 与 helper 协议，schema 2
+    environments/<workspace-id>.json     active generation、已应用 revision 与 helper 协议，schema 3
     release/manifest.json                缓存的 GHCR 环境 manifest
     empty/                               CLI 更新器目标上只读空挂载的源
     tools/versions/                      宿主工具 --version 结果,按源身份缓存
@@ -82,7 +82,7 @@ uv 联合视图锁位于 `locks/uvcache.lock`。lower 变化成功切换后删�
 
 * 写入时用临时文件加 rename 保证原子;
 * 读取不需要锁;写入用 `locks/workspaces.lock`;
-* `agentbox unmanage PATH` 只删除条目,不 stop/rm 容器;容器在 `agentbox list` 中显示为 `unmanaged`,由用户决定是否删除。
+* `agentbox unmanage PATH` 只删除条目,不 stop/rm 容器,也不清除 environment state;容器在 `agentbox list` 中显示为 `unmanaged`,由用户决定是否删除。有 environment state 时输出提示：重新 `manage` 后用 `agentbox rm` 清除。
 
 ## 3. 管理 CLI
 
@@ -224,11 +224,13 @@ agentbox logs --json             原样输出 JSONL
 
 `status` 与 `doctor` 复用 `container.Assessment`，只读比较本地实际状态与配置目标；不启动容器、拉取镜像或写入迁移状态。阻止使用的问题退出非零，只有可升级项或可回收资源时仍为 0。details 展开 generation、挂载、HOME、helper 协议和 CLI/镜像源 commit。
 
-环境状态 schema 从 1 升到 2，新增已应用 helper 协议、每代协议，以及操作固定目标镜像 ID。`upgrade` 在维护锁下先把 schema 1 原文备份到 `.schema1.backup`，再原子写入 schema 2；这个迁移不依赖镜像。fresh install 之前的格式与旧共享 HOME 不迁移；状态 schema 或 helper 协议新于 CLI 时拒绝写入和会话，不提供降级迁移。revision 不参与 helper 兼容判定。
+环境状态 schema 从 1 升到 2，新增已应用 helper 协议、每代协议，以及操作固定目标镜像 ID。`upgrade` 在维护锁下先把 schema 1 原文备份到 `.schema1.backup`，再原子写入当前 schema；这个迁移不依赖镜像。schema 3 只在 operation 中新增可选的 `snapshotToken`，schema 2 文件直接读取、不需迁移，下一次保存时写为 schema 3；此后旧 CLI 按“状态 schema 新于 CLI”拒绝写入。fresh install 之前的格式与旧共享 HOME 不迁移；状态 schema 或 helper 协议新于 CLI 时拒绝写入和会话，不提供降级迁移。revision 不参与 helper 兼容判定。
 
 升级固定本地镜像 ID 与发布 manifest。原地组件和 helper 迁移保留容器 ID；必须改变的挂载、设备、用户或 HOME 参数通过快照创建新代。跨 epoch 与 unversioned 切换到发布环境须 `--rebuild`，不合并旧可写层；新挂载遮蔽文件须 `--allow-shadow`，用户组件较新须 `--overwrite-components`。hostname 不单独触发重建。
 
-`reset` 创建新代且不做快照；`upgrade` / `reset` 都保留旧代和 HOME。`prune --keep N` 保留最新 N 个旧代（活动代另外保留），默认回收全部旧代，或用 `--generation N` 指定旧代。未完成操作与任何容器、代或操作引用的快照受保护，删除错误写入日志并可重试。Agentbox commit 的孤立快照也只由显式 prune 回收。占用空间显示逻辑大小，多个镜像共享层可能重复计数。
+`reset` 创建新代且不做快照；`upgrade` / `reset` 都保留旧代和 HOME。`prune --keep N` 保留最新 N 个旧代（活动代另外保留），默认回收全部旧代，或用 `--generation N` 指定旧代。未完成操作与任何容器、代或操作引用的快照受保护，删除错误写入日志并可重试。Agentbox commit 的孤立快照也只由显式 prune 回收；快照不带 tag，查找时必须用 `docker image ls --all`（Docker 29 起默认隐藏无 tag 镜像）。任一 workspace 的状态文件无法读取时，无法判定的快照保留，status/doctor 与 prune 报告数量和原因。snapshot 维护在 `docker commit` 之前生成 token 写入 operation 并保存，提交时附加 label `io.agentbox.operation=<token>`；commit 中崩溃后续做时，若 operation 尚无快照 ID，只接管 workspace 与 token 都匹配的镜像并跳过再次 commit，不按 generation label 接管（同一源代可能有更早的快照）。
+
+容器在 Agentbox 之外被删除时，`Find` 报 active 缺失并提示 `agentbox rm`；daemon 错误与身份不符仍是硬错误。写入检查把 active 缺失视为没有容器，`home rm` 的数据安全仍由实际引用该 HOME 的容器判定。`rm` 遇到 active 缺失时：有未完成操作则拒绝；还有保留代则提示 rollback 或 prune；否则清除 run 目录、未被引用的 active 快照与 environment state。`rollback` 与 `prune` 在 active 缺失时照常执行，rollback 跳过停止当前代。占用空间显示逻辑大小，多个镜像共享层可能重复计数。
 
 普通会话不恢复未完成维护，拒绝不兼容 helper 或旧 schema；可兼容的 revision 和创建参数变化只输出 upgrade 提示。显式 `start` 可恢复自身的 create，其他命令只恢复自己的操作类型。`--all` 在失败或忙碌后继续处理其他 workspace，任一失败最终退出非零。
 
