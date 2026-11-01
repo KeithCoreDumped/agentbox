@@ -96,6 +96,7 @@ func runWrapped(argv []string) int {
 		return 90
 	}
 	updateHint(argv)
+	normalizeUmask()
 	execID := os.Getenv("AGENTBOX_EXEC_ID")
 	tracked := validExecID(execID)
 
@@ -187,6 +188,16 @@ func runWrapped(argv []string) int {
 // createPIDFile creates <pidDir>/<exec-id>.pid empty, before the child
 // exists. The child's pid is written into it right after Start; the gap
 // is the "initializing" window --kill waits out.
+// normalizeUmask replaces a umask of 0 with 022 before the session starts.
+// Some Docker runtimes (OrbStack) start exec processes with umask 0, which
+// would leave new workspace files world-writable on the host. Any other
+// value, such as a user's 077 or the usual 022, is kept (design 03 §4).
+func normalizeUmask() {
+	if old := syscall.Umask(0o022); old != 0 {
+		syscall.Umask(old)
+	}
+}
+
 func createPIDFile(execID string) (string, error) {
 	if err := os.MkdirAll(pidDir, 0o700); err != nil {
 		return "", err
