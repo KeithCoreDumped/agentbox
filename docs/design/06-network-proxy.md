@@ -2,7 +2,7 @@
 
 ## 1. 启用与平台
 
-代理按 workspace grant 启用。用 `agentbox grant edit <workspace>` 在 grant 中增加顶层 `network = "proxy"`,然后执行 `agentbox grant apply <workspace>`(edit 会询问是否立即应用)。省略或写 `"default"` 维持 Docker 默认网络,旧 grant digest 不变。网络选择进 grant digest 和 generation 快照;切换需要新建 generation,不能原地改已有容器。
+代理按 workspace grant 启用。在 `agentbox manage` 生成的 grant 文件(`agentbox grant edit <workspace>`)中增加顶层 `network = "proxy"`,然后执行 `agentbox grant apply <workspace>`(edit 会询问是否立即应用)。省略或写 `"default"` 维持 Docker 默认网络,旧 grant digest 不变。网络选择进 grant digest;切换需要换容器(保留可写层),不能原地改已有容器。
 
 当前支持 Linux Docker Engine,包括能从宿主进程访问 Windows loopback 代理的 WSL2 mirrored。Docker Desktop / OrbStack 的 relay 与网关拓扑尚未验证,本次明确拒绝代理启动。普通 workspace 继续支持原有平台。
 
@@ -27,7 +27,7 @@ enable = true                    # 默认 false
 port = 18080
 ```
 
-`[proxy]` 可省略;只有启用了代理的 workspace 才要求它存在。镜像独立于 managed 镜像,由 `agentbox image pull` 一并预热。镜像版本由 agentbox 内置(`proxy.DefaultImage`,当前 `docker.io/metacubex/mihomo:v1.19.32`):渲染配置、启动脚本与宿主 L2 helper 依赖该版本的入口、配置目录、`ip`/`iptables`/physdev 与内置 geodata,升级 agentbox 时随之更新并标记 `stale-proxy`。`image` 是高级选项,仅用于指向同一版本的镜像站或私有仓库副本;`digest` 可固定该副本。设置了不同于内置值的 `image` 时,`proxy status` 显示覆盖、doctor 给出警告。URL 用户名密码只保存在宿主的私有配置与快照中,`config show` 脱敏,配置错误不打印原文。`[proxy]` 的语义校验在代理 workspace 的入口、`config check`、`grant check`(仅 `network = "proxy"` 的 grant)与 doctor 中执行;配置有误只影响代理 workspace,普通 workspace 照常使用。
+`[proxy]` 可省略;只有启用了代理的 workspace 才要求它存在。镜像独立于 managed 镜像,由 `agentbox upgrade` 一并拉取,代理 workspace 启动时缺失也会自动拉取。镜像版本由 agentbox 内置(`proxy.DefaultImage`,当前 `docker.io/metacubex/mihomo:v1.19.32`):渲染配置、启动脚本与宿主 L2 helper 依赖该版本的入口、配置目录、`ip`/`iptables`/physdev 与内置 geodata,升级 agentbox 时随之更新并标记 `stale-proxy`。`image` 是高级选项,仅用于指向同一版本的镜像站或私有仓库副本;`digest` 可固定该副本。设置了不同于内置值的 `image` 时,`proxy status` 显示覆盖、doctor 给出警告。URL 用户名密码只保存在宿主的私有配置与快照中,`config show` 脱敏,配置错误不打印原文。`[proxy]` 的语义校验在代理 workspace 的入口、`config check`、`grant check`(仅 `network = "proxy"` 的 grant)与 doctor 中执行;配置有误只影响代理 workspace,普通 workspace 照常使用。
 
 ## 2. 拓扑与内核边界
 
@@ -42,7 +42,7 @@ sidecar: 官方 mihomo,NET_ADMIN,/dev/net/tun,system TUN
     网关出站 mixed 203.0.113.2:7891
 ```
 
-两个网络使用固定 gateway `.1`,sidecar 固定 `.2`,Docker 动态分配范围为各 subnet 上半段。internal bridge 使用 `inhibit_ipv4=true`,宿主不持有其 IPv4 地址。subnet 必须为 canonical IPv4、前缀不长于 /24,互不重叠,避开 10/8、loopback、fake-IP 与 multicast 范围。已部署网络不支持修改 subnet 或替换 network ID;保留 generation 的启动和 rollback 必须使用原拓扑。
+两个网络使用固定 gateway `.1`,sidecar 固定 `.2`,Docker 动态分配范围为各 subnet 上半段。internal bridge 使用 `inhibit_ipv4=true`,宿主不持有其 IPv4 地址。subnet 必须为 canonical IPv4、前缀不长于 /24,互不重叠,避开 10/8、loopback、fake-IP 与 multicast 范围。已部署网络不支持修改 subnet 或替换 network ID;已有容器的启动必须使用原拓扑。
 
 Docker 的 bridge netfilter 会在流量进入 TUN 前拒绝 internal 网桥中的转发。临时 `--network host --cap-add NET_ADMIN` helper 幂等安装 `DOCKER-USER` 规则:仅接受 `-i abx-proxy -o abx-proxy -m physdev --physdev-is-bridged`,comment 为 `agentbox-proxy-l2-v1`。不改全局 sysctl,不放行跨网桥/宿主路由。缺少 `DOCKER-USER`、physdev 或兼容 iptables 后端时启动失败。keeper 自身不需要 root。
 
@@ -52,7 +52,7 @@ sidecar 启动脚本在打开监听器前按 IP 找出两张网卡,安装防护:
 - OUTPUT 拒绝两个保护 subnet,只有固定 routing-mark、TCP、keeper 地址及指定端口的 relay/网关连接例外;
 - 已建立连接可返回。DIRECT 域名解析到保护地址仍受内核拒绝,不能借 DNS 解析绕过规则。
 
-ws 只连接 internal 网络,只读挂载本代 `/etc/resolv.conf`,nameserver 为 sidecar。启动后临时 managed 镜像 helper 以 NET_ADMIN 注入默认路由,ws 自身连 `sudo ip route` 也无权修改。路由标记保存 Docker `StartedAt`;外部 restart 后下一次会话重新注入。DNS UDP/TCP 53 均由 TUN 劫持,默认 fake-IP、system nameserver,同一 sidecar stop/start 保留 fake-IP 缓存。
+ws 只连接 internal 网络,只读挂载本容器的 `/etc/resolv.conf`,nameserver 为 sidecar。启动后临时 managed 镜像 helper 以 NET_ADMIN 注入默认路由,ws 自身连 `sudo ip route` 也无权修改。路由标记保存 Docker `StartedAt`;外部 restart 后下一次会话重新注入。DNS UDP/TCP 53 均由 TUN 劫持,默认 fake-IP、system nameserver,同一 sidecar stop/start 保留 fake-IP 缓存。
 
 ## 3. 策略与 standalone
 
@@ -76,11 +76,11 @@ target = "my-proxy-group"
 
 ## 4. 生命周期与锁
 
-锁顺序为 workspace -> proxy。创建 ws 持 proxy 独占锁,确保网络、写 DNS 文件并执行 docker create。启动先确保组件就绪,随后持 proxy 共享锁确认 active/sidecar/keeper、启动 ws 并注入路由;换锁间隙被空闲 keeper 停掉时重新 ensure。已有组件就绪时使用共享锁快速路径。创建、停止后启动与 rollback 完整校验拓扑;运行中的 ws 只用部署拓扑和容器 inspect 元数据检查唯一网络附件、NetworkID 与拓扑 digest,不重读用户配置或再次 inspect 网络。路由处理前用最新容器元数据再次检查附件。
+锁顺序为 workspace -> proxy。创建 ws 持 proxy 独占锁,确保网络、写 DNS 文件并执行 docker create。启动先确保组件就绪,随后持 proxy 共享锁确认 active/sidecar/keeper、启动 ws 并注入路由;换锁间隙被空闲 keeper 停掉时重新 ensure。已有组件就绪时使用共享锁快速路径。创建与停止后启动完整校验拓扑;运行中的 ws 只用部署拓扑和容器 inspect 元数据检查唯一网络附件、NetworkID 与拓扑 digest,不重读用户配置或再次 inspect 网络。路由处理前用最新容器元数据再次检查附件。
 
-宿主 `proxy/` 保存 pending 与 active 的 digest 快照,包含配置、实际镜像 ID、平台、network ID、桥名和防护版本。`active.json` 状态为 applying/ready/failed。正在运行的版本始终使用 active 配置;修改文件只标 `stale-proxy`,不会混用新端口/开关/上游。显式 restart 或组件停止后启动才应用变更。应用失败记录 failed 并停止组件,拒绝新会话;重试重新应用。sidecar 仍在运行且 active 为 applying 时,若 snapshot 可读、sidecar digest 与部署拓扑匹配,使用部署快照确认 L2、TUN/DNS 与 keeper 就绪后提交 ready,不重建 sidecar。active 缺失、损坏、版本/拓扑不匹配或为 failed 时要求显式 restart。新版本就绪后删除 pending 与其他 active 快照。
+宿主 `proxy/` 保存 pending 与 active 的 digest 快照,包含配置、实际镜像 ID、平台、network ID、桥名和防护版本。`active.json` 状态为 applying/ready/failed。正在运行的版本始终使用 active 配置;修改文件只标 `stale-proxy`,不会混用新端口/开关/上游。显式 `config apply` 或组件停止后启动才应用变更。应用失败记录 failed 并停止组件,拒绝新会话;重试重新应用。sidecar 仍在运行且 active 为 applying 时,若 snapshot 可读、sidecar digest 与部署拓扑匹配,使用部署快照确认 L2、TUN/DNS 与 keeper 就绪后提交 ready,不重建 sidecar。active 缺失、损坏、版本/拓扑不匹配或为 failed 时要求显式 `config apply`。新版本就绪后删除 pending 与其他 active 快照。
 
-keeper 用继承的 flock 保证单实例,Unix 控制 socket 0600。全部 TCP 监听完成后发布健康状态。每 5 秒清理失效凭据,检查 sidecar 与运行中的代理 ws。最后一个 ws 停止约 30 秒后,持独占锁重查再停止 sidecar并退出;外部 docker stop 同样覆盖。网络保留供 generation 复用。sidecar 停止时 ws 断网;keeper 失效时 relay/网关失败,DIRECT 仍可用。下一次会话恢复组件,没有直连降级。
+keeper 用继承的 flock 保证单实例,Unix 控制 socket 0600。全部 TCP 监听完成后发布健康状态。每 5 秒清理失效凭据,检查 sidecar 与运行中的代理 ws。最后一个 ws 停止约 30 秒后,持独占锁重查再停止 sidecar并退出;外部 docker stop 同样覆盖。网络保留供后续容器复用。sidecar 停止时 ws 断网;keeper 失效时 relay/网关失败,DIRECT 仍可用。下一次会话恢复组件,没有直连降级。
 
 ## 5. 凭据网关
 

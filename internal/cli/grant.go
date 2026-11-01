@@ -229,7 +229,9 @@ func cmdGrantApply(args []string, stdout, stderr io.Writer) int {
 	if all {
 		return maintainAll("grant apply", "Apply grants to", yes, opts, stdout, stderr,
 			planApplyGrant,
-			func(root, profile string, o container.Options) int { return grantApply(root, profile, o, stdout, stderr) })
+			func(root, profile string, o container.Options) int {
+				return grantApply(root, profile, o, stdout, stderr)
+			})
 	}
 	root, _, entry, err := resolveManaged(pathArgs)
 	if err != nil {

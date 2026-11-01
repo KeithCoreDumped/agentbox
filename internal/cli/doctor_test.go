@@ -297,27 +297,27 @@ func TestDoctorImageMissingHintsPull(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("doctor exit = %d, want 0:\n%s", code, out.String())
 	}
-	if !strings.Contains(out.String(), "agentbox image pull") {
-		t.Fatalf("want pull hint:\n%s", out.String())
+	if !strings.Contains(out.String(), "pulled when a container is first created") || strings.Contains(out.String(), "image pull") {
+		t.Fatalf("want auto-pull note:\n%s", out.String())
 	}
 
-	// A managed workspace without a container cannot start: blocked,
-	// with the same conclusion status reports.
+	// A managed workspace without a container is not blocked: creation
+	// pulls the image. doctor and status reach the same conclusion.
 	root := t.TempDir()
 	if code := Run([]string{"manage", root}, &out, &errb); code != 0 {
 		t.Fatalf("manage exit = %d: %s", code, errb.String())
 	}
 	out.Reset()
-	if code := Run([]string{"doctor"}, &out, &errb); code != 1 {
-		t.Fatalf("doctor exit = %d, want 1:\n%s", code, out.String())
+	if code := Run([]string{"doctor"}, &out, &errb); code != 0 {
+		t.Fatalf("doctor exit = %d, want 0:\n%s", code, out.String())
 	}
-	want := "container not created and the image is not present locally or is incompatible; run `agentbox upgrade` to pull it"
+	want := "the image is pulled when the container is created"
 	if !strings.Contains(out.String(), want) {
 		t.Fatalf("want %q:\n%s", want, out.String())
 	}
 	var st bytes.Buffer
-	if code := Run([]string{"status", root}, &st, &errb); code != 1 || !strings.Contains(st.String(), want) {
-		t.Fatalf("status exit = %d, want 1 with %q:\n%s", code, want, st.String())
+	if code := Run([]string{"status", root}, &st, &errb); code != 0 || !strings.Contains(st.String(), want) || !strings.Contains(st.String(), "Container: not created") {
+		t.Fatalf("status exit = %d, want 0 with %q:\n%s", code, want, st.String())
 	}
 }
 
@@ -604,9 +604,20 @@ esac
 	if code := Run([]string{"status", "--details", root}, &out, &errb); code != 0 {
 		t.Fatalf("inspect exit = %d, stderr = %s", code, errb.String())
 	}
-	for _, want := range []string{canonical, "default", id, name, "running"} {
+	for _, want := range []string{canonical, id[:12], name, "running", "grant applied:"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("inspect output missing %q:\n%s", want, out.String())
+		}
+	}
+	// Identifier rules: 12-char IDs only, no profile, no digests.
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(line, "home subpath:") {
+			continue // a path, exempt from the 12-char rule
+		}
+		for _, bad := range []string{id, "profile", "home id", "digest"} {
+			if strings.Contains(line, bad) {
+				t.Errorf("inspect line shows %q: %s", bad, line)
+			}
 		}
 	}
 }
@@ -653,12 +664,15 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dockerDir)
+	if err := envstate.SeedActive(id, "cid123", name, 1); err != nil {
+		t.Fatal(err)
+	}
 
 	var out, errb bytes.Buffer
 	if code := Run([]string{"list"}, &out, &errb); code != 0 {
 		t.Fatalf("list exit = %d, stderr = %s", code, errb.String())
 	}
-	if !strings.Contains(out.String(), "stale") {
+	if !strings.Contains(out.String(), "image changed") {
 		t.Fatalf("want stale note for outdated image:\n%s", out.String())
 	}
 }
@@ -698,12 +712,15 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dockerDir)
+	if err := envstate.SeedActive(id, "cid123", name, 1); err != nil {
+		t.Fatal(err)
+	}
 
 	var out, errb bytes.Buffer
 	if code := Run([]string{"list"}, &out, &errb); code != 0 {
 		t.Fatalf("list exit = %d, stderr = %s", code, errb.String())
 	}
-	if !strings.Contains(out.String(), "stale") {
+	if !strings.Contains(out.String(), "image changed") {
 		t.Fatalf("same-tag digest change must mark stale:\n%s", out.String())
 	}
 }

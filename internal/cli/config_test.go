@@ -11,6 +11,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/prompt"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -79,10 +80,10 @@ func installFakeProxy(t *testing.T, f *fakeProxy) {
 // edit on the file instead of an editor.
 func fakeTerminal(t *testing.T, answer string, edit func(path string)) {
 	t.Helper()
-	oldI, oldIn, oldE := verbInteractive, verbStdin, runEditor
-	t.Cleanup(func() { verbInteractive, verbStdin, runEditor = oldI, oldIn, oldE })
+	oldI, oldE := verbInteractive, runEditor
+	t.Cleanup(func() { verbInteractive, runEditor = oldI, oldE })
 	verbInteractive = func() bool { return true }
-	verbStdin = strings.NewReader(answer)
+	t.Cleanup(prompt.SetAnswersForTest(answer))
 	runEditor = func(path string) error { edit(path); return nil }
 }
 
@@ -325,8 +326,8 @@ func TestHelpListsVerbsAlike(t *testing.T) {
 	var out bytes.Buffer
 	Run([]string{"help"}, &out, io.Discard)
 	for _, want := range []string{
-		"  agentbox config path|show|edit|check|apply\n",
-		"  agentbox grant path|show|edit|check|apply [PATH|--all]\n",
+		"  agentbox config path|show|edit|check|apply ",
+		"  agentbox grant path|show|edit|check|apply [PATH|--all] ",
 		"  agentbox proxy status|stop ",
 		"--proxy",
 	} {

@@ -102,7 +102,7 @@ func Run(role Role, argv []string) int {
 			return passthrough(name, argv, decision, cwd, cfgErr.Error())
 		}
 		id := recordError(name, argv, cwd, "reject", "managed", string(decision.Reason), decision.Workspace, "config", cfgErr.Error())
-		fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `agentbox config check`\ndetails: agentbox logs %s\n", cfgErr, id)
+		fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `agentbox config check`\ndetails: agentbox logs %s\n", cfgErr, shortExecID(id))
 		return exitConfig
 	}
 	decision = routing.Decide(name, argv[1:], os.Getenv, cwd, cfg.Routing.HostCommands[name], roots)
@@ -138,7 +138,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	// before provisioning anything when the requested one is missing.
 	if hostTool(name) == "" {
 		id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "provisioning", "host "+name+" not found")
-		fmt.Fprintf(os.Stderr, "Agentbox: host %s not found; managed sessions run the host installation\nhint: install %s on the host (on PATH after the Agentbox shim directory), then retry; run `agentbox doctor`\ndetails: agentbox logs %s\n", name, name, id)
+		fmt.Fprintf(os.Stderr, "Agentbox: host %s not found; managed sessions run the host installation\nhint: install %s on the host (on PATH after the Agentbox shim directory), then retry; run `agentbox doctor`\ndetails: agentbox logs %s\n", name, name, shortExecID(id))
 		return exitNotFound
 	}
 
@@ -153,7 +153,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	unlockSession, err := container.LockSession(id)
 	if err != nil {
 		logID := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "provisioning", err.Error())
-		fmt.Fprintf(os.Stderr, "Agentbox: %v\nhint: wait for maintenance to finish or run `agentbox status`\ndetails: agentbox logs %s\n", err, logID)
+		fmt.Fprintf(os.Stderr, "Agentbox: %v\nhint: wait for maintenance to finish or run `agentbox status`\ndetails: agentbox logs %s\n", err, shortExecID(logID))
 		return exitProvisioning
 	}
 	defer unlockSession()
@@ -164,7 +164,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	permission, permissionSource, err := grants.LoadPermission(root, profile)
 	if err != nil {
 		id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
-		fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `%s`\ndetails: agentbox logs %s\n", err, confighint.Grant, id)
+		fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `%s`\ndetails: agentbox logs %s\n", err, confighint.Grant, shortExecID(id))
 		return exitConfig
 	}
 	fullAccess := permission == grants.PermissionFull
@@ -182,7 +182,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		b, err := codexBridge(argv[1:], cfg, fullAccess)
 		if err != nil {
 			id := recordError(name, argv, cwd, "reject", d.Mode.String(), string(d.Reason), root, "config", err.Error())
-			fmt.Fprintf(os.Stderr, "Agentbox: cannot configure managed Codex session\ncause: %v\nhint: run `agentbox doctor`\ndetails: agentbox logs %s\n", err, id)
+			fmt.Fprintf(os.Stderr, "Agentbox: cannot configure managed Codex session\ncause: %v\nhint: run `agentbox doctor`\ndetails: agentbox logs %s\n", err, shortExecID(id))
 			return exitConfig
 		}
 		for _, w := range b.Warnings {
@@ -200,7 +200,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		b, err := grokbridge.Load(os.Getenv, cfg.Session.GrokConfig.Keys, fullAccess)
 		if err != nil {
 			id := recordError(name, argv, cwd, "reject", d.Mode.String(), string(d.Reason), root, "config", err.Error())
-			fmt.Fprintf(os.Stderr, "Agentbox: cannot configure managed Grok session\ncause: %v\nhint: run `agentbox doctor`\ndetails: agentbox logs %s\n", err, id)
+			fmt.Fprintf(os.Stderr, "Agentbox: cannot configure managed Grok session\ncause: %v\nhint: run `agentbox doctor`\ndetails: agentbox logs %s\n", err, shortExecID(id))
 			return exitConfig
 		}
 		configWarnings = append(configWarnings, b.ConfigWarnings...)
@@ -224,7 +224,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 				claudebridge.SettingsPath(os.Getenv), cfg.Session.ClaudeSettings.Keys)
 			if err != nil {
 				id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
-				fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: fix Claude settings and run `agentbox doctor`\ndetails: agentbox logs %s\n", err, id)
+				fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: fix Claude settings and run `agentbox doctor`\ndetails: agentbox logs %s\n", err, shortExecID(id))
 				return exitConfig
 			} else {
 				claudebridge.ApplyPermission(proj, fullAccess)
@@ -239,7 +239,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	var releaseExec func()
 	c, created, err := container.EnsureHeldRegister(root, profile, cfg.Image.Ref(), os.Stderr, func(c *container.Info) error {
 		var err error
-		releaseExec, err = session.LockExec(c.RunDir(), execID)
+		releaseExec, err = session.LockExecAs(c.RunDir(), execID, name)
 		return err
 	})
 	if releaseExec != nil {
@@ -254,7 +254,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		var proxyErr *container.ProxyConfigError
 		if errors.As(err, &grantErr) || errors.As(err, &proxyErr) {
 			id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
-			fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `%s`\ndetails: agentbox logs %s\n", err, confighint.Command(err), id)
+			fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `%s`\ndetails: agentbox logs %s\n", err, confighint.Command(err), shortExecID(id))
 			return exitConfig
 		}
 		logSession(sessionLog{
@@ -263,6 +263,10 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			warnings: configWarnings, skipped: skippedKeys, credSource: credSource,
 			permission: permission, permissionSource: permissionSource,
 		})
+		if errors.Is(err, container.ErrActiveMissing) {
+			fmt.Fprintf(os.Stderr, "agentbox: %v\n", err)
+			return exitProvisioning
+		}
 		fmt.Fprintf(os.Stderr,
 			"Agentbox: failed to start managed workspace container\nworkspace: %s\ncontainer: %s\ncause: %v\nhint: run `agentbox doctor`\n",
 			root, workspace.ContainerName(root, profile), err)
@@ -369,7 +373,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			}
 			cause := fmt.Sprintf("auxiliary file %s: %s", f.Host, reason)
 			id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", cause)
-			fmt.Fprintf(os.Stderr, "Agentbox: config error: %s\nhint: run `agentbox config check`\ndetails: agentbox logs %s\n", cause, id)
+			fmt.Fprintf(os.Stderr, "Agentbox: config error: %s\nhint: run `agentbox config check`\ndetails: agentbox logs %s\n", cause, shortExecID(id))
 			return exitConfig
 		}
 		if action != auxfiles.ActionInstall && f.Optional && warn == "" {
@@ -410,7 +414,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 				cause = "cannot stage Grok config projection"
 			}
 			id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "provisioning", cause)
-			fmt.Fprintf(os.Stderr, "Agentbox: cannot install Grok config projection: %s\nhint: run `agentbox upgrade`\ndetails: agentbox logs %s\n", cause, id)
+			fmt.Fprintf(os.Stderr, "Agentbox: cannot install Grok config projection: %s\nhint: run `agentbox upgrade`\ndetails: agentbox logs %s\n", cause, shortExecID(id))
 			return exitProvisioning
 		}
 		install = append(install, grokbridge.GuestFile())
@@ -518,7 +522,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		return exitProvisioning
 	}
 	if term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) && len(notices) > 0 {
-		fmt.Fprintf(os.Stderr, "agentbox: %d notices for this session (%s):\n", len(notices), execID)
+		fmt.Fprintf(os.Stderr, "agentbox: %d notices for this session (%s):\n", len(notices), shortExecID(execID))
 		for _, n := range notices {
 			fmt.Fprintf(os.Stderr, "  %-20s %s\n", n.Code, n.Message)
 		}
@@ -864,4 +868,13 @@ func childEnv(env []string, path string, depth int) []string {
 	}
 	out = append(out, "AGENTBOX_SHIM_DEPTH="+strconv.Itoa(depth+1))
 	return out
+}
+
+// shortExecID is the 12-char display form of an exec ID; `agentbox logs`
+// accepts it as a prefix.
+func shortExecID(id string) string {
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
 }

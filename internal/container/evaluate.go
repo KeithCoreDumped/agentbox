@@ -171,7 +171,7 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 		a.add(blocked, change+"; "+hint)
 	}
 
-	imageReady := false
+	imageReady, imageOld := false, false
 	if p, err := ImageAuxProtocol(image); err != nil {
 		if c != nil {
 			a.add(false, "target image is not present locally; run `agentbox upgrade` to pull it")
@@ -179,6 +179,7 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 	} else if p > auxfiles.ProtocolVersion {
 		a.add(true, "target image requires a newer Agentbox CLI; install a newer CLI")
 	} else if p < auxfiles.ProtocolVersion {
+		imageOld = true
 		if c != nil {
 			a.add(false, "target image helper is incompatible; run `agentbox upgrade` to pull a compatible image")
 		}
@@ -194,8 +195,10 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 	if c == nil {
 		if imageReady {
 			a.add(false, "container not created; it is created on the first claude/codex/grok or `agentbox exec` run")
+		} else if imageOld {
+			a.add(true, "container not created and the local image helper is incompatible; run `agentbox upgrade` to pull a current image")
 		} else {
-			a.add(true, "container not created and the image is not present locally or is incompatible; run `agentbox upgrade` to pull it")
+			a.add(false, "container not created; the image is pulled when the container is created on the first claude/codex/grok or `agentbox exec` run")
 		}
 		return a
 	}

@@ -142,7 +142,7 @@ func manifestForRetry(st *envstate.File, cached *release.Manifest) (*release.Man
 		return nil, err
 	}
 	if d != op.TargetManifestDigest {
-		return nil, fmt.Errorf("cached environment manifest %s does not match the in-progress upgrade (%s); refusing to use a later image update", d, op.TargetManifestDigest)
+		return nil, fmt.Errorf("cached environment manifest does not match the in-progress upgrade; refusing to use a later image update")
 	}
 	return cached, nil
 }

@@ -4,100 +4,26 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
 
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/prompt"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
-func cmdStatus(args []string, stdout, stderr io.Writer) int {
-	details := false
-	var paths []string
-	for _, a := range args {
-		if a == "--details" {
-			details = true
-		} else if strings.HasPrefix(a, "--") {
-			fmt.Fprintf(stderr, "Agentbox: unknown option %s\n", a)
-			return 2
-		} else {
-			paths = append(paths, a)
-		}
-	}
-	root, _, entry, err := resolveManaged(paths)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	cfg, err := config.Load()
-	if err != nil {
-		return configFailure(err, root, stderr)
-	}
-	a := container.Evaluate(root, entry.Profile, cfg.Image.Ref())
-	// Evaluate reads only local metadata; comparing the recorded host Python
-	// directory runs host uv, so status adds it here.
-	if a.Container != nil {
-		for _, f := range container.UVPythonFindings(*a.Container) {
-			a.Findings = append(a.Findings, f)
-			a.Blocked = a.Blocked || f.Blocked
-		}
-	}
-	if a.Unknown != "" {
-		fmt.Fprintf(stdout, "Workspace: %s\nEnvironment: unknown (%s)\n", root, a.Unknown)
-	} else {
-		fmt.Fprintf(stdout, "Workspace: %s\nEnvironment: %s -> %s\n", root, a.Applied, a.Target)
-	}
-	if a.Blocked {
-		fmt.Fprintln(stdout, "Status: blocked")
-	} else {
-		fmt.Fprintln(stdout, "Status: usable")
-	}
-	for _, f := range a.Findings {
-		fmt.Fprintln(stdout, "  "+f.Message)
-	}
-	if details {
-		if a.Container != nil {
-			p, _ := container.AppliedProtocol(*a.Container)
-			fmt.Fprintf(stdout, "Helper protocol: %d\n", p)
-		}
-		labels, _ := container.ImageLabels(cfg.Image.Ref())
-		fmt.Fprintf(stdout, "CLI commit: %s\nImage commit: %s\n", version, labels[container.LabelCommit])
-		if a.State != nil {
-			fmt.Fprintf(stdout, "State schema: %d\n", a.State.SchemaVersion)
-			if g, ok := a.State.Active(); ok {
-				saved := "none (created from the base image)"
-				if g.SnapshotImageID != "" {
-					saved = container.SnapshotTag(a.State.ContainerID)
-					if a.Container != nil {
-						saved = container.SnapshotTag(a.Container.WorkspaceID())
-					}
-				}
-				fmt.Fprintf(stdout, "Container: %s, e%d-r%d, saved changes %s\n", g.Name, g.CompatEpoch, g.Revision, saved)
-			}
-		}
-		if a.Container != nil {
-			for _, m := range a.Container.LiveMounts() {
-				fmt.Fprintf(stdout, "Mount: %s -> %s (%s, %s)\n", m.Source, m.Destination, m.Type, m.Mode)
-			}
-		}
-		cmdInspect(paths, stdout, stderr)
-	}
-	if a.Blocked {
-		return 1
-	}
-	return 0
-}
-
 // maintenanceOptions answers confirmations with --yes, or asks on the
-// terminal when both stdin and stderr are terminals. Otherwise a needed
-// confirmation fails with exit 2 (plan 261102-cli-workspace-unit §4).
+// terminal (prompt.Interactive). Otherwise a needed confirmation fails
+// with exit 2 (plan 261102-cli-workspace-unit §4).
 func maintenanceOptions(yes bool, stderr io.Writer) container.Options {
 	o := container.Options{Yes: yes}
-	if !yes && isTerminal(os.Stdin) && isTerminal(stderr) {
-		o.Confirm = container.PromptConfirm(os.Stdin, stderr)
+	if !yes && prompt.Interactive() {
+		o.Confirm = func(p container.Prompt) (bool, error) {
+			fmt.Fprint(stderr, p.Text())
+			return prompt.Ask(stderr, p.Question), nil
+		}
 	}
 	return o
 }
@@ -185,7 +111,9 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 	}
 	return maintainAll("upgrade", "Upgrade", yes, opts, stdout, stderr,
 		func(r, profile string) (*container.Plan, error) { return container.PlanUpgrade(r, profile, ref) },
-		func(r, profile string, o container.Options) int { return upgradeOne(r, profile, ref, o, stdout, stderr) })
+		func(r, profile string, o container.Options) int {
+			return upgradeOne(r, profile, ref, o, stdout, stderr)
+		})
 }
 
 // maintainAll runs a maintenance command on every managed workspace: it

@@ -79,11 +79,19 @@ func Exec(c container.Info, execID, cwd string, argv, environ []string, wl confi
 func ExecHeld(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvPassthrough, extraEnv []string) (int, error) {
 	return execSession(c, execID, cwd, argv, environ, wl, extraEnv, true)
 }
-func LockExec(runDir, id string) (func(), error) {
+func LockExec(runDir, id string) (func(), error) { return LockExecAs(runDir, id, "") }
+
+// LockExecAs is LockExec recording the CLI name in the lock file, so
+// commands refused by an active session can list it (CLI, exec ID and
+// start time from the file's mtime).
+func LockExecAs(runDir, id, cli string) (func(), error) {
 	path := filepath.Join(paths.RunExecDir(runDir), id+".lock")
 	unlock, e := fslock.Lock(path)
 	if e != nil {
 		return nil, e
+	}
+	if cli != "" {
+		_ = os.WriteFile(path, []byte(cli+"\n"), 0o600)
 	}
 	return func() { _ = unlock(); _ = os.Remove(path) }, nil
 }

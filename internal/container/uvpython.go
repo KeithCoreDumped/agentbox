@@ -94,7 +94,7 @@ func validUVPythonCandidate(c Info, o *createOpts) error {
 
 // recordedUVPythonMount is the label-recorded mount. Expected mounts use it,
 // not the host's current value, so a changed `uv python dir` never triggers
-// an implicit recreate; status and doctor suggest --rebuild instead.
+// an implicit container replacement; status and doctor suggest `agentbox grant apply` instead.
 func recordedUVPythonMount(c *Info) []LiveMount {
 	if c == nil || c.Labels[uvcache.Label] != "true" || c.Labels[uvcache.PythonLabel] == "" {
 		return nil

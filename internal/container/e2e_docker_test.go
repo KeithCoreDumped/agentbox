@@ -458,7 +458,7 @@ func (e *e2eEnv) agentbox() (root string) {
 		// Force-remove everything labelled for this test workspace, even
 		// when a failed test left a journal that RemoveWorkspace refuses.
 		id := workspace.ID(root, "default")
-		_ = RemoveWorkspace(root, "default", io.Discard)
+		_ = RemoveWorkspace(workspace.ID(root, "default"), io.Discard, nil)
 		if infos, err := ListWorkspace(id); err == nil {
 			for _, c := range infos {
 				_, _ = runDocker("rm", "-f", c.ID)

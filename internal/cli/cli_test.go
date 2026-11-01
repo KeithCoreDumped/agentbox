@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
@@ -55,13 +56,18 @@ func TestManageUnmanageList(t *testing.T) {
 	if code := Run([]string{"list"}, &out, &errb); code != 0 {
 		t.Fatalf("list exit = %d", code)
 	}
-	if !strings.Contains(out.String(), canonical) || !strings.Contains(out.String(), "default") {
+	id := workspace.ID(canonical, workspace.DefaultProfile)
+	if !strings.Contains(out.String(), canonical) || !strings.Contains(out.String(), id[:12]) || !strings.Contains(out.String(), "not created") ||
+		strings.Contains(out.String(), "default") || strings.Contains(out.String(), id) {
 		t.Fatalf("list output = %q", out.String())
 	}
 
 	out.Reset()
-	if code := Run([]string{"unmanage", dir}, &out, &errb); code != 0 {
+	if code := Run([]string{"unmanage", dir, "--yes"}, &out, &errb); code != 0 {
 		t.Fatalf("unmanage exit = %d, stderr = %s", code, errb.String())
+	}
+	if _, err := os.Stat(grants.FilePath(canonical, workspace.DefaultProfile)); !os.IsNotExist(err) {
+		t.Fatalf("unmanage kept the grant file: %v", err)
 	}
 	errb.Reset()
 	if code := Run([]string{"unmanage", dir}, &out, &errb); code != 1 {
@@ -217,7 +223,7 @@ esac
 	}
 }
 
-func TestListShowsEveryGenerationWithCorrectActiveID(t *testing.T) {
+func TestListShowsOneRowPerWorkspace(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	root, err := workspace.Canonicalize(t.TempDir())
@@ -248,9 +254,9 @@ func TestListShowsEveryGenerationWithCorrectActiveID(t *testing.T) {
 	if code := Run([]string{"list"}, &out, &errb); code != 0 {
 		t.Fatalf("list = %d: %s", code, errb.String())
 	}
+	// One row per workspace; the retained generation is a pending item.
 	rows := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(rows) != 3 || !strings.Contains(rows[1], n1) || !strings.Contains(rows[1], "stale") || strings.Contains(rows[1], "active") ||
-		!strings.Contains(rows[2], n2) || !strings.Contains(rows[2], "active") {
+	if len(rows) != 2 || !strings.Contains(rows[1], "stopped") || !strings.Contains(rows[1], "1 old containers") || !strings.Contains(rows[1], id[:12]) {
 		t.Fatalf("list rows: %q", rows)
 	}
 }
@@ -293,17 +299,16 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dockerDir)
+	if err := envstate.SeedActive(id, "cid123", name, 1); err != nil {
+		t.Fatal(err)
+	}
 
 	var out, errb bytes.Buffer
 	if code := Run([]string{"list"}, &out, &errb); code != 0 {
 		t.Fatalf("list exit = %d, stderr = %s", code, errb.String())
 	}
-	if !strings.Contains(out.String(), "stale-grant") {
-		t.Fatalf("grant digest mismatch must mark stale-grant:\n%s", out.String())
-	}
-	// The stub reports no Config.Hostname, as for a pre-hostname container.
-	if !strings.Contains(out.String(), "stale-hostname") {
-		t.Fatalf("missing derived hostname must mark stale-hostname:\n%s", out.String())
+	if !strings.Contains(out.String(), "grant not applied (agentbox grant apply)") || !strings.Contains(out.String(), "running") {
+		t.Fatalf("grant digest mismatch must point at grant apply:\n%s", out.String())
 	}
 }
 
@@ -356,10 +361,9 @@ func TestInspectShowsHomeLayout(t *testing.T) {
 		t.Fatalf("inspect exit = %d, stderr = %s", code, errb.String())
 	}
 	for _, want := range []string{
-		"home layout:", "shared-volume-subpath-v1",
+		"container:",
 		"home volume:", "agentbox-homes-v1",
 		"home subpath:", "homes/" + id + "/home",
-		"docker volume prune",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("inspect output missing %q:\n%s", want, out.String())
@@ -367,21 +371,11 @@ func TestInspectShowsHomeLayout(t *testing.T) {
 	}
 }
 
-func TestHomeUsage(t *testing.T) {
-	var out, errb bytes.Buffer
-	if code := Run([]string{"home"}, &out, &errb); code != 2 {
-		t.Fatalf("exit = %d", code)
-	}
-	if !strings.Contains(errb.String(), "home export") {
-		t.Fatalf("stderr = %q", errb.String())
-	}
-}
-
-func TestHomeTarStreamsRefuseTerminal(t *testing.T) {
+func TestArchiveStreamsRefuseTerminal(t *testing.T) {
 	old := isTerminal
 	isTerminal = func(any) bool { return true }
 	t.Cleanup(func() { isTerminal = old })
-	for _, args := range [][]string{{"home", "backup"}, {"home", "export"}, {"home", "restore"}, {"home", "import"}} {
+	for _, args := range [][]string{{"export", "--all"}, {"export"}, {"import"}, {"import", "--replace"}} {
 		var out, errb bytes.Buffer
 		if code := Run(args, &out, &errb); code != 2 || out.Len() != 0 || !strings.Contains(errb.String(), "refusing to") {
 			t.Fatalf("%v: exit=%d stdout=%q stderr=%q", args, code, out.String(), errb.String())
@@ -411,11 +405,14 @@ func TestInspectShowsGrant(t *testing.T) {
 	for _, want := range []string{
 		"grant file:", grantPath,
 		"grant present:", "no",
-		"current digest:", grants.EmptyDigest(),
+		"expected GPU:",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("inspect output missing %q:\n%s", want, out.String())
 		}
+	}
+	if strings.Contains(out.String(), grants.EmptyDigest()) {
+		t.Errorf("inspect output shows the grant digest:\n%s", out.String())
 	}
 }
 
@@ -520,8 +517,15 @@ exit 0
 	t.Setenv("PATH", dockerDir)
 
 	var out, errb bytes.Buffer
-	if code := Run([]string{"start", root}, &out, &errb); code != 0 {
-		t.Fatalf("start exit = %d, stderr = %s", code, errb.String())
+	if _, _, err := container.StartWorkspace(canonical, workspace.DefaultProfile, config.Default().Image.Ref(), &errb); err != nil {
+		t.Fatalf("create: %v, stderr = %s", err, errb.String())
+	}
+	// First creation reports each step on the progress stream (plan
+	// 261102-cli-workspace-unit §3.2).
+	for _, want := range []string{"agentbox: creating container " + name + " for " + canonical, "agentbox: applying grant (none): 0 mounts, gpu off", "agentbox: container ready ("} {
+		if !strings.Contains(errb.String(), want) {
+			t.Fatalf("progress missing %q:\n%s", want, errb.String())
+		}
 	}
 	out.Reset()
 	errb.Reset()
@@ -648,7 +652,8 @@ func TestStatusCLIActiveMissing(t *testing.T) {
 		t.Fatalf("status exit = %d, stdout = %s, stderr = %s", code, out.String(), errb.String())
 	}
 	if !strings.Contains(out.String(), "Environment: unknown (container is missing)\n") ||
-		strings.Contains(out.String(), "->") || !strings.Contains(out.String(), "agentbox reset") {
+		strings.Contains(out.String(), "->") || !strings.Contains(out.String(), "Run `agentbox reset` to create a new container.") ||
+		!strings.Contains(out.String(), "was removed outside Agentbox; its writable-layer changes are lost.") {
 		t.Fatalf("status = %q", out.String())
 	}
 }

@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -510,75 +508,12 @@ func clearMissingActive(id string, st *envstate.File, progress io.Writer) error 
 	return nil
 }
 
-// RemoveWorkspace removes every container of the workspace (including
-// containers from earlier Agentbox versions), their run directories, the
-// workspace's saved-change images and its environment state. HOME, the
-// grant file and the registry entry are not touched. It takes the
-// maintenance and provisioning locks and refuses while a session is active
-// or a maintenance operation is unfinished.
-func RemoveWorkspace(root, profile string, progress io.Writer) error {
+// RemoveActive is RemoveWorkspace followed by the HOME retention notice.
+func RemoveActive(root, profile string, progress io.Writer) error {
 	if profile == "" {
 		profile = workspace.DefaultProfile
 	}
-	id := workspace.ID(root, profile)
-	unlockM, err := LockExclusive(id)
-	if err != nil {
-		return err
-	}
-	defer unlockM()
-	unlockP, err := lockProvision(id)
-	if err != nil {
-		return err
-	}
-	defer unlockP()
-	if err := CheckWritable(id); err != nil {
-		return err
-	}
-	st, err := envstate.Load(id)
-	if err != nil {
-		return err
-	}
-	if st != nil && st.Operation != nil {
-		return pendingOperationError(st)
-	}
-	infos, err := ListWorkspace(id)
-	if err != nil {
-		return err
-	}
-	sort.Slice(infos, func(i, j int) bool { return infos[i].Name < infos[j].Name })
-	if _, err := Find(id); errors.Is(err, ErrActiveMissing) {
-		fmt.Fprintln(progress, "agentbox: the container was removed outside Agentbox; clearing workspace state")
-	}
-	for _, c := range infos {
-		if held, err := heldExecLocks(c); err != nil {
-			return err
-		} else if len(held) > 0 {
-			return ErrActiveExec
-		}
-	}
-	for _, c := range infos {
-		if err := Remove(c.ID); err != nil && !noSuchContainer(err) {
-			return err
-		}
-		fmt.Fprintf(progress, "agentbox: removed container %s\n", c.Name)
-		removeRunDir(c.RunDir(), "", progress)
-	}
-	if st != nil {
-		for _, g := range st.Generations {
-			removeRunDir(legacyRunDir(g), "", progress)
-		}
-	}
-	_ = os.Remove(paths.WorkspaceRunRoot(id[:12]))
-	if err := envstate.Remove(id); err != nil {
-		return err
-	}
-	pruneWorkspaceSnapshots(id, progress)
-	return nil
-}
-
-// RemoveActive is RemoveWorkspace followed by the HOME retention notice.
-func RemoveActive(root, profile string, progress io.Writer) error {
-	if err := RemoveWorkspace(root, profile, progress); err != nil {
+	if err := RemoveWorkspace(workspace.ID(root, profile), progress, nil); err != nil {
 		return err
 	}
 	fmt.Fprintf(progress, "agentbox: CLI history is kept in %s; %s\n", homes.VolumeName, homes.PruneWarning)

@@ -1,10 +1,7 @@
 package container
 
 import (
-	"bufio"
 	"errors"
-	"fmt"
-	"io"
 	"strings"
 )
 
@@ -82,27 +79,6 @@ func (o Options) confirm(p Prompt) error {
 		return ErrDeclined
 	}
 	return nil
-}
-
-// PromptConfirm returns a ConfirmFunc that writes the prompt to out and
-// reads one answer line from in. Only "y" and "yes" (any case) accept;
-// EOF and anything else decline.
-func PromptConfirm(in io.Reader, out io.Writer) ConfirmFunc {
-	r := bufio.NewReader(in)
-	return func(p Prompt) (bool, error) {
-		fmt.Fprint(out, p.Text())
-		fmt.Fprintf(out, "%s [y/N] ", p.Question)
-		line, err := r.ReadString('\n')
-		if err != nil && line == "" {
-			fmt.Fprintln(out)
-			return false, nil
-		}
-		switch strings.ToLower(strings.TrimSpace(line)) {
-		case "y", "yes":
-			return true, nil
-		}
-		return false, nil
-	}
 }
 
 // AcceptKeys returns a ConfirmFunc that accepts prompts whose Key is in

@@ -36,7 +36,7 @@ func cmdSetup(args []string, stdout, stderr io.Writer) int {
 	if dirIndex(os.Getenv("PATH"), paths.ShimDir()) < 0 {
 		fmt.Fprintf(stdout, "Add %s early in your login-shell PATH.\n", paths.ShimDir())
 	}
-	fmt.Fprintln(stdout, "Next: agentbox image pull && agentbox doctor")
+	fmt.Fprintln(stdout, "Next: agentbox doctor, then agentbox manage PATH")
 	return 0
 }
 

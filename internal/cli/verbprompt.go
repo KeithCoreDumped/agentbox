@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -10,30 +9,22 @@ import (
 	"strings"
 
 	"golang.org/x/term"
+
+	"github.com/KeithCoreDumped/agentbox/internal/prompt"
 )
 
-// Local interaction helpers for `config edit` and `grant edit`. The shared
-// prompt package of the workspace-unit plan replaces them at merge.
+// Editor helpers for `config edit` and `grant edit`.
 
-// verbInteractive reports whether stdin and stdout are terminals; tests
-// replace it.
+// verbInteractive reports whether stdin and stdout are terminals, which
+// the editor needs; tests replace it.
 var verbInteractive = func() bool {
 	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 }
 
-// verbStdin is the prompt input; tests replace it.
-var verbStdin io.Reader = os.Stdin
-
-// confirmVerb asks question with a [y/N] suffix on stderr. Only y or yes
-// (any case) confirms; EOF and anything else decline.
+// confirmVerb asks question with a [y/N] suffix on stderr (plan
+// 261102-cli-workspace-unit §4). Edit has already required a terminal.
 func confirmVerb(question string, stderr io.Writer) bool {
-	fmt.Fprintf(stderr, "%s [y/N] ", question)
-	line, _ := bufio.NewReader(verbStdin).ReadString('\n')
-	switch strings.ToLower(strings.TrimSpace(line)) {
-	case "y", "yes":
-		return true
-	}
-	return false
+	return prompt.Ask(stderr, question)
 }
 
 // editorCommand picks $EDITOR, then $VISUAL, then vi.

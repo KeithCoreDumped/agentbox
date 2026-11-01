@@ -52,6 +52,14 @@ func LegacyVolumeName(profile string) string {
 
 var idRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// ShortID is the 12-char display form of a workspace ID.
+func ShortID(id string) string {
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
+}
+
 // ValidID reports whether s is a full workspace identity hash.
 func ValidID(s string) bool { return idRe.MatchString(s) }
 
@@ -218,10 +226,10 @@ func ContainerNotes(layout, volume, homeID, workspaceID string) []string {
 	return nil
 }
 
-// PruneWarning is printed by rm/unmanage/doctor: docker volume prune
-// --all can delete the named volume after the last container reference
-// disappears, taking every workspace HOME with it.
-const PruneWarning = "docker volume prune --all can delete " + VolumeName + " after the last container is removed, including every workspace's CLI history; export with `agentbox home export` or `agentbox home backup` before pruning"
+// PruneWarning is printed by the unmanage confirmation and doctor:
+// docker volume prune --all can delete the named volume after the last
+// container reference disappears, taking every workspace HOME with it.
+const PruneWarning = "docker volume prune --all can delete " + VolumeName + " after the last container is removed, including every workspace's CLI history; back up with `agentbox export` or `agentbox export --all` before pruning"
 
 // MinDockerVersion is the first Engine release with volume-subpath
 // (Docker Engine 26.1).

@@ -38,7 +38,7 @@ func TestFindReportsActiveMissing(t *testing.T) {
 	_, id, c := unifiedFixture(t)
 	removeExternally(t, c.ID)
 	_, err := Find(id)
-	if !errors.Is(err, ErrActiveMissing) || !strings.Contains(err.Error(), "agentbox reset") || !strings.Contains(err.Error(), c.Name) {
+	if !errors.Is(err, ErrActiveMissing) || !strings.Contains(err.Error(), "agentbox reset") || !strings.Contains(err.Error(), "was removed outside Agentbox; its writable-layer changes are lost") {
 		t.Fatalf("Find = %v", err)
 	}
 	if err := CheckWritable(id); err != nil {

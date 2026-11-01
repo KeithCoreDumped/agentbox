@@ -83,24 +83,28 @@ func TestUnifiedAllContinuesAfterFailure(t *testing.T) {
 	}
 }
 func TestUnifiedRetiredCommandsAreRemoved(t *testing.T) {
-	for _, args := range [][]string{{"inspect"}, {"recreate"}, {"container", "remove"}, {"image", "update"}} {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	for _, args := range [][]string{{"inspect"}, {"recreate"}, {"container", "remove"}, {"image", "update"},
+		{"rm"}, {"start"}, {"home", "list"}, {"home", "export"}, {"home", "backup"}, {"home", "restore"}, {"home", "rm"}, {"home", "import"}, {"image", "pull"}} {
 		var out bytes.Buffer
-		if code := Run(args, &out, &out); code == 0 {
-			t.Fatalf("retired command accepted: %v", args)
+		if code := Run(args, &out, &out); code != 2 || !strings.Contains(out.String(), "unknown command") {
+			t.Fatalf("retired command %v: exit %d %s", args, code, out.String())
 		}
 	}
 	var out bytes.Buffer
 	Run([]string{"help"}, &out, &out)
-	for _, name := range []string{"agentbox inspect", "agentbox recreate", "agentbox container remove", "pull|update", "--retry"} {
+	for _, name := range []string{"agentbox inspect", "agentbox recreate", "agentbox container remove", "pull|update", "--retry",
+		"agentbox rm", "agentbox start", "agentbox home", "image pull", "rollback", "prune", "init", "--rebuild", "--allow-shadow", "--overwrite-components", "proxy check", "restart"} {
 		if strings.Contains(out.String(), name) {
 			t.Fatalf("retired help %s", name)
 		}
 	}
 }
 
-// A container removed outside Agentbox leaves state that `rm` clears;
-// `unmanage` points there instead of touching state itself.
-func TestRmClearsStateOfExternallyRemovedContainer(t *testing.T) {
+// A container removed outside Agentbox: status points at reset (plan
+// 261102-cli-workspace-unit §3.3) and unmanage clears the leftover state.
+func TestExternallyRemovedContainerPointsToReset(t *testing.T) {
 	setupDoctor(t, "2.0.5", "2.0.5", false)
 	file := mustLookPath(t, "docker")
 	body, _ := os.ReadFile(file)
@@ -116,27 +120,23 @@ func TestRmClearsStateOfExternallyRemovedContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out, errb bytes.Buffer
-	if code := Run([]string{"status", root}, &out, &errb); code != 1 || !strings.Contains(out.String(), "Run `agentbox reset`") {
+	if code := Run([]string{"status", root}, &out, &errb); code != 1 || !strings.Contains(out.String(), "container ws-g1 was removed outside Agentbox") || !strings.Contains(out.String(), "agentbox reset") {
 		t.Fatalf("status exit %d:\n%s%s", code, out.String(), errb.String())
 	}
 	out.Reset()
 	errb.Reset()
-	if code := Run([]string{"unmanage", root}, &out, &errb); code != 0 || !strings.Contains(errb.String(), "agentbox rm") {
-		t.Fatalf("unmanage exit %d:\n%s", code, errb.String())
+	if code := Run([]string{"list"}, &out, &errb); code != 0 || !strings.Contains(out.String(), "container missing (agentbox reset)") {
+		t.Fatalf("list exit %d:\n%s%s", code, out.String(), errb.String())
 	}
-	if st, _ := envstate.Load(id); st == nil {
-		t.Fatal("unmanage removed environment state")
-	}
-	workspace.Manage(root, "default")
 	out.Reset()
 	errb.Reset()
-	if code := Run([]string{"rm", root}, &out, &errb); code != 0 {
-		t.Fatalf("rm exit %d:\n%s%s", code, out.String(), errb.String())
+	if code := Run([]string{"unmanage", root, "--yes"}, &out, &errb); code != 0 {
+		t.Fatalf("unmanage exit %d:\n%s%s", code, out.String(), errb.String())
 	}
 	if st, err := envstate.Load(id); err != nil || st != nil {
 		t.Fatalf("state not cleared: %+v %v", st, err)
 	}
-	if !strings.Contains(errb.String(), "removed outside Agentbox") {
-		t.Fatalf("rm stderr:\n%s", errb.String())
+	if entries, _ := workspace.Entries(); len(entries) != 0 {
+		t.Fatalf("registry kept: %v", entries)
 	}
 }

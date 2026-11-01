@@ -75,21 +75,19 @@ def main():
     def docker(*args, **kwargs):
         return run(["docker", *args], **kwargs)
 
-    cid = home_id = None
+    cid = workspace_id = None
     volume_existed = docker("volume", "inspect", "agentbox-homes-v1", check=False).returncode == 0
     try:
-        # A versioned image needs its env manifest in the isolated state for upgrade.
-        ab("image", "pull")
         ab("manage", ws)
         grants = list((config / "workspaces").glob("*.toml"))
         assert len(grants) == 1
         grants[0].write_text("workspace = " + json.dumps(str(ws)) + "\nconda = true\n")
-        ab("start", ws)
+        ab("exec", ws, "--", "true")
         ids = docker("ps", "-aq", "--filter", "label=agentbox.workspace=" + str(ws)).stdout.decode().split()
         assert len(ids) == 1
         cid = ids[0]
         info = json.loads(docker("inspect", cid).stdout)[0]
-        home_id = info["Config"]["Labels"]["agentbox.home-id"]
+        workspace_id = info["Config"]["Labels"]["agentbox.workspace-id"]
         recorded = json.loads(info["Config"]["Labels"]["agentbox.conda"])
         assert recorded["Prefix"] == str(prefix)
         assert "CONDARC=/run/agentbox/config/condarc" in info["Config"]["Env"]
@@ -122,7 +120,7 @@ def main():
         # the generated file without changing the container identity.
         with (home / ".condarc").open("a") as f:
             f.write("\n# acceptance refresh\n")
-        runtime = base / "state/agentbox/run" / info["Name"].lstrip("/")
+        runtime = Path(next(m["Source"] for m in info["Mounts"] if m["Destination"] == "/run/agentbox"))
         generated = runtime / "config/condarc"
         generated.write_text("invalid: fixture\n")
         run([shim / "claude", "--print", "fixture"], execution_env=minimal)
@@ -132,15 +130,16 @@ def main():
         assert shown["pkgs_dirs"][0] == str(home / ".cache/agentbox/conda-pkgs")
         print("CONDA_MANAGED_CONFIG_REPAIR_WITHOUT_RECREATE=PASS")
         ab("stop", ws)
-        ab("start", ws, execution_env=minimal)
+        ab("exec", ws, "--", "true", execution_env=minimal)
         guest("sh", "-c", 'test -e "$HOME/.conda/envs/acceptance/lib/libz.so"')
         print("CONDA_MANAGED_STOP_START_HOME_RETENTION=PASS")
 
-        # Grant revocation follows the normal explicit environment upgrade.
-        # Retained old generations remain stopped and are removed in cleanup.
+        # Grant revocation is applied with grant apply: a new container keeps
+        # the writable layer and the old container is removed.
         grants[0].write_text("workspace = " + json.dumps(str(ws)) + "\nconda = false\n")
-        ab("upgrade", ws, execution_env=minimal)
-        active = docker("ps", "-q", "--filter", "label=agentbox.workspace=" + str(ws)).stdout.decode().split()
+        ab("grant", "apply", ws, execution_env=minimal)
+        ab("exec", ws, "--", "true", execution_env=minimal)
+        active = docker("ps", "-aq", "--filter", "label=agentbox.workspace=" + str(ws)).stdout.decode().split()
         assert len(active) == 1 and active[0] != cid
         cid = active[0]
         revoked = json.loads(docker("inspect", cid).stdout)[0]
@@ -148,8 +147,12 @@ def main():
         assert not any(v.startswith("CONDARC=") for v in revoked["Config"]["Env"])
         assert not any(m["Source"] == str(prefix) for m in revoked["Mounts"])
         guest("sh", "-c", 'if command -v conda; then exit 1; fi; test -e "$HOME/.conda/envs/acceptance/lib/libz.so"')
-        print("CONDA_GRANT_REVOKE_NEW_GENERATION_HOME_RETENTION=PASS")
+        print("CONDA_GRANT_REVOKE_NEW_CONTAINER_HOME_RETENTION=PASS")
     finally:
+        # unmanage removes this workspace's container, snapshot, grant, state,
+        # run directories and (with --delete-home) HOME; the direct cleanup
+        # below only handles leftovers after a failed or blocked unmanage.
+        unmanaged = ab("unmanage", ws, "--yes", "--delete-home", check=False).returncode == 0
         ids = docker("ps", "-aq", "--filter", "label=agentbox.workspace=" + str(ws), check=False).stdout.decode().split()
         for item in ids:
             docker("rm", "-f", item, check=False)
@@ -157,14 +160,16 @@ def main():
                            "--filter", "label=agentbox.workspace=" + str(ws), check=False).stdout.decode().split()
         for image in snapshots:
             docker("image", "rm", image, check=False)
-        # Containers were removed directly, so the isolated state still points at
-        # the deleted active container and `home rm` would refuse; drop it first.
-        shutil.rmtree(base / "state", ignore_errors=True)
-        home_removed = not home_id or ab("home", "rm", "--id", home_id, "--yes", check=False).returncode == 0
+        home_removed = True
+        if not unmanaged and workspace_id:
+            # Containers were removed directly, so the isolated state may still
+            # point at a deleted container; drop it and remove the HOME by ID.
+            shutil.rmtree(base / "state", ignore_errors=True)
+            home_removed = ab("unmanage", "--id", workspace_id, "--yes", "--delete-home", check=False).returncode == 0
         if not volume_existed:
             docker("volume", "rm", "agentbox-homes-v1", check=False)
         shutil.rmtree(base)
-        print("CLEANUP=" + ("PASS" if home_removed else "FAIL isolated HOME " + home_id + " remains"))
+        print("CLEANUP=" + ("PASS" if home_removed else "FAIL isolated HOME " + workspace_id[:12] + " remains"))
 
 
 if __name__ == "__main__":

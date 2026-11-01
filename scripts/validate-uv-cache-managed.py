@@ -158,8 +158,10 @@ def main():
     def current(ws):
         values = [json.loads(docker('inspect', cid).stdout)[0] for cid in ids(ws)]
         for info in values:
-            homes.add(info['Config']['Labels']['agentbox.home-id'])
-        return max(values, key=lambda v: int(v['Config']['Labels']['agentbox.generation']))
+            homes.add(info['Config']['Labels']['agentbox.workspace-id'])
+        # Maintenance removes the old container, so a workspace has exactly one.
+        require(len(values) == 1, 'expected exactly one container for '+str(ws))
+        return values[0]
 
     def guest(cid, *argv, check=True):
         return docker('exec', '-e', 'RAYON_NUM_THREADS=2', '-e', 'TOKIO_WORKER_THREADS=2',
@@ -274,18 +276,18 @@ def main():
 
         wa, wb = workspaces
         ab(wa, 'manage', wa)
-        ab(wa, 'start', wa)
+        ab(wa, 'exec', wa, '--', 'true')
         old = current(wa)
         check('ungranted_container_unchanged', not old['Config']['Labels'].get('agentbox.uv') and
               not any(m['Destination'] == GUEST.rsplit('/', 1)[0] for m in old['Mounts']))
         grant(wa, True)
-        ab(wa, 'upgrade', wa)
+        ab(wa, 'grant', 'apply', wa)
         ia = current(wa)
         ca = ia['Id']
-        check('grant_upgrade_recreates', ca != old['Id'] and ia['Config']['Labels']['agentbox.uv'] == 'true')
+        check('grant_apply_replaces_container', ca != old['Id'] and ia['Config']['Labels']['agentbox.uv'] == 'true')
         ab(wb, 'manage', wb)
         grant(wb, True)
-        ab(wb, 'start', wb)
+        ab(wb, 'exec', wb, '--', 'true')
         ib = current(wb)
         cb = ib['Id']
         check('new_granted_container', ib['Config']['Labels']['agentbox.uv'] == 'true')
@@ -501,7 +503,7 @@ def main():
         fuse_wrapper.symlink_to(fuse_bin)
         managed(wa)
         grant(wa, False)
-        ab(wa, 'upgrade', wa)
+        ab(wa, 'grant', 'apply', wa)
         revoked = current(wa)
         check('revocation_clears_snapshot_label_and_mount', not revoked['Config']['Labels'].get('agentbox.uv') and
               not any(m['Destination'] == GUEST.rsplit('/', 1)[0] for m in revoked['Mounts']))
@@ -554,15 +556,20 @@ def main():
                         require(identity.get('workspaceId') == entry['id'] and
                                 identity.get('profile') == 'default', 'isolated HOME identity mismatch')
                         homes.add(entry['id'])
+                # unmanage removes each workspace's containers, snapshot, state
+                # and HOME; the direct cleanup below only handles leftovers after
+                # a failed or blocked unmanage.
+                for ws in workspaces:
+                    ab(ws, 'unmanage', ws, '--yes', '--delete-home', check=False)
                 for ws in workspaces:
                     snapshots.update(docker('image', 'ls', '-aq', '--filter', 'label=io.agentbox.snapshot=true', '--filter', 'label=agentbox.workspace='+str(ws)).stdout.split())
                     for cid in ids(ws):
                         info = json.loads(docker('inspect', cid).stdout)[0]
-                        homes.add(info['Config']['Labels']['agentbox.home-id'])
+                        homes.add(info['Config']['Labels']['agentbox.workspace-id'])
                         if docker('rm', '-f', cid, check=False).returncode:
                             errors.append('container '+cid)
-                # The original envstate still references removed containers;
-                # use fresh isolated state for the formal, reference-checked rm.
+                # The original envstate may still reference removed containers;
+                # use fresh isolated state to remove HOME-only leftovers by ID.
                 cleanup = base/'cleanup'
                 for sub in ('home', 'state', 'cache', 'data', 'config/agentbox'):
                     (cleanup/sub).mkdir(parents=True, exist_ok=True)
@@ -570,10 +577,11 @@ def main():
                 env.update(HOME=str(cleanup/'home'), XDG_STATE_HOME=str(cleanup/'state'),
                            XDG_CONFIG_HOME=str(cleanup/'config'), XDG_CACHE_HOME=str(cleanup/'cache'),
                            XDG_DATA_HOME=str(cleanup/'data'))
-                for home_id in homes:
-                    removed = ab(workspaces[0], 'home', 'rm', '--id', home_id, '--yes', check=False)
+                remaining = homes & {entry['id'] for entry in home_entries()}
+                for home_id in remaining:
+                    removed = ab(workspaces[0], 'unmanage', '--id', home_id, '--yes', '--delete-home', check=False)
                     if removed.returncode:
-                        errors.append('isolated HOME '+home_id+': '+removed.stdout+removed.stderr)
+                        errors.append('isolated HOME '+home_id[:12]+': '+removed.stdout+removed.stderr)
                 for image in snapshots:
                     # Deleting a child can also delete an untagged parent.
                     if docker('image', 'inspect', image, check=False).returncode == 0 and docker('image', 'rm', image, check=False).returncode:
