@@ -123,7 +123,7 @@ conda grant 会暴露只读 base 和 prefix 内的环境；conda 会合并多个
 
 rootless 中 CLI 用户名和 HOME 仍为宿主值；helper 在 euid 为 0 且未设置 `IS_SANDBOX` 时注入 `IS_SANDBOX=1`，供 Claude bypass 模式使用。这依赖 Claude 未文档化的开关，升级 Claude 后须复验。重复 UID 0 条目会令部分账户工具告警，拒绝 root 的工具需自行配置。通过 sudo/su 切换其他 UID 可能生成 subuid 属主文件，须在容器内清理。rootless 暂不支持 `network = "proxy"`。
 
-Linux 宿主先安装并配置 NVIDIA 驱动与 NVIDIA Container Toolkit，rootless 还须完成 Toolkit 的 rootless 配置（如 `no-cgroups`）。Agentbox 不修改宿主配置。在 `agentbox grant init .` 输出的文件中，所有 TOML 表之前加入：
+Linux 宿主先安装并配置 NVIDIA 驱动与 NVIDIA Container Toolkit，rootless 还须完成 Toolkit 的 rootless 配置（如 `no-cgroups`）。Agentbox 不修改宿主配置。用 `agentbox grant edit .` 在 grant 中所有 TOML 表之前加入：
 
 ```toml
 workspace = "/home/user/project"

@@ -502,7 +502,7 @@ TOML 的行内数组(`mount = [{ path = "..." }, ...]`)解析结果相同,模板
 
 #### 模板生成
 
-`manage` 在首次登记时生成模板(内部调用 `agentbox grant init`,用户通常无需直接调用),使插入配置的时机落在容器创建之前:manage 之后、首次 managed 调用或 `agentbox start` 之前编辑即可。不需要 grant 时无须任何操作,容器按空 grant 创建。
+`manage` 在首次登记时生成模板(`agentbox grant edit` 在文件缺失时也会生成),使插入配置的时机落在容器创建之前:manage 之后、首次 managed 调用或 `agentbox start` 之前编辑即可。不需要 grant 时无须任何操作,容器按空 grant 创建。
 
 模板内容:
 

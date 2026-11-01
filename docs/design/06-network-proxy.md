@@ -2,7 +2,7 @@
 
 ## 1. 启用与平台
 
-代理按 workspace grant 启用。在 `agentbox grant init <workspace>` 输出的文件中增加顶层 `network = "proxy"`,然后执行 `agentbox upgrade <workspace>`。省略或写 `"default"` 维持 Docker 默认网络,旧 grant digest 不变。网络选择进 grant digest 和 generation 快照;切换需要新建 generation,不能原地改已有容器。
+代理按 workspace grant 启用。用 `agentbox grant edit <workspace>` 在 grant 中增加顶层 `network = "proxy"`,然后执行 `agentbox grant apply <workspace>`(edit 会询问是否立即应用)。省略或写 `"default"` 维持 Docker 默认网络,旧 grant digest 不变。网络选择进 grant digest 和 generation 快照;切换需要新建 generation,不能原地改已有容器。
 
 当前支持 Linux Docker Engine,包括能从宿主进程访问 Windows loopback 代理的 WSL2 mirrored。Docker Desktop / OrbStack 的 relay 与网关拓扑尚未验证,本次明确拒绝代理启动。普通 workspace 继续支持原有平台。
 
@@ -27,7 +27,7 @@ enable = true                    # 默认 false
 port = 18080
 ```
 
-`[proxy]` 可省略;只有启用了代理的 workspace 才要求它存在。镜像独立于 managed 镜像,由 `agentbox image pull` 一并预热。镜像版本由 agentbox 内置(`proxy.DefaultImage`,当前 `docker.io/metacubex/mihomo:v1.19.32`):渲染配置、启动脚本与宿主 L2 helper 依赖该版本的入口、配置目录、`ip`/`iptables`/physdev 与内置 geodata,升级 agentbox 时随之更新并标记 `stale-proxy`。`image` 是高级选项,仅用于指向同一版本的镜像站或私有仓库副本;`digest` 可固定该副本。设置了不同于内置值的 `image` 时,`proxy status` 显示覆盖、doctor 给出警告。URL 用户名密码只保存在宿主的私有配置与快照中,`config show` 脱敏,配置错误不打印原文。`[proxy]` 的语义校验在代理 workspace 的入口、`config check`、`proxy check` 与 doctor 中执行;配置有误只影响代理 workspace,普通 workspace 照常使用。
+`[proxy]` 可省略;只有启用了代理的 workspace 才要求它存在。镜像独立于 managed 镜像,由 `agentbox image pull` 一并预热。镜像版本由 agentbox 内置(`proxy.DefaultImage`,当前 `docker.io/metacubex/mihomo:v1.19.32`):渲染配置、启动脚本与宿主 L2 helper 依赖该版本的入口、配置目录、`ip`/`iptables`/physdev 与内置 geodata,升级 agentbox 时随之更新并标记 `stale-proxy`。`image` 是高级选项,仅用于指向同一版本的镜像站或私有仓库副本;`digest` 可固定该副本。设置了不同于内置值的 `image` 时,`proxy status` 显示覆盖、doctor 给出警告。URL 用户名密码只保存在宿主的私有配置与快照中,`config show` 脱敏,配置错误不打印原文。`[proxy]` 的语义校验在代理 workspace 的入口、`config check`、`grant check`(仅 `network = "proxy"` 的 grant)与 doctor 中执行;配置有误只影响代理 workspace,普通 workspace 照常使用。
 
 ## 2. 拓扑与内核边界
 
@@ -72,7 +72,7 @@ target = "my-proxy-group"
 
 `target` 必须是 YAML 中的节点或组名。节点、provider、组、DNS 上游和原生 rules 可复用;路由 mark 不允许用户指定。Agentbox 保留 mode、各代理/管理监听器、allow-lan、bind-address、控制器/UI/secret、tun、interface-name、routing-mark、ipv6、iptables、dns.enable/listen/ipv6、profile.store-fake-ip、hosts.gw.agentbox,以及 agentbox 专用节点/监听器名。`config check` 一次列出全部冲突键,退出 95。
 
-原生 MATCH 与显式 `proxy.final` 冲突;没有 MATCH 时补 `MATCH,<final>`。`proxy check` 还运行官方镜像 `mihomo -t`,渲染/校验失败不破坏正在运行的版本。
+原生 MATCH 与显式 `proxy.final` 冲突;没有 MATCH 时补 `MATCH,<final>`。`config check` 还运行官方镜像 `mihomo -t`,渲染/校验失败不破坏正在运行的版本。
 
 ## 4. 生命周期与锁
 
@@ -99,10 +99,10 @@ keeper 用继承的 flock 保证单实例,Unix 控制 socket 0600。全部 TCP �
 | 命令 | 行为 |
 |---|---|
 | `agentbox proxy status` | 配置/active、平台、网络、sidecar、keeper/监听、登记数、ws 路由及 stale |
-| `agentbox proxy check` | 渲染、mihomo -t、宿主 loopback TCP 探测;不创建网络 |
-| `agentbox proxy restart` | 应用新快照并重启组件;进行中的连接和 token 失效 |
+| `agentbox config check` | 有 `[proxy]` 时渲染、mihomo -t、宿主 loopback TCP 探测;不创建网络。平台不支持代理时跳过这些运行时检查并警告 |
+| `agentbox config apply` | 应用新快照并重启组件;进行中的连接和 token 失效 |
 | `agentbox proxy stop [--force]` | 停止组件;仍有代理 ws 时必须 --force |
-| `agentbox proxy logs [-f]` | sidecar 与 keeper 日志,follow 两者;keeper 按 4 MiB 轮转保留一份 |
+| `agentbox logs --proxy [-f]` | sidecar 与 keeper 日志,follow 两者;keeper 按 4 MiB 轮转保留一份 |
 
 list/status/doctor 显示 network: proxy、proxy-down、route-missing、stale-proxy。doctor 只读检查平台、配置、镜像、网络、host route、upstream 与组件状态,不会启动 helper 或容器。配置错误退出 95,代理准备失败退出 92。
 
