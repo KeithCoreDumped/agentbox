@@ -112,7 +112,19 @@ func TestActiveMissingWithRetainedGenerationRollsBack(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "agentbox rollback --generation N") {
 		t.Fatalf("RemoveActive = %v", err)
 	}
-	got, err := Rollback(root, "default", 1, io.Discard)
+	a := Evaluate(root, "default", "img:tag")
+	if !a.Blocked || a.Unknown != "active container is missing" || !strings.Contains(a.Messages(), "agentbox rm") {
+		t.Fatalf("assessment %+v", a)
+	}
+	hint := false
+	for _, f := range a.Findings {
+		hint = hint || (strings.Contains(f.Message, "retained generations 1 remain") && strings.Contains(f.Message, "agentbox rollback --generation N"))
+	}
+	if !hint {
+		t.Fatalf("no rollback hint: %+v", a.Findings)
+	}
+	var out bytes.Buffer
+	got, err := Rollback(root, "default", 1, &out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,8 +132,46 @@ func TestActiveMissingWithRetainedGenerationRollsBack(t *testing.T) {
 	if got.ID != old.ID || st.ActiveGeneration != 1 || st.ContainerID != old.ID || st.Operation != nil {
 		t.Fatalf("rollback state %+v", st)
 	}
-	// The missing generation can then be pruned.
-	if err := Prune(root, "default", 0, 2, io.Discard); err != nil {
+	// The generation whose container is gone is dropped from state, so
+	// status does not report it as a 0-byte reclaimable generation.
+	if _, ok := st.Generation(2); ok || len(st.Generations) != 1 {
+		t.Fatalf("missing generation kept: %+v", st.Generations)
+	}
+	if _, err := os.Stat(paths.RunDir(c.Name)); !os.IsNotExist(err) {
+		t.Fatalf("run dir of missing generation kept: %v", err)
+	}
+	if !strings.Contains(out.String(), "dropped it from workspace state") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+	if a := Evaluate(root, "default", "img:tag"); a.Blocked || a.Retained != 0 || a.Unknown != "" {
+		t.Fatalf("after rollback: %+v", a)
+	}
+	if err := Prune(root, "default", 0, 0, io.Discard); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A retained generation removed outside Agentbox is pruned without error.
+func TestPruneRetainedGenerationWithMissingContainer(t *testing.T) {
+	root, id, old := unifiedFixture(t)
+	if _, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Reset(root, "default", "img:tag", RecreateOptions{}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := envstate.Load(id)
+	g2, _ := st.Generation(2)
+	removeExternally(t, old.ID)
+	removeExternally(t, g2.ContainerID)
+	if err := Prune(root, "default", 0, 1, io.Discard); err != nil {
+		t.Fatalf("prune --generation 1: %v", err)
+	}
+	if err := Prune(root, "default", 0, 0, io.Discard); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	st, _ = envstate.Load(id)
+	if len(st.Generations) != 1 || st.ActiveGeneration != 3 || st.Operation != nil {
+		t.Fatalf("state %+v", st)
 	}
 }

@@ -45,7 +45,11 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 			a.Blocked = a.Blocked || f.Blocked
 		}
 	}
-	fmt.Fprintf(stdout, "Workspace: %s\nEnvironment: %s -> %s\n", root, a.Applied, a.Target)
+	if a.Unknown != "" {
+		fmt.Fprintf(stdout, "Workspace: %s\nEnvironment: unknown (%s)\n", root, a.Unknown)
+	} else {
+		fmt.Fprintf(stdout, "Workspace: %s\nEnvironment: %s -> %s\n", root, a.Applied, a.Target)
+	}
 	if a.Blocked {
 		fmt.Fprintln(stdout, "Status: blocked")
 	} else {

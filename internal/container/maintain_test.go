@@ -492,3 +492,36 @@ func TestMaintenanceRejectsProxyGrantWithoutConfig(t *testing.T) {
 		})
 	}
 }
+
+// While the grant is invalid every maintenance command refuses, so status
+// must point at the grant and config check, never at upgrade or reset.
+func TestStatusInvalidGrantDoesNotSuggestUpgrade(t *testing.T) {
+	for _, tc := range []struct{ name, grant, want string }{
+		{"proxy without config", "network = \"proxy\"\n", "requires [proxy] configuration"},
+		{"unparsable grant", "network = [\n", "invalid grant"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, id, c := unifiedFixture(t)
+			path := grants.FilePath(root, "default")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("workspace = \""+root+"\"\n"+tc.grant), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			st, _ := envstate.Load(id)
+			a := EvaluateExisting(root, "default", "img:tag", c, st)
+			if !a.Blocked || !strings.Contains(a.Messages(), tc.want) || !strings.Contains(a.Messages(), "agentbox config check") {
+				t.Fatalf("findings = %+v", a.Findings)
+			}
+			for _, f := range a.Findings {
+				if strings.Contains(f.Message, "agentbox upgrade") || strings.Contains(f.Message, "agentbox reset") {
+					t.Fatalf("suggests maintenance that must fail: %q", f.Message)
+				}
+			}
+			if a.Upgrade || a.Rebuild {
+				t.Fatalf("upgrade notice requested: %+v", a)
+			}
+		})
+	}
+}
