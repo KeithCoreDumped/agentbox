@@ -373,6 +373,10 @@ func ensureProxyLocked(restart bool) (proxy.Snapshot, error) {
 	if e != nil {
 		return proxy.Snapshot{}, e
 	}
+	// Nothing pre-pulls the sidecar image; fetch it on first start.
+	if e = ensureImage(c.Ref(), os.Stderr); e != nil {
+		return proxy.Snapshot{}, e
+	}
 	s, b, boot, e := renderProxy(c, t)
 	if e != nil {
 		return s, e
@@ -747,18 +751,28 @@ func ProxyStatus(w io.Writer) error {
 	}
 	a, s, ae := proxy.LoadActive(paths.ProxyDir())
 	if ae == nil {
-		fmt.Fprintf(w, "Active: %s (%s)\nKeeper ready: %t\nActive gateway: %t\n", a.Digest, a.Status, proxyKeeperReady(s.Digest), s.Config.Gateway.Enable)
+		fmt.Fprintf(w, "Active: %s\nKeeper ready: %t\nActive gateway: %t\n", a.Status, proxyKeeperReady(s.Digest), s.Config.Gateway.Enable)
 		if s.Config.NeedsRelay() {
 			fmt.Fprintf(w, "Active relay: %s:%d\n", s.Config.KeeperIP(), s.Config.Host.RelayPort)
 		}
 		if s.Config.Gateway.Enable {
 			fmt.Fprintf(w, "Active gateway listener: %s:%d\n", s.Config.KeeperIP(), s.Config.Gateway.Port)
 		}
+		// Configuration digests are not shown (plan
+		// 261102-cli-workspace-unit §5); only whether they match.
+		applied := "unknown"
 		var t proxyTopology
 		if proxy.ReadJSON(filepath.Join(paths.ProxyDir(), "topology.json"), &t) == nil {
-			if desired, _, _, err := renderProxy(c, t); err == nil && desired.Digest != a.Digest {
-				fmt.Fprintln(w, "stale-proxy")
+			if desired, _, _, err := renderProxy(c, t); err == nil {
+				applied = "yes"
+				if desired.Digest != a.Digest {
+					applied = "no"
+				}
 			}
+		}
+		fmt.Fprintf(w, "Configuration applied: %s\n", applied)
+		if applied == "no" {
+			fmt.Fprintln(w, "stale-proxy")
 		}
 	}
 	count := proxy.NewStore(paths.ProxyDir()).Count()
@@ -873,7 +887,7 @@ func requireProxyImage(ref string) error {
 		return e
 	}
 	if !present {
-		return fmt.Errorf("proxy image is missing; run agentbox image pull")
+		return fmt.Errorf("proxy image is missing; it is pulled when a proxy workspace starts")
 	}
 	return nil
 }

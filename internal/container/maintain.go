@@ -135,14 +135,14 @@ func manifestForRetry(st *envstate.File, cached *release.Manifest) (*release.Man
 		return nil, fmt.Errorf("upgrade operation is missing the original environment manifest")
 	}
 	if cached == nil {
-		return nil, fmt.Errorf("no environment manifest; run `agentbox image pull`")
+		return nil, fmt.Errorf("no environment manifest; run `agentbox upgrade` to pull it")
 	}
 	d, err := release.Digest(cached)
 	if err != nil {
 		return nil, err
 	}
 	if d != op.TargetManifestDigest {
-		return nil, fmt.Errorf("cached environment manifest %s does not match the in-progress upgrade (%s); refusing to use a later image update", d, op.TargetManifestDigest)
+		return nil, fmt.Errorf("cached environment manifest does not match the in-progress upgrade; refusing to use a later image update")
 	}
 	return cached, nil
 }

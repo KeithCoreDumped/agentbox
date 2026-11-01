@@ -10,7 +10,7 @@ const (
 	CUDALinkerConf = "/etc/ld.so.conf.d/zz-agentbox-cuda.conf"
 )
 
-const imageFileHint = "existing containers are not migrated: after `agentbox image pull`, run `agentbox reset` (new generation from the current image; discards the writable layer, keeps HOME, workspace and grant), or copy the file from image/rootfs into the container as root (see README)"
+const imageFileHint = "existing containers are not migrated: run `agentbox reset` (new container from the current image; discards the writable layer, keeps HOME, workspace and grant), or copy the file from image/rootfs into the container as root (see README)"
 
 // expectedImageFiles are the image/rootfs files c depends on: the login
 // profile always, the CUDA linker configuration for GPU containers.

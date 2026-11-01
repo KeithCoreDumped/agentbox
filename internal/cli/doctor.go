@@ -195,7 +195,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	case !present:
 		// Existing containers stay usable; workspaces that need the image
 		// are reported as blocked by the shared assessment below.
-		d.warn("%s not present; run `agentbox image pull`", cfg.Image.Ref())
+		d.warn("%s not present; it is pulled when a container is first created, or by `agentbox upgrade`", cfg.Image.Ref())
 	default:
 		imagePresent = true
 		d.ok("%s present", cfg.Image.Ref())
@@ -666,7 +666,7 @@ func (d *doctor) homeVolume() {
 		d.ok("home volume %s layout %s", homes.VolumeName, homes.LayoutVersion)
 	}
 
-	d.ok("HOME contents are checked by explicit home commands; named volume %s is not protected from docker volume prune --all", homes.VolumeName)
+	d.ok("%s", homes.PruneWarning)
 }
 
 func (d *doctor) grantWorkspace(cfg config.Config, root, path string, g grants.Grant, gerr error, c container.Info, hasContainer, imagePresent bool, glibc *glibcCheck) {
@@ -1001,7 +1001,7 @@ func (d *doctor) hostTools(uvGranted []string) {
 	for _, name := range tools.Names {
 		published := "none published"
 		if e, ok := tools.CurrentEntry(paths.ToolsDir(), name); ok {
-			published = "published " + e.Directory
+			published = "published " + e.Version
 		}
 		if held, _ := fslock.Held(filepath.Join(paths.ToolsDir(), name, ".lock")); held {
 			d.info("%s is being prepared or downloaded by another agentbox process (or it waits for the tool lock)", name)

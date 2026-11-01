@@ -102,7 +102,7 @@ func cmdLogs(args []string, stdout, stderr io.Writer) int {
 	show := func(lines []logLine) {
 		for _, l := range lines {
 			e := l.event
-			if id != "" && e.ExecID != id {
+			if id != "" && !strings.HasPrefix(e.ExecID, id) {
 				continue
 			}
 			if *ws != "" && e.Workspace != *ws {
@@ -114,7 +114,7 @@ func cmdLogs(args []string, stdout, stderr io.Writer) int {
 			if *asJSON {
 				fmt.Fprintln(stdout, string(l.raw))
 			} else if id != "" || *last {
-				fmt.Fprintf(stdout, "%s %s %s (%s)\nexecId: %s\nworkspace: %s\nreason: %s\n", e.Time, e.CLI, e.Mode, e.Event, e.ExecID, e.Workspace, e.Reason)
+				fmt.Fprintf(stdout, "%s %s %s (%s)\nexecId: %s\nworkspace: %s\nreason: %s\n", e.Time, e.CLI, e.Mode, e.Event, shortID(e.ExecID), e.Workspace, e.Reason)
 				if e.ExitCode != nil {
 					fmt.Fprintf(stdout, "exitCode: %d\n", *e.ExitCode)
 				}
@@ -147,7 +147,7 @@ func cmdLogs(args []string, stdout, stderr io.Writer) int {
 				if e.ExitCode != nil {
 					code = fmt.Sprint(*e.ExitCode)
 				}
-				fmt.Fprintf(stdout, "%s %-8s %-8s %-8s %-6s %s %s\n", e.Time, e.CLI, e.Mode, e.Event, code, e.ExecID, strings.TrimSpace(e.Workspace+" "+mark))
+				fmt.Fprintf(stdout, "%s %-8s %-8s %-8s %-6s %s %s\n", e.Time, e.CLI, e.Mode, e.Event, code, shortID(e.ExecID), strings.TrimSpace(e.Workspace+" "+mark))
 			}
 			printed++
 		}
@@ -159,7 +159,7 @@ func cmdLogs(args []string, stdout, stderr io.Writer) int {
 	}
 	filtered := lines[:0]
 	for _, l := range lines {
-		if (id == "" || l.event.ExecID == id) && (*ws == "" || l.event.Workspace == *ws) && (!*errorsOnly || l.event.ErrorCategory != nil || len(l.event.Notices) > 0) {
+		if (id == "" || strings.HasPrefix(l.event.ExecID, id)) && (*ws == "" || l.event.Workspace == *ws) && (!*errorsOnly || l.event.ErrorCategory != nil || len(l.event.Notices) > 0) {
 			filtered = append(filtered, l)
 		}
 	}

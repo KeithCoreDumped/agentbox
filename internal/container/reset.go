@@ -45,7 +45,7 @@ func Reset(root, profile, image string, opts RecreateOptions, w io.Writer) (*Inf
 	}
 	image = ImageDigest(image)
 	if image == "" {
-		return nil, fmt.Errorf("target image missing; run `agentbox image pull`")
+		return nil, fmt.Errorf("target image missing; run `agentbox upgrade` to pull it")
 	}
 	old, err := Find(id)
 	if err != nil {

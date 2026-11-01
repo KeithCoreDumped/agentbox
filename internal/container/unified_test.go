@@ -154,7 +154,7 @@ func TestUnifiedMetadataMigratesBeforeMissingImage(t *testing.T) {
 	old, _ := json.Marshal(st)
 	os.WriteFile(paths.EnvStateFile(id), old, 0600)
 	fakeDocker(t, "#!/bin/sh\necho 'Error: No such image' >&2\nexit 1\n")
-	if _, err := Upgrade(root, "default", "absent", UpgradeOptions{}, io.Discard); err == nil || !strings.Contains(err.Error(), "agentbox image pull") {
+	if _, err := Upgrade(root, "default", "absent", UpgradeOptions{}, io.Discard); err == nil || !strings.Contains(err.Error(), "agentbox upgrade") {
 		t.Fatalf("missing image: %v", err)
 	}
 	migrated, err := envstate.Load(id)

@@ -945,7 +945,7 @@ func TestLoadReleaseRejectsCacheForDifferentImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, err := loadRelease("ghcr.io/another/agentbox-base:dev")
-	if err == nil || m != nil || !strings.Contains(err.Error(), "agentbox image pull") {
+	if err == nil || m != nil || !strings.Contains(err.Error(), "agentbox upgrade") {
 		t.Fatalf("different image accepted cached manifest: %+v %v", m, err)
 	}
 }

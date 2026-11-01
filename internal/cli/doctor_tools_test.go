@@ -43,7 +43,7 @@ func TestDoctorHostToolsReportsMissingPublishedAndBusyTools(t *testing.T) {
 	d.hostTools(nil)
 	got := out.String()
 	for _, want := range []string{
-		"[info] host gh not installed (optional): unavailable in managed sessions and not downloaded; agents may install it in the container (published " + gh.Directory + ")",
+		"[info] host gh not installed (optional): unavailable in managed sessions and not downloaded; agents may install it in the container (published " + gh.Version + ")",
 		"[info] host uv not installed (optional)",
 		"(none published)",
 		"[info] codex is being prepared or downloaded by another agentbox process",

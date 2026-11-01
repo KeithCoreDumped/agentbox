@@ -72,7 +72,7 @@ func pendingOperationError(st *envstate.File) error {
 	case envstate.OpRemove:
 		hint = fmt.Sprintf("run `agentbox prune --generation %d`", op.TargetGeneration)
 	case envstate.OpCreate:
-		hint = "run `agentbox start`"
+		hint = "start any session or run `agentbox exec PATH -- true` to finish creating the container"
 	}
 	msg := fmt.Sprintf("unfinished %s operation (%s", op.Kind, op.Status)
 	if op.Phase != "" {

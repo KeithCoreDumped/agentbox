@@ -206,7 +206,7 @@ func readEntry(root, id string) (Entry, error) {
 // RemoveEntry deletes only homes/<id>. It refuses to run if home/ is
 // missing identity, if the directory name is not a workspace id, or if
 // the path escapes the volume. identity.json is removed last so a failed
-// deletion leaves an entry that `home rm` can still identify and retry.
+// deletion leaves an entry that `unmanage --id` can still identify and retry.
 func RemoveEntry(root, id string) error {
 	if err := validateRoot(root); err != nil {
 		return err
@@ -226,10 +226,10 @@ func RemoveEntry(root, id string) error {
 		return err
 	}
 	if ent.Error != "" {
-		return fmt.Errorf("homes/%s identity is invalid: %s", id, ent.Error)
+		return fmt.Errorf("HOME %s identity is invalid: %s", ShortID(id), ent.Error)
 	}
 	if ent.Identity.WorkspaceID != id {
-		return fmt.Errorf("homes/%s identity does not match directory", id)
+		return fmt.Errorf("HOME %s identity does not match directory", ShortID(id))
 	}
 	children, err := os.ReadDir(entry)
 	if err != nil {
@@ -396,15 +396,15 @@ func ImportTar(root string, r io.Reader, replace bool, expectedID string) (strin
 	dest := filepath.Join(homesDir, id)
 	if _, err := os.Lstat(dest); err == nil {
 		if !replace {
-			return id, fmt.Errorf("homes/%s already exists; pass --replace to replace its entire HOME", id)
+			return id, fmt.Errorf("HOME %s already exists; pass --replace to replace its entire HOME", ShortID(id))
 		}
 		current, err := readEntry(root, id)
 		if err != nil || current.Error != "" || !current.Home {
-			return id, fmt.Errorf("homes/%s is invalid; refusing to replace", id)
+			return id, fmt.Errorf("HOME %s is invalid; refusing to replace", ShortID(id))
 		}
 		incoming, err := readEntry(stage, id)
 		if err != nil || incoming.Error != "" || !incoming.Home || incoming.Identity.Check(current.Identity) != nil {
-			return id, fmt.Errorf("homes/%s identity differs; refusing to replace", id)
+			return id, fmt.Errorf("HOME %s identity differs; refusing to replace", ShortID(id))
 		}
 		backup := filepath.Join(stage, "previous")
 		if err := os.Rename(dest, backup); err != nil {
@@ -458,7 +458,7 @@ func extractTarInto(root string, r io.Reader) (id string, err error) {
 		if dest == "" {
 			dest = filepath.Join(root, filepath.FromSlash(EntryRel(extracted)))
 			if _, err := os.Lstat(dest); err == nil {
-				return extracted, fmt.Errorf("homes/%s already exists; not overwriting", extracted)
+				return extracted, fmt.Errorf("HOME %s already exists; not overwriting", ShortID(extracted))
 			} else if !errors.Is(err, fs.ErrNotExist) {
 				return extracted, err
 			}
@@ -621,11 +621,11 @@ func RestoreVolumeTar(root string, r io.Reader) error {
 	for id := range ids {
 		ent, err := readEntry(stage, id)
 		if err != nil || ent.Error != "" || !ent.Home {
-			return fmt.Errorf("backup homes/%s has invalid identity or HOME", id)
+			return fmt.Errorf("backup HOME %s has invalid identity or HOME", ShortID(id))
 		}
 		dest := filepath.Join(homesDir, id)
 		if _, err := os.Lstat(dest); err == nil {
-			return fmt.Errorf("homes/%s already exists; not overwriting", id)
+			return fmt.Errorf("HOME %s already exists; not overwriting", ShortID(id))
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}

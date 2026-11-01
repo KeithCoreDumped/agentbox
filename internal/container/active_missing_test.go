@@ -39,7 +39,7 @@ func TestFindReportsActiveMissing(t *testing.T) {
 	_, id, c := unifiedFixture(t)
 	removeExternally(t, c.ID)
 	_, err := Find(id)
-	if !errors.Is(err, ErrActiveMissing) || !strings.Contains(err.Error(), "agentbox rm") {
+	if !errors.Is(err, ErrActiveMissing) || !strings.Contains(err.Error(), "agentbox reset") || !strings.Contains(err.Error(), "was removed outside Agentbox; its writable-layer changes are lost") {
 		t.Fatalf("Find = %v", err)
 	}
 	if err := CheckWritable(id); err != nil {
@@ -113,12 +113,12 @@ func TestActiveMissingWithRetainedGenerationRollsBack(t *testing.T) {
 		t.Fatalf("RemoveActive = %v", err)
 	}
 	a := Evaluate(root, "default", "img:tag")
-	if !a.Blocked || a.Unknown != "active container is missing" || !strings.Contains(a.Messages(), "agentbox rm") {
+	if !a.Blocked || a.Unknown != "active container is missing" || !strings.Contains(a.Messages(), "agentbox reset") {
 		t.Fatalf("assessment %+v", a)
 	}
 	hint := false
 	for _, f := range a.Findings {
-		hint = hint || (strings.Contains(f.Message, "retained generations 1 remain") && strings.Contains(f.Message, "agentbox rollback --generation N"))
+		hint = hint || strings.Contains(f.Message, "old containers (generations 1) remain")
 	}
 	if !hint {
 		t.Fatalf("no rollback hint: %+v", a.Findings)

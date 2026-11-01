@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
@@ -81,6 +82,27 @@ var ErrDockerNotFound = errors.New("docker CLI not found in PATH")
 // reported as other errors.
 var ErrActiveMissing = errors.New("active container is missing")
 
+// ActiveMissingError is ErrActiveMissing with the user-facing
+// explanation of plan 261102-cli-workspace-unit §3.3.
+type ActiveMissingError struct{ Name string }
+
+func (e *ActiveMissingError) Error() string {
+	name := e.Name
+	if name == "" {
+		name = "of this workspace"
+	}
+	return "container " + name + " was removed outside Agentbox; its writable-layer changes are lost.\nRun `agentbox reset` to create a new container."
+}
+
+func (e *ActiveMissingError) Unwrap() error { return ErrActiveMissing }
+
+func activeName(st *envstate.File) string {
+	if g, ok := st.Active(); ok && g.Name != "" {
+		return g.Name
+	}
+	return ShortImageID(st.ContainerID)
+}
+
 func noSuchContainer(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "no such object") || strings.Contains(msg, "no such container")
@@ -93,6 +115,7 @@ type Info struct {
 	// UVCacheMountValid records Docker's readonly parent/rslave/writable-child contract.
 	UVCacheMountValid bool
 	StartedAt         string
+	Created           string
 	Networks          map[string]string
 	ID                string
 	ImageID           string
@@ -234,10 +257,10 @@ func Find(workspaceID string) (*Info, error) {
 	if found == nil {
 		got, err := inspect([]string{st.ContainerID})
 		if err != nil && !noSuchContainer(err) {
-			return nil, fmt.Errorf("inspect active container %s: %w", st.ContainerID, err)
+			return nil, fmt.Errorf("inspect active container %s: %w", ShortImageID(st.ContainerID), err)
 		}
 		if len(got) == 0 {
-			return nil, fmt.Errorf("%w: %s was removed outside Agentbox and was not rebuilt automatically; run `agentbox rm` to clear workspace state (HOME is kept)", ErrActiveMissing, st.ContainerID)
+			return nil, &ActiveMissingError{Name: activeName(st)}
 		}
 		found = &got[0]
 	}
@@ -304,6 +327,7 @@ func psIDs(filters ...string) ([]string, error) {
 type inspectContainer struct {
 	ID      string `json:"Id"`
 	ImageID string `json:"Image"`
+	Created string `json:"Created"`
 	Name    string `json:"Name"` // docker reports names with a leading "/"
 	State   struct {
 		Status    string `json:"Status"`
@@ -395,7 +419,7 @@ func decodeContainerInspect(out []byte) ([]Info, error) {
 			networks[name] = n.NetworkID
 		}
 		infos = append(infos, Info{
-			ShmSize: shm, IpcMode: c.HostConfig.IpcMode, DeviceRequests: requests, StartedAt: c.State.StartedAt, Networks: networks,
+			ShmSize: shm, IpcMode: c.HostConfig.IpcMode, DeviceRequests: requests, StartedAt: c.State.StartedAt, Created: c.Created, Networks: networks,
 			ID:       c.ID,
 			ImageID:  c.ImageID,
 			Name:     strings.TrimPrefix(c.Name, "/"),
@@ -641,6 +665,7 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 		if err := writeRunMetadata(paths.RunDir(c.Name), root, profile, id, image, c.Generation(), ver, source); err != nil {
 			return nil, false, err
 		}
+		fmt.Fprintf(progress, "agentbox: starting container %s\n", c.Name)
 		if err := startContainer(*c, progress); err != nil {
 			return nil, false, err
 		}
@@ -650,11 +675,58 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 		return c, false, nil
 	}
 
+	return createWithProgress(root, profile, id, imageTag, st, progress)
+}
+
+// createWithProgress creates the first container and reports each step
+// on progress (stderr; stdout belongs to the CLI), plan
+// 261102-cli-workspace-unit §3.2.
+func createWithProgress(root, profile, id, imageTag string, st *envstate.File, progress io.Writer) (*Info, bool, error) {
+	started := time.Now()
+	fmt.Fprintf(progress, "agentbox: creating container %s for %s\n", plannedName(root, profile, st), root)
 	g, err := prepareCreate(root, profile, imageTag, progress)
 	if err != nil {
 		return nil, false, err
 	}
-	return createFirst(root, profile, id, imageTag, g, st, progress)
+	fmt.Fprintf(progress, "agentbox: applying grant %s\n", grantLine(root, profile, g))
+	c, created, err := createFirst(root, profile, id, imageTag, g, st, progress)
+	if err == nil {
+		fmt.Fprintf(progress, "agentbox: container ready (%s)\n", time.Since(started).Round(time.Second))
+	}
+	return c, created, err
+}
+
+// plannedName is the name createFirst will give the container.
+func plannedName(root, profile string, st *envstate.File) string {
+	if st != nil && st.Operation != nil && st.Operation.Kind == envstate.OpCreate && st.Operation.CandidateName != "" {
+		return st.Operation.CandidateName
+	}
+	gen := 1
+	if st != nil {
+		gen = st.NextGeneration()
+	}
+	return workspace.GenerationName(root, profile, gen)
+}
+
+// grantLine summarizes the grant applied at create.
+func grantLine(root, profile string, g grants.Grant) string {
+	file := filepath.Base(grants.FilePath(root, profile))
+	if _, err := os.Stat(grants.FilePath(root, profile)); err != nil {
+		file = "(none)"
+	}
+	parts := []string{plural(len(g.Mounts), "mount")}
+	if len(g.Devices) > 0 {
+		parts = append(parts, plural(len(g.Devices), "device"))
+	}
+	parts = append(parts, "gpu "+ExpectedGPU(g.GPU))
+	return file + ": " + strings.Join(parts, ", ")
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return "1 " + word
+	}
+	return strconv.Itoa(n) + " " + word + "s"
 }
 
 // prepareCreate loads the grant and makes sure the image is present —
@@ -668,6 +740,9 @@ func prepareCreate(root, profile, imageTag string, progress io.Writer) (grants.G
 	current, _ := Find(workspace.ID(root, profile))
 	g, err := CheckWorkspaceGrant(root, profile, current)
 	if err != nil {
+		return grants.Grant{}, err
+	}
+	if err := ensureImage(imageTag, progress); err != nil {
 		return grants.Grant{}, err
 	}
 	if err := RequireLocalImage(imageTag); err != nil {
@@ -1378,7 +1453,7 @@ func ensureImage(tag string, progress io.Writer) error {
 	if present {
 		return nil
 	}
-	fmt.Fprintf(progress, "agentbox: image %s not present locally, pulling\n", tag)
+	fmt.Fprintf(progress, "agentbox: pulling %s (not present locally)\n", tag)
 	return PullImage(tag, progress)
 }
 
@@ -1656,7 +1731,7 @@ func Stop(nameOrID string) error {
 }
 
 // Remove force-removes a container, running or stopped (design 02 §11:
-// `agentbox rm` is the user-driven cleanup path).
+// `agentbox unmanage` is the user-driven cleanup path).
 func Remove(nameOrID string) error {
 	_, err := runDocker("rm", "-f", nameOrID)
 	if err == nil {
@@ -1765,11 +1840,7 @@ func StartWorkspace(root, profile, image string, w io.Writer) (*Info, bool, erro
 		if st.Operation.TargetImage != "" {
 			image = st.Operation.TargetImage
 		}
-		g, err := prepareCreate(root, profile, image, w)
-		if err != nil {
-			return nil, false, err
-		}
-		return createFirst(root, profile, id, image, g, st, w)
+		return createWithProgress(root, profile, id, image, st, w)
 	}
 	return ensureLocked(root, profile, id, image, w)
 }

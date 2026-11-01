@@ -256,3 +256,7 @@ func restoreWhiteouts(upper string) error {
 		return nil
 	})
 }
+
+// Unmount removes the shared cache view for `agentbox uninstall`; a view
+// that is not mounted is not an error.
+func Unmount() error { return unmountView() }

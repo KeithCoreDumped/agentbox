@@ -77,7 +77,7 @@ func Upgrade(root, profile, imageTag string, opts UpgradeOptions, progress io.Wr
 	// Freeze the local image ID for every step in this invocation and retries.
 	pinned := ImageDigest(imageTag)
 	if pinned == "" {
-		return nil, fmt.Errorf("target image missing; run `agentbox image pull`")
+		return nil, fmt.Errorf("target image missing; run `agentbox upgrade` to pull it")
 	}
 	// Resolve/cache the manifest using the configured reference before pinning.
 	var man *release.Manifest
@@ -280,7 +280,7 @@ func upgradeLocked(root, profile, id, imageTag string, opts UpgradeOptions, prog
 		return c, nil
 	}
 	if man == nil {
-		return nil, fmt.Errorf("no environment manifest for %s; run `agentbox image pull`", target)
+		return nil, fmt.Errorf("no environment manifest for %s; run `agentbox upgrade` to pull it", target)
 	}
 	chain, err := migrate.Chain(man.Migrations, current.Revision, target.Revision)
 	if err != nil {
@@ -522,7 +522,7 @@ func loadRelease(imageTag string) (*release.Manifest, error) {
 	if m != nil && m.Version() == v && isPublishedBaseImage(imageTag) && releaseMatchesImage(imageTag) {
 		return m, nil
 	}
-	return nil, fmt.Errorf("local environment manifest is missing or does not match target image; run `agentbox image pull`")
+	return nil, fmt.Errorf("local environment manifest is missing or does not match target image; run `agentbox upgrade` to pull it")
 }
 
 type cachedImage struct {

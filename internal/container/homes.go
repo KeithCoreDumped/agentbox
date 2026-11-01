@@ -108,7 +108,7 @@ func prepareToolMountPoints(id, image string) error {
 // homeMountPointScript creates, as the container user, the missing
 // directories leading to bind-mount targets inside the workspace HOME.
 // Without it rootful dockerd creates them as root, leaving directories
-// the user cannot write in and `home rm` cannot delete. Existing paths
+// the user cannot write in and HOME deletion cannot remove. Existing paths
 // are never changed; a symlink, a non-directory or a directory the user
 // cannot write ends that target and leaves the rest to Docker.
 const homeMountPointScript = `set -f
@@ -223,7 +223,7 @@ func statWorkspaceHome(root, profile, id, imageTag string) error {
 		return fmt.Errorf("workspace HOME identity: %w", err)
 	}
 	if !ent.Home {
-		return fmt.Errorf("workspace HOME subdirectory homes/%s/home is missing", id)
+		return fmt.Errorf("workspace HOME subdirectory is missing (id %s)", homes.ShortID(id))
 	}
 	return nil
 }
@@ -330,7 +330,7 @@ func runHomeHelperAs(cu, image string, extra []string, argv []string, stdin io.R
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		if helperUnsupported(stderr.String()) {
-			return nil, fmt.Errorf("image %s agentbox-exec does not support HOME volume helpers; run `agentbox image pull`", image)
+			return nil, fmt.Errorf("image %s agentbox-exec does not support HOME volume helpers; run `agentbox upgrade` to pull a current image", image)
 		}
 		return nil, dockerError(err, stderr.String())
 	}

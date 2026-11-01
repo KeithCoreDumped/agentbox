@@ -105,12 +105,12 @@ func pruneOrphanSnapshots(id string, w io.Writer) error {
 	for _, snap := range scan.Orphans {
 		if err := RemoveImage(snap); err != nil {
 			if dependentImageError(err) {
-				fmt.Fprintf(w, "agentbox: snapshot %s is a parent of a newer snapshot; kept\n", snap)
+				fmt.Fprintf(w, "agentbox: snapshot %s is a parent of a newer snapshot; kept\n", ShortImageID(snap))
 				continue
 			}
-			return fmt.Errorf("prune snapshot %s: %w; retry `agentbox prune`", snap, err)
+			return fmt.Errorf("remove snapshot %s: %w", ShortImageID(snap), err)
 		}
-		fmt.Fprintf(w, "agentbox: pruned unreferenced snapshot %s\n", snap)
+		fmt.Fprintf(w, "agentbox: removed unreferenced snapshot %s\n", ShortImageID(snap))
 	}
 	if note := scan.undeterminedNote(); note != "" {
 		fmt.Fprintf(w, "agentbox: %s\n", note)
@@ -141,7 +141,7 @@ func commitSnapshot(id string, st *envstate.File, source string, progress io.Wri
 		}
 		for i, snap := range ids {
 			if labels[i][labelSnapshotOperation] == op.SnapshotToken {
-				fmt.Fprintf(progress, "agentbox: adopting snapshot %s from the interrupted commit\n", snap)
+				fmt.Fprintf(progress, "agentbox: adopting snapshot %s from the interrupted commit\n", ShortImageID(snap))
 				return snap, nil
 			}
 		}
