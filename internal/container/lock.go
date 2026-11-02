@@ -52,6 +52,24 @@ func lockProvision(workspaceID string) (func() error, error) {
 	return unlock, nil
 }
 
+// OperationName is how an unfinished operation is named to the user: the
+// command that started it, or its kind. Journals of an earlier Agentbox
+// version (recreate/rebuild) read as a container replacement.
+func OperationName(op *envstate.Operation) string {
+	if op.Command != "" {
+		return op.Command
+	}
+	if kind := map[string]string{
+		envstate.OpReplace:  "container replacement",
+		envstate.OpRecreate: "container replacement",
+		envstate.OpRebuild:  "container replacement",
+		envstate.OpRemove:   "removal",
+	}[op.Kind]; kind != "" {
+		return kind
+	}
+	return op.Kind
+}
+
 func pendingOperationError(st *envstate.File) error {
 	if st == nil || st.Operation == nil {
 		return nil
@@ -70,19 +88,7 @@ func pendingOperationError(st *envstate.File) error {
 		// Journals written by an earlier Agentbox version (§5).
 		hint = "it was started by an earlier Agentbox version; run `agentbox upgrade` to settle it"
 	}
-	kind := map[string]string{
-		envstate.OpReplace:  "container replacement",
-		envstate.OpRecreate: "container replacement",
-		envstate.OpRebuild:  "container replacement",
-		envstate.OpRemove:   "removal",
-	}[op.Kind]
-	if kind == "" {
-		kind = op.Kind
-	}
-	if op.Command != "" {
-		kind = op.Command
-	}
-	msg := fmt.Sprintf("unfinished %s operation (%s", kind, op.Status)
+	msg := fmt.Sprintf("unfinished %s operation (%s", OperationName(op), op.Status)
 	if op.Phase != "" {
 		msg += ", " + op.Phase
 	}

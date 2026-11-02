@@ -390,7 +390,7 @@ func ImportTar(root string, r io.Reader, replace bool, expectedID string) (strin
 		return id, err
 	}
 	if expectedID != "" && id != expectedID {
-		return id, fmt.Errorf("archive workspace id %s does not match requested id %s", id, expectedID)
+		return id, fmt.Errorf("archive workspace id %s does not match requested id %s", ShortID(id), ShortID(expectedID))
 	}
 	staged := filepath.Join(stage, "homes", id)
 	dest := filepath.Join(homesDir, id)

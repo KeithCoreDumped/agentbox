@@ -113,7 +113,7 @@ func (s wsSources) resolveID(prefix string) (wsTarget, error) {
 		var b strings.Builder
 		fmt.Fprintf(&b, "workspace ID %s is ambiguous; candidates:", prefix)
 		for _, id := range matches {
-			fmt.Fprintf(&b, "\n  %s  %s", id[:16], cands[id])
+			fmt.Fprintf(&b, "\n  %s  %s", shortID(id), cands[id])
 		}
 		return wsTarget{}, errors.New(b.String())
 	}

@@ -234,12 +234,13 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 		a.Upgrade = true
 		pending(true, "container helper is incompatible", "run `agentbox upgrade`")
 	}
-	if st != nil && !a.Applied.Versioned() && !a.Target.Versioned() && st.BaseImageDigest != "" {
-		if targetID := ImageDigest(image); targetID != "" && targetID != st.BaseImageDigest {
-			a.Upgrade = true
-			a.Rebuild = true
-			pending(false, "unversioned target image changed", "run `agentbox upgrade` (creates a new system environment; asks before discarding container changes)")
-		}
+	// An unversioned target that differs from the applied base, whether
+	// the applied environment is versioned or not, is the cross case of
+	// upgrade.
+	if !a.Target.Versioned() && UnversionedTargetChanged(a.Applied, a.Target, st, ImageDigest(image)) {
+		a.Upgrade = true
+		a.Rebuild = true
+		pending(false, "unversioned target image differs from the applied environment", "run `agentbox upgrade` (creates a new system environment; asks before discarding container changes)")
 	}
 	if a.Target.Versioned() && (!a.Applied.Versioned() || a.Target.Epoch > a.Applied.Epoch) {
 		a.Upgrade = true

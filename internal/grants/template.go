@@ -17,9 +17,10 @@ func Template(canonical, goos string) string {
 # Mounts are read-only unless mode = "rw". Apply changes: agentbox grant apply.
 workspace = %q
 
-# Starting approval mode for managed sessions, read on every session (no
-# recreate). "full" (default): Claude bypassPermissions, Codex
-# approval_policy=never, Grok always-approve. "ask": each CLI's own default.
+# Starting approval mode for managed sessions. Takes effect on the next
+# session; no container change. "full" (default): Claude
+# bypassPermissions, Codex approval_policy=never, Grok always-approve.
+# "ask": each CLI's own default.
 # CLI flags such as --permission-mode still override it.
 # permission = "full"
 

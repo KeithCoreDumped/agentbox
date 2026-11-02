@@ -492,7 +492,7 @@ func (d *doctor) auxProtocol(cfg config.Config) {
 		d.ok("image helper compatible")
 	}
 	labels, _ := container.ImageLabels(cfg.Image.Ref())
-	d.ok("CLI commit %s; image commit %s", version, labels[container.LabelCommit])
+	d.ok("CLI commit %s; image commit %s", shortCommit(version), shortCommit(labels[container.LabelCommit]))
 }
 
 // auxFiles checks the configured auxiliary files (design 02 §8.4): a

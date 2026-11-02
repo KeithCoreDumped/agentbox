@@ -154,7 +154,7 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 	if !t.Managed && h.Identity.Workspace != "" {
 		root = h.Identity.Workspace
 	}
-	if err := requireStoppedHomes(t.ID); err != nil {
+	if err := requireStoppedHomes(t.ID, "export"); err != nil {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
 	}
@@ -194,7 +194,7 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 }
 
 func exportAll(src wsSources, image string, stdout, stderr io.Writer) int {
-	if err := requireStoppedHomes(""); err != nil {
+	if err := requireStoppedHomes("", "export --all"); err != nil {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
 	}
@@ -462,7 +462,7 @@ func importWorkspace(tr *tar.Reader, m exportManifest, image string, replace, ye
 			return 1
 		}
 		defer unlock()
-		if err := requireStoppedHomes(w.ID); err != nil {
+		if err := requireStoppedHomes(w.ID, "import --replace"); err != nil {
 			fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 			return 1
 		}
@@ -596,7 +596,7 @@ func writeGrant(path string, data []byte, replace bool, stderr io.Writer) error 
 }
 
 func importAll(tr *tar.Reader, m exportManifest, image string, stdout, stderr io.Writer) int {
-	if err := requireStoppedHomes(""); err != nil {
+	if err := requireStoppedHomes("", "import"); err != nil {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
 	}
@@ -710,14 +710,57 @@ func importAll(tr *tar.Reader, m exportManifest, image string, stdout, stderr io
 	return 0
 }
 
-func requireStoppedHomes(id string) error {
+// errHomeInUse refuses export or import while a container that mounts
+// the HOME runs: export copies HOME only from a stopped container so the
+// archive is a consistent snapshot, and import must not write under a
+// running session (plan 261102-cli-workspace-unit §3.6).
+type errHomeInUse struct {
+	op        string
+	container string
+	root      string
+}
+
+func (e errHomeInUse) Error() string {
+	stop := "agentbox stop"
+	if e.root != "" {
+		stop += " " + shellPath(e.root)
+	}
+	why := e.op + " writes HOME only while its container is stopped"
+	if strings.HasPrefix(e.op, "export") {
+		why = e.op + " reads HOME only from a stopped container so the archive is consistent"
+	}
+	return fmt.Sprintf("container %s is running; %s\nhint: run `%s`, then retry", e.container, why, stop)
+}
+
+// shellPath renders a path for a copyable command: ~-abbreviated when
+// that needs no quoting, otherwise single-quoted.
+func shellPath(p string) string {
+	safe := func(s string) bool {
+		for _, r := range s {
+			if !(r == '/' || r == '.' || r == '_' || r == '-' || r == '+' || r == '@' || r == ':' || r == ',' || r == '=' ||
+				(r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')) {
+				return false
+			}
+		}
+		return true
+	}
+	if t := tildePath(p); strings.HasPrefix(t, "~") && safe(t[1:]) {
+		return t
+	}
+	if safe(p) {
+		return p
+	}
+	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
+}
+
+func requireStoppedHomes(id, op string) error {
 	if id != "" {
 		running, err := container.RunningHomeReferrers(id)
 		if err != nil {
 			return err
 		}
 		if len(running) > 0 {
-			return fmt.Errorf("container %s is running; stop it first (agentbox stop)", running[0])
+			return errHomeInUse{op: op, container: running[0].Name, root: running[0].Workspace()}
 		}
 	}
 	infos, err := container.List()
@@ -729,7 +772,7 @@ func requireStoppedHomes(id string) error {
 			continue
 		}
 		if (id == "" && c.HomeLayout() == homes.LayoutVersion) || (id != "" && (c.HomeID() == id || containerMountsHomeID(c, id))) {
-			return fmt.Errorf("container %s is running; stop it first (agentbox stop)", c.Name)
+			return errHomeInUse{op: op, container: c.Name, root: c.Workspace()}
 		}
 	}
 	return nil

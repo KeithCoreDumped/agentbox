@@ -44,6 +44,22 @@ func ShortImageID(id string) string {
 	return id
 }
 
+// displayNameOrID shows a container reference that may be either a
+// name or a Docker ID: a full hex ID is shortened to 12 characters, a
+// name is kept as is.
+func displayNameOrID(s string) string {
+	id := strings.TrimPrefix(s, "sha256:")
+	if len(id) <= 12 {
+		return s
+	}
+	for _, r := range id {
+		if !strings.ContainsRune("0123456789abcdef", r) {
+			return s
+		}
+	}
+	return id[:12]
+}
+
 // WorkspaceResources is everything Agentbox created for one workspace
 // apart from the registry entry, grant file and HOME, which callers
 // handle (plan 261102-cli-workspace-unit §3.4).

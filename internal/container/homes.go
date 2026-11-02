@@ -23,7 +23,7 @@ func checkExistingHome(c Info, id string) error {
 	for _, n := range notes {
 		if n == homes.NoteError {
 			return fmt.Errorf("container %s HOME layout is invalid (labels layout=%q volume=%q home-id=%q); run `agentbox doctor`",
-				c.Name, c.HomeLayout(), c.HomeVolume(), c.HomeID())
+				c.Name, c.HomeLayout(), c.HomeVolume(), homes.ShortID(c.HomeID()))
 		}
 	}
 	if c.HomeLayout() == homes.LayoutVersion {
@@ -488,7 +488,7 @@ func HomeReferrers(id string) ([]string, error) {
 
 // RunningHomeReferrers finds running containers mounting one HOME,
 // including containers without Agentbox labels.
-func RunningHomeReferrers(id string) ([]string, error) {
+func RunningHomeReferrers(id string) ([]Info, error) {
 	if !homes.ValidID(id) {
 		return nil, fmt.Errorf("invalid workspace ID")
 	}
@@ -500,19 +500,19 @@ func RunningHomeReferrers(id string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var names []string
+	var out []Info
 	for _, c := range infos {
 		if !c.Running() {
 			continue
 		}
 		for _, m := range c.HostMounts {
 			if m.Type == "volume" && m.Source == homes.VolumeName && m.Subpath == homes.HomeRel(id) {
-				names = append(names, c.Name)
+				out = append(out, c)
 				break
 			}
 		}
 	}
-	return names, nil
+	return out, nil
 }
 
 // BackupVolume tars the entire named volume to w.
