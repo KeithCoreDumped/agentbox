@@ -66,7 +66,24 @@ type Journal struct {
 	BackupDone bool                  `json:"backupDone"`
 	Plan       *Plan                 `json:"plan"`
 	Steps      map[string]*stepState `json:"steps"`
-	Complete   bool                  `json:"complete,omitempty"`
+	// Files is how the plan's copy list was split against the new
+	// container before the first copy. A resumed run reuses it: entries it
+	// copied itself must not look like files of the new base.
+	Files    *FileSplit `json:"files,omitempty"`
+	Complete bool       `json:"complete,omitempty"`
+	// Accepted marks a replay with failed items whose new container the
+	// user chose to use anyway (Accept).
+	Accepted bool `json:"accepted,omitempty"`
+	// Discarded marks a replay whose new container was removed after
+	// failures (Discard); the old container stayed active.
+	Discarded bool `json:"discarded,omitempty"`
+}
+
+// FileSplit partitions Plan.Copy: Copy is copied into the new container,
+// Conflict already existed there (backed up, reported as not migrated).
+type FileSplit struct {
+	Copy     []string `json:"copy"`
+	Conflict []string `json:"conflict"`
 }
 
 // LoadJournal returns the unfinished journal in dir, or nil.
@@ -144,12 +161,13 @@ func Run(ctx context.Context, in RunInput) (*Report, error) {
 		}
 		ts := now().UTC()
 		j = &Journal{Version: 1, Source: in.Source, CreatedAt: ts, Plan: in.Plan, Steps: map[string]*stepState{},
-			BackupDir: filepath.Join(in.Dir, ts.Format("20060102-150405"))}
+			BackupDir: newBackupDir(in.Dir, ts)}
 	} else if in.Plan != nil && !samePlan(j.Plan, in.Plan) {
 		// The old container changed since the interrupted run: replan, but
 		// keep backups already taken.
 		j.Plan = in.Plan
 		j.Steps = map[string]*stepState{}
+		j.Files = nil
 		j.BackupDone = false
 	}
 	if j.Target != in.Target {
@@ -158,6 +176,7 @@ func Run(ctx context.Context, in RunInput) (*Report, error) {
 		}
 		j.Target = in.Target
 		j.Steps = map[string]*stepState{}
+		j.Files = nil
 	}
 	r.j = j
 	if err := j.save(in.Dir); err != nil {
@@ -713,8 +732,16 @@ const (
 	keyAudit     = "check:dpkg"
 )
 
-// conflicts returns plan entries that already exist in the new container.
+// conflicts returns the plan entries to copy and those that already exist
+// in the new container. The split is taken once, against the new
+// container before anything was copied, and kept in the journal.
 func (r *runner) conflicts() (copyList []string, conflict []string) {
+	if f := r.j.Files; f != nil {
+		return f.Copy, f.Conflict
+	}
+	if r.pre == nil {
+		return nil, nil
+	}
 	for _, c := range r.j.Plan.Copy {
 		if e, ok := r.pre.Files[c.Path]; ok {
 			if c.Type == "d" && e.Type == "d" {
@@ -724,6 +751,10 @@ func (r *runner) conflicts() (copyList []string, conflict []string) {
 			continue
 		}
 		copyList = append(copyList, c.Path)
+	}
+	r.j.Files = &FileSplit{Copy: copyList, Conflict: conflict}
+	if err := r.j.save(r.in.Dir); err != nil {
+		fmt.Fprintf(r.progress, "agentbox: warning: cannot save replay journal: %v\n", err)
 	}
 	return copyList, conflict
 }
@@ -870,6 +901,92 @@ func SavePlan(dir, source string, p *Plan, now time.Time) error {
 	}
 	ts := now.UTC()
 	j := &Journal{Version: 1, Source: source, CreatedAt: ts, Plan: p, Steps: map[string]*stepState{},
-		BackupDir: filepath.Join(dir, ts.Format("20060102-150405"))}
+		BackupDir: newBackupDir(dir, ts)}
 	return j.save(dir)
+}
+
+// newBackupDir names the backup directory of a new replay after its start
+// time, with a suffix when an earlier replay (for example one discarded in
+// the same second) already used the name.
+func newBackupDir(dir string, ts time.Time) string {
+	base := filepath.Join(dir, ts.Format("20060102-150405"))
+	name := base
+	for i := 2; ; i++ {
+		if _, err := os.Lstat(name); errors.Is(err, os.ErrNotExist) {
+			return name
+		}
+		name = fmt.Sprintf("%s-%d", base, i)
+	}
+}
+
+// Accept settles a replay with failed items whose new container the user
+// chose to use: the report (with OutcomeAccepted, keeping the failed items
+// and their retry commands) and the journal, marked complete, move into
+// the backup directory. It is also called after a successful replay and
+// with a nil rep to finish an interrupted accept; without an unfinished
+// journal it does nothing.
+func Accept(dir string, rep *Report) error {
+	_, err := settle(dir, rep, OutcomeAccepted)
+	return err
+}
+
+// Discard settles a replay with failed items whose new container is
+// removed: the report (with OutcomeRestored) stays in the backup
+// directory with the backups, the journal moves there marked discarded,
+// and no unfinished journal is left, so the next upgrade collects and
+// confirms a new plan instead of resuming this one. rep may be nil when an
+// interrupted restore is finished. It returns the backup directory ("" when
+// there was no unfinished journal).
+func Discard(dir string, rep *Report) (string, error) {
+	return settle(dir, rep, OutcomeRestored)
+}
+
+func settle(dir string, rep *Report, outcome string) (string, error) {
+	j, err := LoadJournal(dir)
+	if err != nil || j == nil {
+		return "", err
+	}
+	if err := os.MkdirAll(j.BackupDir, 0o700); err != nil {
+		return "", err
+	}
+	reportPath := filepath.Join(j.BackupDir, "report.txt")
+	switch {
+	case rep != nil:
+		if !rep.OK() {
+			rep.Outcome = outcome
+		}
+		if err := atomicfile.Write(reportPath, []byte(rep.String()), 0o600); err != nil {
+			return "", err
+		}
+	case outcome == OutcomeRestored:
+		// Finishing an interrupted restore: Run wrote the report without
+		// the outcome.
+		data, err := os.ReadFile(reportPath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		note := outcomeNote(outcome, -1, "")
+		if !bytes.Contains(data, []byte(note)) {
+			if err := atomicfile.Write(reportPath, append(data, note...), 0o600); err != nil {
+				return "", err
+			}
+		}
+	}
+	if outcome == OutcomeAccepted {
+		j.Complete = true
+		j.Accepted = rep == nil || !rep.OK()
+	} else {
+		j.Discarded = true
+	}
+	data, err := json.MarshalIndent(j, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if err := atomicfile.Write(filepath.Join(j.BackupDir, JournalFile), append(data, '\n'), 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Remove(filepath.Join(dir, JournalFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return j.BackupDir, nil
 }

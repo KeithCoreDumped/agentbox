@@ -465,32 +465,6 @@ func crossEpochFixture(t *testing.T) (string, string, *Info) {
 	return root, id, old
 }
 
-// A failed replay keeps the old container and the journal; the rerun
-// replays again and only then removes the old container.
-func TestCrossEpochReplayFailureKeepsOldContainer(t *testing.T) {
-	runs := stubReplay(t, true)
-	root, id, old := crossEpochFixture(t)
-	if _, err := Upgrade(root, "default", testPublishedImage, Options{Yes: true}, io.Discard); err == nil || !strings.Contains(err.Error(), "rerun `agentbox upgrade`") {
-		t.Fatalf("failed replay: %v", err)
-	}
-	if c, _ := inspectByNameOrID(old.ID); c == nil {
-		t.Fatal("failed replay removed the old container")
-	}
-	if st, _ := envstate.Load(id); st.Operation == nil || st.ContainerID != old.ID {
-		t.Fatalf("failed replay state: %+v", st)
-	}
-	*runs = 0
-	runs = stubReplay(t, false)
-	c, err := Upgrade(root, "default", testPublishedImage, Options{}, io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if *runs != 1 || c.ID == old.ID {
-		t.Fatalf("resumed replay runs=%d container=%s", *runs, c.ID)
-	}
-	onlyContainer(t, root, id)
-}
-
 func TestCrossEpochUpgradeAsksBeforeDiscarding(t *testing.T) {
 	runs := stubReplay(t, false)
 	root, id, old := unifiedFixture(t)

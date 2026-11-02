@@ -321,8 +321,11 @@ func TestRunResumesAfterFailure(t *testing.T) {
 	if rep.OK() || len(rep.Failed) != 2 {
 		t.Fatalf("expected 2 apt failures:\n%s", rep)
 	}
-	if !strings.Contains(rep.String(), "retry: sudo apt-get install -y htop") || !strings.Contains(rep.String(), "The old container is kept") {
-		t.Errorf("retry hints missing:\n%s", rep)
+	if !strings.Contains(rep.String(), "retry: sudo apt-get install -y htop") || strings.Contains(rep.String(), "Nothing was changed") {
+		t.Errorf("retry hints missing or outcome before a decision:\n%s", rep)
+	}
+	if !strings.Contains(rep.String(), "  file /opt/mytool/x\n") {
+		t.Fatalf("first run did not copy files:\n%s", rep)
 	}
 	j, err := LoadJournal(dir)
 	if err != nil || j == nil {
@@ -343,6 +346,104 @@ func TestRunResumesAfterFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, JournalFile)); !os.IsNotExist(err) {
 		t.Errorf("journal left: %v", err)
+	}
+	// Files the first run copied stay restored; they are not taken for
+	// files of the new base and are not backed up again.
+	text := rep.String()
+	restored := text[:strings.Index(text, "Restored with a different version")]
+	for _, f := range []string{"/opt/mytool/x", "/usr/local/bin/mytool", "/usr/local/share/ca-certificates/corp.crt"} {
+		if !strings.Contains(restored, "  file "+f+"\n") || strings.Contains(text, f+": already exists") {
+			t.Errorf("resumed report misplaces %s:\n%s", f, text)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "20261102-030405", filepath.FromSlash(f[1:]))); !os.IsNotExist(err) {
+			t.Errorf("%s backed up on resume: %v", f, err)
+		}
+	}
+	if !strings.Contains(text, "file /opt/conflict: already exists in the new base") {
+		t.Errorf("real conflict lost on resume:\n%s", text)
+	}
+	if n := len(callsWith(nw, "update-ca-certificates")); n != 1 {
+		t.Errorf("update-ca-certificates ran %d times", n)
+	}
+}
+
+// failedRun leaves an unfinished replay with two failed apt items.
+func failedRun(t *testing.T) (string, *Report) {
+	t.Helper()
+	d, _, _, nw := setup(t)
+	ctx := context.Background()
+	nw.updateFails = true
+	p, err := Prepare(ctx, PlanInput{Docker: d, Source: "old", BaseImage: "oldbase"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	rep, err := Run(ctx, RunInput{Docker: d, Plan: p, Source: "old", Target: "new", Dir: dir, Now: fixedNow})
+	if err != nil || rep.OK() {
+		t.Fatalf("expected failures: %v\n%s", err, rep)
+	}
+	return dir, rep
+}
+
+func TestAcceptKeepsFailedItemsAndFinishesJournal(t *testing.T) {
+	dir, rep := failedRun(t)
+	if err := Accept(dir, rep); err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(dir, "20261102-030405")
+	report, _ := os.ReadFile(filepath.Join(backup, "report.txt"))
+	for _, want := range []string{"retry: sudo apt-get install -y htop", "The new container is used although 2 items failed", "agentbox exec -- sudo apt-get"} {
+		if !strings.Contains(string(report), want) {
+			t.Errorf("report lacks %q:\n%s", want, report)
+		}
+	}
+	if j, _ := LoadJournal(dir); j != nil {
+		t.Fatal("unfinished journal left after accept")
+	}
+	j, err := LoadJournal(backup)
+	if err != nil || j == nil || !j.Complete || !j.Accepted || j.Discarded {
+		t.Fatalf("settled journal %+v %v", j, err)
+	}
+	if err := Accept(dir, nil); err != nil {
+		t.Fatalf("second accept: %v", err)
+	}
+}
+
+func TestDiscardKeepsReportAndStartsFresh(t *testing.T) {
+	dir, rep := failedRun(t)
+	got, err := Discard(dir, rep)
+	backup := filepath.Join(dir, "20261102-030405")
+	if err != nil || got != backup {
+		t.Fatalf("discard = %q, %v", got, err)
+	}
+	report, _ := os.ReadFile(filepath.Join(backup, "report.txt"))
+	if !strings.Contains(string(report), "Nothing was changed: 2 items failed") || !strings.Contains(string(report), "retry: sudo apt-get install -y htop") {
+		t.Errorf("report:\n%s", report)
+	}
+	if _, err := os.Stat(filepath.Join(backup, "etc/bash.bashrc")); err != nil {
+		t.Errorf("backups not kept: %v", err)
+	}
+	if j, _ := LoadJournal(dir); j != nil {
+		t.Fatal("discarded journal would be resumed")
+	}
+	if j, _ := LoadJournal(backup); j == nil || !j.Discarded || j.Complete {
+		t.Fatalf("settled journal %+v", j)
+	}
+	if again, err := Discard(dir, nil); err != nil || again != "" {
+		t.Fatalf("second discard = %q, %v", again, err)
+	}
+}
+
+// An interrupted restore finishes without the report in memory: the
+// outcome is appended to the report Run wrote.
+func TestDiscardWithoutReportAppendsOutcome(t *testing.T) {
+	dir, _ := failedRun(t)
+	if _, err := Discard(dir, nil); err != nil {
+		t.Fatal(err)
+	}
+	report, _ := os.ReadFile(filepath.Join(dir, "20261102-030405", "report.txt"))
+	if !strings.Contains(string(report), "Failed (2)") || !strings.Contains(string(report), "Nothing was changed: some items failed") {
+		t.Errorf("report:\n%s", report)
 	}
 }
 

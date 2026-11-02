@@ -15,7 +15,19 @@ type Report struct {
 	BackupDir string `json:"backupDir"`
 	// Unavailable repeats Plan.Unavailable.
 	Unavailable string `json:"unavailable,omitempty"`
+	// Outcome records what happened after a replay with failed items:
+	// OutcomeAccepted or OutcomeRestored; empty until decided.
+	Outcome string `json:"outcome,omitempty"`
 }
+
+// Outcomes of a replay with failed items (Accept, Discard).
+const (
+	// OutcomeAccepted: the new container is used despite the failures.
+	OutcomeAccepted = "accepted"
+	// OutcomeRestored: the new container was removed and the old one
+	// stays active; nothing changed.
+	OutcomeRestored = "restored"
+)
 
 // Item is one report line.
 type Item struct {
@@ -26,7 +38,8 @@ type Item struct {
 	Reason     string `json:"reason,omitempty"`
 	Backup     string `json:"backup,omitempty"`
 	// Retry is a command to run in the new container (e.g. through
-	// `agentbox exec`); rerunning `agentbox upgrade` also retries.
+	// `agentbox exec`) after accepting the failures. "agentbox upgrade"
+	// marks items only a new replay can retry.
 	Retry string `json:"retry,omitempty"`
 }
 
@@ -298,8 +311,44 @@ func (r *Report) String() string {
 	if r.BackupDir != "" {
 		fmt.Fprintf(&b, "Backups and this report: %s\n", r.BackupDir)
 	}
-	if !r.OK() {
-		b.WriteString("The old container is kept. Run the retry commands in the new container, or rerun `agentbox upgrade` to retry the failed items.\n")
-	}
+	b.WriteString(r.outcomeText())
 	return b.String()
+}
+
+func (r *Report) outcomeText() string {
+	if r.OK() {
+		return ""
+	}
+	return outcomeNote(r.Outcome, len(r.Failed), r.firstRetry())
+}
+
+// outcomeNote ends the report of a replay with failed items. failed < 0
+// means the count is not known (finishing an interrupted restore).
+func outcomeNote(outcome string, failed int, retry string) string {
+	what := "some items"
+	if failed >= 0 {
+		what = plural(failed, "item", "items")
+	}
+	switch outcome {
+	case OutcomeAccepted:
+		s := fmt.Sprintf("The new container is used although %s failed to replay. Run the retry commands above in it", what)
+		if retry != "" {
+			s += ", for example `agentbox exec -- " + retry + "`"
+		}
+		return s + ".\n"
+	case OutcomeRestored:
+		return fmt.Sprintf("Nothing was changed: %s failed to replay, so the new container was removed and the old container is active again. "+
+			"Fix the failed items in the old container (for example through `agentbox exec`) or undo those changes there, "+
+			"then rerun `agentbox upgrade` to start a new replay.\n", what)
+	}
+	return ""
+}
+
+func (r *Report) firstRetry() string {
+	for _, it := range r.Failed {
+		if it.Retry != "" && it.Retry != "agentbox upgrade" {
+			return it.Retry
+		}
+	}
+	return ""
 }

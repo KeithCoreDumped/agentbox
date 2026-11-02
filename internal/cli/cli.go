@@ -40,7 +40,10 @@ Workspaces:
 Maintenance:
   agentbox grant apply [PATH|--all] [--yes]
                                          apply grant and host changes, keeping the writable layer
-  agentbox upgrade [PATH|--all] [--yes]  move to a new image, environment revision or helper
+  agentbox upgrade [PATH|--all] [--yes]  move to a new image, environment revision or helper; when system
+                                         changes fail to replay across epochs, a terminal asks whether to
+                                         use the new container anyway (--yes does not accept), otherwise
+                                         the old container is restored unchanged
   agentbox reset [PATH] [--yes]          replace the container with a fresh one (discards the writable layer)
 
 Configuration:

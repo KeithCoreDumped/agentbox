@@ -12,7 +12,9 @@
 // recorded versions and a latest-version fallback, copies of unowned new
 // files under /usr/local and /opt), backs up report-only files to
 // Dir(StateDir(), id12)/<timestamp>/, verifies the result and returns the
-// four-group Report. Progress is journaled in Dir/journal.json; a rerun
+// four-group Report. Progress is journaled in Dir/journal.json (including
+// the split of copied files against the new container, so a resumed run
+// reports what the first run copied as restored); a rerun
 // resumes it.
 //
 // Wiring into the cross-epoch upgrade (the single function the container
@@ -36,10 +38,18 @@
 //	rep, err := replay.Run(ctx, replay.RunInput{Docker: d, Plan: plan, Source: old.ID,
 //		Target: candidate.ID, Dir: dir, Progress: w})
 //	fmt.Fprint(w, rep.String())
-//	// 5. Only when err == nil && rep.OK(): remove the old container. Otherwise
-//	//    keep the old container, the candidate and the journal and fail with
-//	//    "rerun `agentbox upgrade`"; the rerun calls Run again with the same
-//	//    Source (a different Target restarts the in-container steps).
+//	// 5. err != nil (no report: interrupted, docker failed): keep the old
+//	//    container, the candidate and the journal; rerunning `agentbox
+//	//    upgrade` calls Run again with the same Source and resumes (a
+//	//    different Target restarts the in-container steps).
+//	//    rep.OK(), or failures the user accepts in a terminal (--yes does
+//	//    not accept): record the finished replay, replay.Accept(dir, rep)
+//	//    (report keeps the failed items and retry commands), then remove
+//	//    the old container.
+//	//    Failures not accepted (answer N, no terminal): replay.Discard(dir,
+//	//    rep) keeps the report and backups but no unfinished journal, the
+//	//    candidate is removed and the old container stays active; the next
+//	//    upgrade prepares and confirms a new plan.
 //
 // The replay runs as root in the new container and needs the network for
 // apt-get update and npm/pip; under a restricted network grant those items

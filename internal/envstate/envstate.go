@@ -64,6 +64,10 @@ const (
 	PhaseCreating  = "creating"
 	PhaseSwitching = "switching"
 	PhaseMigrating = "migrating"
+	// PhaseRestoring undoes a cross-epoch upgrade whose replay failed
+	// and was not accepted: the candidate is removed and the source
+	// container stays active.
+	PhaseRestoring = "restoring"
 )
 
 // File is one workspace's environment state.
@@ -141,6 +145,10 @@ type Operation struct {
 	// TargetRef is the configured image reference of a reset or rebuild;
 	// TargetImage holds the pinned image ID.
 	TargetRef string `json:"targetRef,omitempty"`
+	// ReplayDone records that the cross-epoch replay into the candidate
+	// finished (without failures, or with failures the user accepted), so
+	// a resumed switch does not replay again.
+	ReplayDone bool `json:"replayDone,omitempty"`
 }
 
 // OldFormatError is a state file this version will not take over.

@@ -138,7 +138,11 @@ func planUpgradeLocked(root, profile, id, imageTag string) (*Plan, error) {
 		// already be gone.
 		plan.resumeOnly = true
 		plan.Container = op.SourceName
-		plan.Actions = append(plan.Actions, "resume the unfinished upgrade")
+		if crossEpochReplay(op) && op.Phase == envstate.PhaseRestoring {
+			plan.Actions = append(plan.Actions, "finish restoring the old container after a failed replay (nothing is upgraded)")
+		} else {
+			plan.Actions = append(plan.Actions, "resume the unfinished upgrade")
+		}
 		return plan, nil
 	}
 	c, err := Find(id)
@@ -372,6 +376,11 @@ func executeUpgrade(root, profile, id string, plan *Plan, progress io.Writer) (*
 	}
 	if op := opOf(st); op != nil && !legacyJournal(op) && (op.Kind == envstate.OpReplace || op.Kind == envstate.OpRebuild) {
 		var g grants.Grant
+		if crossEpochReplay(op) && op.Phase == envstate.PhaseRestoring {
+			// Finishing a restore creates nothing; the grant is not used.
+			_, err := resumeReplace(root, profile, id, st, g, progress)
+			return nil, err
+		}
 		if op.Kind == envstate.OpRebuild {
 			g, err = CheckWorkspaceGrant(root, profile, nil)
 		} else {

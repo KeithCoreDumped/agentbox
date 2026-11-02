@@ -14,6 +14,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/replay"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -98,6 +99,10 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 	if old != nil && (old.WorkspaceID() != id || old.Labels[LabelManaged] != "true") {
 		return nil, fmt.Errorf("container %s does not belong to this workspace", old.Name)
 	}
+	if crossEpochReplay(op) && op.Phase == envstate.PhaseRestoring {
+		// An interrupted restore after a failed replay: finish it.
+		return nil, restoreAfterReplay(id, st, old, nil, progress)
+	}
 	wasRunning := op.OldRunning
 	fail := func(err error) error { return failMaintenance(id, st, old, wasRunning, err) }
 	final := workspace.ContainerName(root, profile)
@@ -165,9 +170,22 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 		}
 	}
 
-	if op.Kind == envstate.OpRebuild && op.Command == "upgrade" && (old == nil || old.ID != candidate.ID) {
-		if err := replayIntoCandidate(id, old, *candidate, progress); err != nil {
-			return nil, fail(err)
+	if crossEpochReplay(op) && (old == nil || old.ID != candidate.ID) {
+		if !op.ReplayDone {
+			rep, err := replayIntoCandidate(id, old, *candidate, progress)
+			if err != nil {
+				return nil, fail(err)
+			}
+			if err := settleReplay(id, st, old, rep, progress); err != nil {
+				var restored *ReplayRestoredError
+				if errors.As(err, &restored) {
+					return nil, err
+				}
+				return nil, fail(err)
+			}
+		} else if err := replay.Accept(replayDir(id), nil); err != nil {
+			// An interrupted switch after the replay finished.
+			fmt.Fprintf(progress, "agentbox: warning: cannot settle the replay journal: %v\n", err)
 		}
 	}
 	if old != nil && old.ID != candidate.ID {
@@ -346,6 +364,12 @@ func ensureCandidate(st *envstate.File, o createOpts, progress io.Writer) (*Info
 		}
 	}
 	return create()
+}
+
+// crossEpochReplay reports the replacement of a cross-epoch upgrade,
+// which replays system changes into the new container.
+func crossEpochReplay(op *envstate.Operation) bool {
+	return op != nil && op.Kind == envstate.OpRebuild && op.Command == "upgrade"
 }
 
 // replacing reports an operation that replaces an existing container.

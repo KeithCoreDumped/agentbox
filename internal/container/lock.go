@@ -59,6 +59,8 @@ func pendingOperationError(st *envstate.File) error {
 	op := st.Operation
 	hint := "run the matching maintenance command to retry"
 	switch {
+	case op.Phase == envstate.PhaseRestoring:
+		hint = "run `agentbox " + op.Command + "` to finish restoring the old container"
 	case op.Command != "":
 		hint = "run `agentbox " + op.Command + "` to resume it"
 	case op.Kind == envstate.OpCreate:

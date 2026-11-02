@@ -36,7 +36,8 @@ func maintenanceFailure(command string, err error, root string, stderr io.Writer
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 2
 	}
-	if errors.Is(err, container.ErrDeclined) || errors.Is(err, container.ErrActiveExec) {
+	var restored *container.ReplayRestoredError
+	if errors.Is(err, container.ErrDeclined) || errors.Is(err, container.ErrActiveExec) || errors.As(err, &restored) {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
 	}
