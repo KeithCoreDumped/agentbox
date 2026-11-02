@@ -78,7 +78,7 @@ func reaperTarget(containerID string) (Info, error) {
 		return Info{}, err
 	}
 	if c == nil {
-		return Info{}, fmt.Errorf("container not found: %s", containerID)
+		return Info{}, fmt.Errorf("container not found: %s", displayNameOrID(containerID))
 	}
 	return *c, nil
 }

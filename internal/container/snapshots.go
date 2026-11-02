@@ -347,7 +347,7 @@ func flattenRoundTrip(commitID string, baseLayers []string, tag string, labels m
 		return res, fmt.Errorf("loading saved container changes: %w", err)
 	}
 	if got := ImageDigest(tag); got != res.ImageID {
-		return res, fmt.Errorf("loaded image %s is %s, want %s", tag, got, res.ImageID)
+		return res, fmt.Errorf("loaded image %s is %s, want %s", tag, shortImageID(got), shortImageID(res.ImageID))
 	}
 	return res, nil
 }

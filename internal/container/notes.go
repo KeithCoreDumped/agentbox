@@ -8,6 +8,22 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
+// UnversionedTargetChanged reports whether an unversioned target image
+// (targetID, the local image ID; "" when absent) differs from the base
+// the workspace was created from. `agentbox upgrade` then creates a new
+// system environment, the cross case of decideUpgrade. Without a
+// recorded base ID, a versioned applied environment always differs from
+// an unversioned target.
+func UnversionedTargetChanged(applied, target envver.Version, st *envstate.File, targetID string) bool {
+	if target.Versioned() || targetID == "" {
+		return false
+	}
+	if st != nil && st.BaseImageDigest != "" {
+		return targetID != st.BaseImageDigest
+	}
+	return applied.Versioned()
+}
+
 // ImageStale is kept for grant/image identity checks that are not
 // versioned. Versioned environments use UpgradeNotes instead of digest
 // mismatch.

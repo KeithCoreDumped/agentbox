@@ -34,7 +34,8 @@ Workspaces:
   agentbox status [PATH] [--details]     show usability, changes and next steps
   agentbox exec [PATH] -- CMD            run a command inside the workspace container
   agentbox stop [PATH]                   stop the workspace container
-  agentbox export [PATH|--id ID|--all]   write a workspace archive (or every HOME) to stdout
+  agentbox export [PATH|--id ID|--all]   write a workspace archive (or every HOME) to stdout;
+                                         the container must be stopped
   agentbox import [--replace] [--yes]    restore an archive from stdin to its original path
 
 Maintenance:

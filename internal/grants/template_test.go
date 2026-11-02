@@ -6,6 +6,22 @@ import (
 	"testing"
 )
 
+// The template speaks of the container being changed, not of the
+// internal recreate/rebuild/generation vocabulary.
+func TestTemplateAvoidsInternalContainerWords(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		tmpl := strings.ToLower(Template("/ws", goos))
+		for _, w := range []string{"recreate", "rebuild", "generation"} {
+			if strings.Contains(tmpl, w) {
+				t.Errorf("%s template mentions %q", goos, w)
+			}
+		}
+		if !strings.Contains(tmpl, "takes effect on the next\n# session; no container change") {
+			t.Errorf("%s template lacks the permission note", goos)
+		}
+	}
+}
+
 func TestTemplateAndUnknownKey(t *testing.T) {
 	root := t.TempDir()
 	g, err := Parse([]byte(Template(root, "linux")), root)

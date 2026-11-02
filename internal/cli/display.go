@@ -20,6 +20,21 @@ func shortID(id string) string {
 	return id
 }
 
+// shortCommit is the 12-char display form of a commit hash (plan §5).
+// Only a bare hex hash is shortened; a describe-style version such as
+// v2.5.0-3-gabc1234, or "dev", is shown as is.
+func shortCommit(s string) string {
+	if len(s) <= 12 {
+		return s
+	}
+	for _, r := range s {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", r) {
+			return s
+		}
+	}
+	return s[:12]
+}
+
 // tildePath abbreviates the user's home directory to ~.
 func tildePath(p string) string {
 	home, err := os.UserHomeDir()

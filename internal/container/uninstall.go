@@ -22,6 +22,8 @@ func AgentboxImages() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// seen holds refs and the short IDs of listed images, so a tagged
+	// snapshot is listed once, by its tag, and not again by its ID.
 	seen := map[string]bool{}
 	var refs []string
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -37,13 +39,14 @@ func AgentboxImages() ([]string, error) {
 			seen[ref] = true
 			refs = append(refs, ref)
 		}
+		seen[ShortImageID(f[2])] = true
 	}
 	snaps, err := runDocker("image", "ls", "--all", "-q", "--no-trunc", "--filter", "label="+labelSnapshotMark+"=true")
 	if err != nil {
 		return nil, err
 	}
 	for _, id := range strings.Fields(string(snaps)) {
-		if !seen[id] {
+		if !seen[id] && !seen[ShortImageID(id)] {
 			seen[id] = true
 			refs = append(refs, id)
 		}
@@ -53,7 +56,9 @@ func AgentboxImages() ([]string, error) {
 }
 
 // RemoveImages removes refs, retrying while children block parents.
-// Images still in use are reported, not forced.
+// Images still in use are reported, not forced. An image already gone
+// (for example a snapshot removed with its workspace) is not reported
+// again.
 func RemoveImages(refs []string, progress io.Writer) []error {
 	left := refs
 	var errs []error
@@ -61,9 +66,13 @@ func RemoveImages(refs []string, progress io.Writer) []error {
 		var next []string
 		errs = nil
 		for _, ref := range left {
-			if _, err := runDocker("image", "rm", ref); err != nil && !noSuchImage(err) {
+			_, err := runDocker("image", "rm", ref)
+			if err != nil && noSuchImage(err) {
+				continue
+			}
+			if err != nil {
 				next = append(next, ref)
-				errs = append(errs, fmt.Errorf("%s: %w", ShortImageID(ref), err))
+				errs = append(errs, fmt.Errorf("%s: %w", displayRef(ref), err))
 				continue
 			}
 			fmt.Fprintf(progress, "agentbox: removed image %s\n", displayRef(ref))

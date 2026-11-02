@@ -74,7 +74,7 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "Helper protocol: %d\n", p)
 		}
 		labels, _ := container.ImageLabels(cfg.Image.Ref())
-		fmt.Fprintf(stdout, "CLI commit: %s\nImage commit: %s\n", shortID(version), shortID(labels[container.LabelCommit]))
+		fmt.Fprintf(stdout, "CLI commit: %s\nImage commit: %s\n", shortCommit(version), shortCommit(labels[container.LabelCommit]))
 		if a.State != nil {
 			fmt.Fprintf(stdout, "State schema: %d\n", a.State.SchemaVersion)
 			if g, ok := a.State.Active(); ok {
@@ -113,6 +113,20 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// containerImage is the image a container was created from, by tag
+// (plan 261102-cli-workspace-unit §5): a container created from the
+// saved changes reports the snapshot image ID, shown as its
+// agentbox-snapshot tag; any other bare image ID is shortened.
+func containerImage(c container.Info) string {
+	if c.SnapshotImage() != "" && c.Image == c.SnapshotImage() {
+		return container.SnapshotTag(c.WorkspaceID())
+	}
+	if strings.HasPrefix(c.Image, "sha256:") {
+		return shortID(c.Image)
+	}
+	return c.Image
 }
 
 // cmdInspect is the detail table of `agentbox status --details`:
@@ -212,7 +226,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 	default:
 		fmt.Fprintf(tw, "container state:\t%s\n", containerState(c))
 		fmt.Fprintf(tw, "hostname:\t%s\n", c.Hostname)
-		fmt.Fprintf(tw, "container image:\t%s\n", c.Image)
+		fmt.Fprintf(tw, "container image:\t%s\n", containerImage(*c))
 		if gerr == nil {
 			fmt.Fprintf(tw, "grant applied:\t%s\n", yesNo(grants.Digest(g) == c.GrantsDigest()))
 		}

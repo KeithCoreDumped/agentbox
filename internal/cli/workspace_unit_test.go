@@ -42,7 +42,7 @@ case "$1" in
   image)
     case "$2" in
       ls) case "$*" in *io.agentbox.snapshot=true*) out snaps ;; *Repository*) out images ;; esac ;;
-      inspect) case "$*" in *Config.Labels*) out snaplabels ;; *.Created*) echo 2026-10-31T07:07:00Z ;; *) echo "Error: No such image" >&2; exit 1 ;; esac ;;
+      inspect) case "$*" in *Config.Labels*) out snaplabels ;; *.Created*) echo 2026-10-31T07:07:00Z ;; *{{.Id}}*) [ -f "$d/imageid" ] || { echo "Error: No such image" >&2; exit 1; }; out imageid ;; *) echo "Error: No such image" >&2; exit 1 ;; esac ;;
     esac ;;
   volume) case "$2" in ls) out volumes ;; inspect) echo "Error: No such volume" >&2; exit 1 ;; esac ;;
   network) case "$2" in ls) out networks ;; esac ;;
@@ -369,7 +369,7 @@ func TestUnmanageIDPrefixAmbiguous(t *testing.T) {
 	fakeHomes(t, homes.Entry{ID: a, Home: true}, homes.Entry{ID: b, Home: true})
 	var out, errb bytes.Buffer
 	if code := Run([]string{"unmanage", "--id", "abcdef"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "ambiguous") ||
-		!strings.Contains(errb.String(), a[:16]) || !strings.Contains(errb.String(), b[:16]) {
+		!strings.Contains(errb.String(), a[:12]) || !strings.Contains(errb.String(), b[:12]) || strings.Contains(errb.String(), a[:13]) {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 }

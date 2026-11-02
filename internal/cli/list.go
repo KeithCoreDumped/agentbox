@@ -157,7 +157,7 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 			notes = append(notes, "earlier layout (agentbox upgrade)")
 		}
 		if st != nil && st.Operation != nil {
-			notes = append(notes, "unfinished "+st.Operation.Kind)
+			notes = append(notes, "unfinished "+container.OperationName(st.Operation))
 		}
 		home, hn := homeCol(id)
 		notes = append(notes, hn...)
@@ -230,6 +230,15 @@ func containerNotes(c container.Info, cfg config.Config, cfgErr error, currentDi
 		latest := container.LatestVersion(cfg.Image.Ref())
 		for _, n := range container.UpgradeNotes(applied, latest) {
 			if n == "upgrade" || n == "new-epoch" {
+				notes = append(notes, "upgrade available")
+			}
+		}
+		// A versioned environment whose configured image is an
+		// unversioned one with a different ID; the unversioned-applied
+		// case is ImageStale below.
+		if applied.Versioned() && !latest.Versioned() {
+			st, _ := envstate.Load(c.WorkspaceID())
+			if container.UnversionedTargetChanged(applied, latest, st, currentDigest) {
 				notes = append(notes, "upgrade available")
 			}
 		}

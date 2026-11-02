@@ -1701,7 +1701,7 @@ func Start(nameOrID string) error {
 		return e
 	}
 	if c == nil {
-		return fmt.Errorf("container not found: %s", nameOrID)
+		return fmt.Errorf("container not found: %s", displayNameOrID(nameOrID))
 	}
 	return startContainer(*c, io.Discard)
 }
@@ -1760,7 +1760,7 @@ func Running(nameOrID string) (bool, error) {
 		return false, err
 	}
 	if len(infos) == 0 {
-		return false, fmt.Errorf("container not found: %s", nameOrID)
+		return false, fmt.Errorf("container not found: %s", displayNameOrID(nameOrID))
 	}
 	return infos[0].Running(), nil
 }
