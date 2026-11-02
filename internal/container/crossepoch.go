@@ -19,8 +19,8 @@ import (
 // collects the old container's system changes, confirms them, creates the
 // new container, replays them into it and removes the old container when
 // the replay reports no failures or the user accepts the failures in a
-// terminal. Otherwise (answer N, no terminal; --yes does not accept) the
-// upgrade is undone: the new container is removed and the old one stays
+// terminal without --yes. Otherwise (answer N, no terminal, or --yes,
+// which neither asks nor accepts) the upgrade is undone: the new container is removed and the old one stays
 // active (restoreAfterReplay).
 
 // replayDocker runs the replay through the docker CLI. Tests replace it
@@ -106,10 +106,10 @@ func replayIntoCandidate(id string, old *Info, candidate Info, progress io.Write
 }
 
 // askAcceptReplayFailures asks whether to use the new container although
-// n system changes failed to replay. Only a terminal can accept: --yes
-// does not (as it does not imply --delete-home), and without a terminal
-// the answer is no, which restores the old container. Tests replace it or
-// the prompt answers.
+// n system changes failed to replay. Only a terminal can accept, and only
+// without --yes (settleReplay does not ask then, as --yes does not imply
+// --delete-home); without a terminal the answer is no, which restores the
+// old container. Tests replace it or the prompt answers.
 var askAcceptReplayFailures = func(w io.Writer, n int) bool {
 	if !prompt.Interactive() {
 		return false
@@ -153,10 +153,15 @@ func (e *ReplayRestoredError) Error() string {
 // settleReplay decides what happens after a replay with failed items:
 // the user accepts them in a terminal (the switch continues and the
 // report keeps the failed items with their retry commands), or the
-// upgrade is undone (restoreAfterReplay).
-func settleReplay(id string, st *envstate.File, old *Info, rep *replay.Report, progress io.Writer) error {
+// upgrade is undone (restoreAfterReplay). With yes (--yes) it does not
+// ask and restores, with or without a terminal.
+func settleReplay(id string, st *envstate.File, old *Info, rep *replay.Report, yes bool, progress io.Writer) error {
 	if rep.OK() {
 		return markReplayDone(id, st, rep, progress)
+	}
+	if yes {
+		fmt.Fprintf(progress, "agentbox: not asking whether to use the new container: --yes does not accept failed replays; rerun `agentbox upgrade` without --yes in a terminal to choose\n")
+		return restoreAfterReplay(id, st, old, rep, progress)
 	}
 	if askAcceptReplayFailures(progress, len(rep.Failed)) {
 		if err := markReplayDone(id, st, rep, progress); err != nil {

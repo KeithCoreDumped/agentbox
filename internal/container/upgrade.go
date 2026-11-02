@@ -52,7 +52,7 @@ func Upgrade(root, profile, imageTag string, opts Options, progress io.Writer) (
 			return nil, err
 		}
 	}
-	return executeUpgrade(root, profile, id, plan, progress)
+	return executeUpgrade(root, profile, id, plan, opts.Yes, progress)
 }
 
 // Plan is what a maintenance command will do for one workspace and the
@@ -357,7 +357,7 @@ func componentPrompt(c Info, man *release.Manifest, chain []release.Migration, d
 	}, nil
 }
 
-func executeUpgrade(root, profile, id string, plan *Plan, progress io.Writer) (*Info, error) {
+func executeUpgrade(root, profile, id string, plan *Plan, yes bool, progress io.Writer) (*Info, error) {
 	if plan.notCreated {
 		fmt.Fprintln(progress, "agentbox: container not created; it is created from the current image on first use")
 		return nil, nil
@@ -378,7 +378,7 @@ func executeUpgrade(root, profile, id string, plan *Plan, progress io.Writer) (*
 		var g grants.Grant
 		if crossEpochReplay(op) && op.Phase == envstate.PhaseRestoring {
 			// Finishing a restore creates nothing; the grant is not used.
-			_, err := resumeReplace(root, profile, id, st, g, progress)
+			_, err := resumeReplace(root, profile, id, st, g, yes, progress)
 			return nil, err
 		}
 		if op.Kind == envstate.OpRebuild {
@@ -391,7 +391,7 @@ func executeUpgrade(root, profile, id string, plan *Plan, progress io.Writer) (*
 			return nil, err
 		}
 		fmt.Fprintln(progress, "agentbox: resuming the unfinished upgrade")
-		c2, err := resumeReplace(root, profile, id, st, g, progress)
+		c2, err := resumeReplace(root, profile, id, st, g, yes, progress)
 		if err != nil || op.Kind == envstate.OpRebuild {
 			return finish(c2, err)
 		}
@@ -406,7 +406,7 @@ func executeUpgrade(root, profile, id string, plan *Plan, progress io.Writer) (*
 				return nil, &ConfirmationRequiredError{Prompt: p}
 			}
 		}
-		return executeUpgrade(root, profile, id, plan2, progress)
+		return executeUpgrade(root, profile, id, plan2, yes, progress)
 	}
 	c, err := Find(id)
 	if err != nil {
@@ -465,7 +465,7 @@ func executeUpgrade(root, profile, id string, plan *Plan, progress io.Writer) (*
 		if err := saveReplayPlan(id, c.ID, plan.replay); err != nil {
 			return nil, err
 		}
-		return finish(crossEpochRebuild(root, profile, id, *c, st, g, plan.image, plan.ref, plan.decision.target, progress))
+		return finish(crossEpochRebuild(root, profile, id, *c, st, g, plan.image, plan.ref, plan.decision.target, yes, progress))
 	}
 	g, err := CheckWorkspaceGrant(root, profile, c)
 	if err != nil {
@@ -476,7 +476,7 @@ func executeUpgrade(root, profile, id string, plan *Plan, progress io.Writer) (*
 		if err := beginReplace(root, profile, id, *c, st, replaceSpec{kind: envstate.OpReplace, command: "upgrade", image: plan.image}); err != nil {
 			return nil, err
 		}
-		c, err = resumeReplace(root, profile, id, st, g, progress)
+		c, err = resumeReplace(root, profile, id, st, g, yes, progress)
 		if err != nil {
 			return nil, err
 		}
@@ -501,7 +501,7 @@ func executeUpgrade(root, profile, id string, plan *Plan, progress io.Writer) (*
 // image. The writable layer is not kept; resumeReplace replays the
 // confirmed system changes (crossepoch.go) before removing the old
 // container.
-func crossEpochRebuild(root, profile, id string, old Info, st *envstate.File, g grants.Grant, pinned, ref string, target envver.Version, progress io.Writer) (*Info, error) {
+func crossEpochRebuild(root, profile, id string, old Info, st *envstate.File, g grants.Grant, pinned, ref string, target envver.Version, yes bool, progress io.Writer) (*Info, error) {
 	if _, err := prepareCreate(root, profile, pinned, progress); err != nil {
 		return nil, err
 	}
@@ -509,7 +509,7 @@ func crossEpochRebuild(root, profile, id string, old Info, st *envstate.File, g 
 	if err := beginReplace(root, profile, id, old, st, replaceSpec{kind: envstate.OpRebuild, command: "upgrade", image: pinned, ref: ref, target: target}); err != nil {
 		return nil, err
 	}
-	return resumeReplace(root, profile, id, st, g, progress)
+	return resumeReplace(root, profile, id, st, g, yes, progress)
 }
 
 func retryUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, overwrite bool, progress io.Writer) (*Info, error) {
