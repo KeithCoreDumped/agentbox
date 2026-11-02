@@ -46,6 +46,21 @@ func TestEnvImageRef(t *testing.T) {
 	if !strings.HasSuffix(EnvImageRef("ghcr.io/x/other:tag"), "-env:tag") {
 		t.Fatalf("fallback = %s", EnvImageRef("ghcr.io/x/other:tag"))
 	}
+	for in, want := range map[string]string{
+		"localhost:5000/keithcoredumped/agentbox-base:e3-local":   "localhost:5000/keithcoredumped/agentbox-env:e3-local",
+		"localhost:5000/keithcoredumped/agentbox-base":            "localhost:5000/keithcoredumped/agentbox-env:latest",
+		"127.0.0.1:5000/agentbox-base:e3-r1":                      "127.0.0.1:5000/agentbox-env:e3-r1",
+		"ghcr.io/keithcoredumped/agentbox-base:e2-r5@sha256:abcd": "ghcr.io/keithcoredumped/agentbox-env:e2-r5",
+		"ghcr.io/keithcoredumped/agentbox-base@sha256:abcd":       "ghcr.io/keithcoredumped/agentbox-env:latest",
+		"localhost:5000/x/agentbox-base:e3@sha256:abcd":           "localhost:5000/x/agentbox-env:e3",
+		"agentbox-base":                                "agentbox-env:latest",
+		"localhost:5000/x/other:t":                     "localhost:5000/x/other-env:t",
+		"agentbox-base.example:5000/x/agentbox-base:t": "agentbox-base.example:5000/x/agentbox-env:t",
+	} {
+		if got := EnvImageRef(in); got != want {
+			t.Errorf("EnvImageRef(%q) = %q, want %q", in, got, want)
+		}
+	}
 }
 
 func TestVersionFromLabels(t *testing.T) {

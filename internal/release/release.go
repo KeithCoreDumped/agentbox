@@ -103,13 +103,22 @@ func Parse(data []byte) (*Manifest, error) {
 }
 
 // EnvImageRef maps a managed base-image tag to the companion env
-// manifest image (agentbox-base → agentbox-env, same tag).
+// manifest image (agentbox-base → agentbox-env, same tag). The tag is the
+// part after the last ':' that follows the last '/', so a registry port
+// (localhost:5000/...) is not taken for a tag; a digest (@sha256:...) names
+// the base image only and is dropped. Without a tag the env tag is latest.
 func EnvImageRef(imageTag string) string {
-	name, tag, ok := strings.Cut(imageTag, ":")
-	if !ok {
-		name, tag = imageTag, "latest"
+	name := imageTag
+	if i := strings.IndexByte(name, '@'); i >= 0 {
+		name = name[:i]
 	}
-	name = strings.Replace(name, "agentbox-base", "agentbox-env", 1)
+	tag := "latest"
+	if i := strings.LastIndexByte(name, ':'); i > strings.LastIndexByte(name, '/') {
+		name, tag = name[:i], name[i+1:]
+	}
+	if i := strings.LastIndexByte(name, '/'); strings.Contains(name[i+1:], "agentbox-base") {
+		name = name[:i+1] + strings.Replace(name[i+1:], "agentbox-base", "agentbox-env", 1)
+	}
 	if !strings.Contains(name, "agentbox-env") {
 		name = name + "-env"
 	}
