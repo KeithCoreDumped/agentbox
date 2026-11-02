@@ -93,7 +93,7 @@ func ApplyGrant(root, profile, imageTag string, opts Options, progress io.Writer
 	} else {
 		fmt.Fprintln(progress, "agentbox: resuming the unfinished grant apply")
 	}
-	c, err = resumeReplace(root, profile, id, st, g, progress)
+	c, err = resumeReplace(root, profile, id, st, g, opts.Yes, progress)
 	if err != nil {
 		return nil, err
 	}
@@ -385,7 +385,7 @@ func Reset(root, profile, imageTag string, opts Options, progress io.Writer) (*I
 				return nil, err
 			}
 			fmt.Fprintln(progress, "agentbox: resuming the unfinished reset")
-			return resumeReplace(root, profile, id, st, g, progress)
+			return resumeReplace(root, profile, id, st, g, opts.Yes, progress)
 		case op.Kind == envstate.OpCreate:
 			if op.TargetImage != "" {
 				imageTag = op.TargetImage
@@ -469,7 +469,7 @@ func Reset(root, profile, imageTag string, opts Options, progress io.Writer) (*I
 	if err := beginReplace(root, profile, id, *old, st, replaceSpec{kind: envstate.OpReset, command: "reset", image: pinned, ref: imageTag, target: target}); err != nil {
 		return nil, err
 	}
-	return resumeReplace(root, profile, id, st, g, progress)
+	return resumeReplace(root, profile, id, st, g, opts.Yes, progress)
 }
 
 // clearMissingActive drops the state of a container removed outside

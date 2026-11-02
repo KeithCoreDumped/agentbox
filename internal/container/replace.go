@@ -86,8 +86,9 @@ func beginReplace(root, profile, id string, old Info, st *envstate.File, spec re
 
 // resumeReplace runs (or resumes) the recorded replacement to completion.
 // The caller holds the maintenance and provisioning locks and has
-// confirmed the replacement.
-func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, progress io.Writer) (*Info, error) {
+// confirmed the replacement. yes (--yes) makes cross-epoch replay
+// failures restore the old container without asking (settleReplay).
+func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, yes bool, progress io.Writer) (*Info, error) {
 	op := st.Operation
 	if op == nil {
 		return nil, fmt.Errorf("no replacement in progress")
@@ -176,7 +177,7 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 			if err != nil {
 				return nil, fail(err)
 			}
-			if err := settleReplay(id, st, old, rep, progress); err != nil {
+			if err := settleReplay(id, st, old, rep, yes, progress); err != nil {
 				var restored *ReplayRestoredError
 				if errors.As(err, &restored) {
 					return nil, err

@@ -118,8 +118,8 @@ func settledJournals(t *testing.T, id string) []*replay.Journal {
 	return out
 }
 
-// Without a terminal, failures restore the old container even with
-// --yes; the rerun collects and confirms a new plan and replays into a new
+// Without a terminal, failures restore the old container; --yes does not
+// accept them; the rerun collects and confirms a new plan and replays into a new
 // container.
 func TestCrossEpochReplayFailureRestoresWithoutTerminal(t *testing.T) {
 	defer prompt.SetNonInteractiveForTest()()
@@ -133,6 +133,9 @@ func TestCrossEpochReplayFailureRestoresWithoutTerminal(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "[y/N]") {
 		t.Errorf("asked without a terminal:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "--yes does not accept failed replays") {
+		t.Errorf("restore under --yes does not say why it did not ask:\n%s", out.String())
 	}
 	if js := settledJournals(t, id); len(js) != 1 || !js[0].Discarded {
 		t.Fatalf("settled journals %+v", js)
@@ -167,6 +170,27 @@ func TestCrossEpochReplayFailureRestoresWithoutTerminal(t *testing.T) {
 	}
 }
 
+// With --yes, failures restore without asking even in a terminal: --yes
+// never accepts them.
+func TestCrossEpochReplayFailureYesRestoresInTerminal(t *testing.T) {
+	// An answer is available, but --yes must not ask for it.
+	defer prompt.SetAnswersForTest("y\n")()
+	stubReplayModes(t, "fail")
+	root, id, old := crossEpochFixture(t)
+	var out bytes.Buffer
+	_, err := Upgrade(root, "default", testPublishedImage, Options{Yes: true}, &out)
+	assertRestored(t, root, id, old, err)
+	if strings.Contains(out.String(), "[y/N]") {
+		t.Errorf("asked with --yes:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "--yes does not accept failed replays; rerun `agentbox upgrade` without --yes in a terminal to choose") {
+		t.Errorf("restore under --yes does not say why it did not ask:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "Failed (1)") {
+		t.Errorf("report not printed:\n%s", out.String())
+	}
+}
+
 // Answering N in a terminal restores like the non-interactive case.
 func TestCrossEpochReplayFailureAnswerNoRestores(t *testing.T) {
 	defer prompt.SetAnswersForTest("y\nn\n")()
@@ -189,12 +213,16 @@ func TestCrossEpochReplayFailureAnswerNoRestores(t *testing.T) {
 func TestCrossEpochReplayFailureAcceptedInTerminal(t *testing.T) {
 	stubReplayModes(t, "fail")
 	root, id, old := crossEpochFixture(t)
-	// --yes answers the confirmation before the upgrade but not this one.
-	defer prompt.SetAnswersForTest("y\n")()
+	// Without --yes: the first answer confirms the upgrade, the second
+	// accepts the failures.
+	defer prompt.SetAnswersForTest("y\ny\n")()
 	var out bytes.Buffer
-	c, err := Upgrade(root, "default", testPublishedImage, Options{Yes: true}, &out)
+	c, err := Upgrade(root, "default", testPublishedImage, Options{Confirm: func(Prompt) (bool, error) { return prompt.Ask(io.Discard, "Continue?"), nil }}, &out)
 	if err != nil {
 		t.Fatalf("accepted failures: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "1 system change failed to replay. Use the new container anyway? [y/N]") {
+		t.Errorf("question missing:\n%s", out.String())
 	}
 	if c.ID == old.ID {
 		t.Fatal("old container still active")
