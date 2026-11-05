@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 func digest(b []byte) string {
@@ -32,7 +34,8 @@ type saveOpts struct {
 	manifestFirst bool
 	gzipUpper     map[int]bool
 	diffOverride  map[int]string
-	zstdLayer     int // index+1 of a layer replaced by a zstd blob
+	zstdLayers    map[int]bool
+	corruptZstd   bool
 }
 
 type member struct {
@@ -79,8 +82,16 @@ func mkSave(t testing.TB, layers [][]byte, o saveOpts) ([]byte, []string) {
 		if o.gzipUpper[i] {
 			data = gz(t, l)
 		}
-		if o.zstdLayer == i+1 {
-			data = append([]byte{0x28, 0xb5, 0x2f, 0xfd}, []byte("zstd frame")...)
+		if o.zstdLayers[i] {
+			zw, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithEncoderCRC(true))
+			if err != nil {
+				t.Fatal(err)
+			}
+			data = zw.EncodeAll(l, nil)
+			zw.Close()
+			if o.corruptZstd {
+				data = data[:len(data)-2]
+			}
 		}
 		var name string
 		if o.legacy {
@@ -217,6 +228,23 @@ func checkArchive(t *testing.T, f fixture, baseIDs []string, res Result, files m
 	if hasIndex != includeBase {
 		t.Fatalf("index.json present=%v", hasIndex)
 	}
+	if includeBase {
+		var index struct {
+			Manifests []descriptor `json:"manifests"`
+		}
+		if err := json.Unmarshal(files["index.json"], &index); err != nil {
+			t.Fatal(err)
+		}
+		if len(index.Manifests) != 1 || index.Manifests[0].Digest != res.ManifestDigest {
+			t.Fatalf("manifest digest not recorded: %+v", index)
+		}
+		blob := files["blobs/sha256/"+strings.TrimPrefix(res.ManifestDigest, "sha256:")]
+		if len(blob) == 0 || digest(blob) != res.ManifestDigest {
+			t.Fatal("manifest digest does not match archive")
+		}
+	} else if res.ManifestDigest != "" {
+		t.Fatal("manifest digest without OCI index")
+	}
 	var c struct {
 		Created string `json:"created"`
 		Config  struct {
@@ -279,6 +307,9 @@ func TestFlattenLayouts(t *testing.T) {
 		{"oci include base", saveOpts{}, true},
 		{"oci gzip uppers", saveOpts{gzipUpper: map[int]bool{2: true, 3: true}}, false},
 		{"oci gzip base (not trusted, still verified)", saveOpts{gzipUpper: map[int]bool{0: true}}, true},
+		{"oci zstd uppers", saveOpts{zstdLayers: map[int]bool{2: true, 3: true}}, false},
+		{"oci zstd base and uppers", saveOpts{zstdLayers: map[int]bool{0: true, 1: true, 2: true, 3: true}}, true},
+		{"oci zstd base without inclusion", saveOpts{zstdLayers: map[int]bool{0: true, 1: true}}, false},
 		{"legacy layout", saveOpts{legacy: true}, false},
 		{"legacy layout include base", saveOpts{legacy: true, manifestFirst: true}, true},
 	} {
@@ -344,7 +375,14 @@ func TestFlattenErrors(t *testing.T) {
 			s, _ := mkSave(t, f.all(), saveOpts{diffOverride: map[int]string{3: digest([]byte("other"))}})
 			return s
 		}(), ids[:2], "diff ID"},
-		{"zstd layer", func() []byte { s, _ := mkSave(t, f.all(), saveOpts{zstdLayer: 4}); return s }(), ids[:2], "zstd"},
+		{"truncated zstd layer", func() []byte {
+			s, _ := mkSave(t, f.all(), saveOpts{zstdLayers: map[int]bool{3: true}, corruptZstd: true})
+			return s
+		}(), ids[:2], "EOF"},
+		{"zstd diff ID mismatch", func() []byte {
+			s, _ := mkSave(t, f.all(), saveOpts{zstdLayers: map[int]bool{0: true}, diffOverride: map[int]string{0: digest([]byte("other"))}})
+			return s
+		}(), []string{digest([]byte("other")), ids[1]}, "diff ID"},
 		{"no manifest", mkTar(t, file("x", "y")), ids[:2], "manifest.json"},
 		{"upper identical to a base layer", func() []byte {
 			s, _ := mkSave(t, [][]byte{f.base[0], f.base[1], f.base[0]}, saveOpts{})

@@ -389,7 +389,7 @@ func helperTar(t *testing.T, id, content string) []byte {
 
 func TestExportImportRoundTrip(t *testing.T) {
 	root, id := unitEnv(t)
-	newUnitDocker(t)
+	d := newUnitDocker(t)
 	grantPath := grants.FilePath(root, workspace.DefaultProfile)
 	grantBody, _ := os.ReadFile(grantPath)
 	fakeHomes(t, homeEntry(root, id, 10))
@@ -453,6 +453,18 @@ func TestExportImportRoundTrip(t *testing.T) {
 	restore()
 	if code != prompt.ExitNoTTY {
 		t.Fatalf("--replace without tty: %d %s", code, errb.String())
+	}
+	// Running containers must be rejected before requesting confirmation.
+	withContainer(t, d, root, id)
+	inspect, _ := os.ReadFile(filepath.Join(d.dir, "inspect"))
+	d.set(t, "inspect", strings.Replace(string(inspect), `"agentbox.workspace-id":`, fmt.Sprintf(`"agentbox.home-id":%q,"agentbox.workspace-id":`, id), 1))
+	stdin = bytes.NewReader(archive.Bytes())
+	errb.Reset()
+	restore = prompt.SetNonInteractiveForTest()
+	code = Run([]string{"import", "--replace"}, &out, &errb)
+	restore()
+	if code != 1 || strings.Contains(errb.String(), "Replace HOME?") || !strings.Contains(errb.String(), "running") {
+		t.Fatalf("running replace must fail before prompt: %d %s", code, errb.String())
 	}
 }
 
@@ -566,5 +578,52 @@ func TestUninstallDeleteHomeRemovesVolumes(t *testing.T) {
 	}
 	if _, err := os.Stat(paths.ConfigDir()); !os.IsNotExist(err) {
 		t.Fatal("config kept with --delete-config")
+	}
+}
+
+func TestHomeOnlyDeletePreviewUsesShortID(t *testing.T) {
+	root, id := unitEnv(t)
+	newUnitDocker(t)
+	fakeHomes(t, homeEntry(root, id, 10))
+	if _, err := workspace.Unmanage(root); err != nil {
+		t.Fatal(err)
+	}
+	restore := prompt.SetNonInteractiveForTest()
+	defer restore()
+	var out, errb bytes.Buffer
+	code := Run([]string{"unmanage", "--id", id[:8]}, &out, &errb)
+	if code != prompt.ExitNoTTY || strings.Contains(errb.String(), id) || !strings.Contains(errb.String(), id[:12]) {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+}
+
+func TestMaintenanceFailureListsActiveSessions(t *testing.T) {
+	root, id := unitEnv(t)
+	d := newUnitDocker(t)
+	withContainer(t, d, root, id)
+	execID := strings.Repeat("e1", 16)
+	lock := filepath.Join(paths.RunExecDir(paths.WorkspaceRunDir(id[:12], 1)), execID+".lock")
+	unlock, err := fslock.Lock(lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	os.WriteFile(lock, []byte("claude\n"), 0600)
+	var errb bytes.Buffer
+	code := maintenanceFailure("grant apply", container.ErrActiveExec, root, &errb)
+	if code != 1 || !strings.Contains(errb.String(), "Active sessions:") || !strings.Contains(errb.String(), execID[:12]) || strings.Contains(errb.String(), execID) {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+}
+
+func TestExistingInvalidGrantExecIsConfigError(t *testing.T) {
+	root, id := unitEnv(t)
+	d := newUnitDocker(t)
+	withContainer(t, d, root, id)
+	os.WriteFile(grants.FilePath(root, workspace.DefaultProfile), []byte("network = [\n"), 0600)
+	var out, errb bytes.Buffer
+	code := Run([]string{"exec", root, "--", "true"}, &out, &errb)
+	if code != 95 || !strings.Contains(errb.String(), "agentbox grant check") || strings.Contains(errb.String(), "agentbox doctor") || strings.Contains(errb.String(), "creating container") {
+		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 }

@@ -117,7 +117,10 @@ func oldContainers(id string, st *envstate.File, active *Info) ([]oldContainer, 
 func (o oldContainer) describe() string {
 	name := o.record.Name
 	created := o.record.CreatedAt
-	ver := fmt.Sprintf("e%d-r%d", o.record.CompatEpoch, o.record.Revision)
+	ver := fmt.Sprintf("unversioned (epoch %d)", o.record.CompatEpoch)
+	if o.record.Revision > 0 {
+		ver = fmt.Sprintf("e%d-r%d", o.record.CompatEpoch, o.record.Revision)
+	}
 	if o.info != nil {
 		name = o.info.Name
 		if o.info.Created != "" {

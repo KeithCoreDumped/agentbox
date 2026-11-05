@@ -3,6 +3,7 @@
 package container
 
 import (
+	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +19,7 @@ import (
 const killRecordingDocker = `#!/bin/sh
 dir="$(dirname "$0")"
 case "$1" in
-  inspect) printf '[{"Id":"cid","Name":"/c","State":{"Status":"running"},"Config":{"Labels":{}}}]\n' ;;
+  inspect) printf '[{"Id":"cid","Name":"/c","State":{"Status":"running"},"Config":{"Labels":{"agentbox.home-volume":"` + homes.VolumeName + `"}}}]\n' ;;
   exec)    echo "$@" >> "$dir/execcalls" ;;
 esac
 exit 0
@@ -199,7 +200,7 @@ dir="$(dirname "$0")"
 case "$1" in
   inspect)
     state="$(cat "` + dir + `/state" 2>/dev/null || echo running)"
-    printf '[{"Id":"cid","Name":"/c","State":{"Status":"%s"},"Config":{"Labels":{}}}]\n' "$state" ;;
+    printf '[{"Id":"cid","Name":"/c","State":{"Status":"%s"},"Config":{"Labels":{"agentbox.home-volume":"` + homes.VolumeName + `"}}}]\n' "$state" ;;
   exec)
     echo "$@" >> "` + dir + `/execcalls"
     echo exited > "` + dir + `/state" ;;

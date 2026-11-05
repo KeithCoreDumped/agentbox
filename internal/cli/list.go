@@ -46,6 +46,8 @@ func containerState(c *container.Info) string {
 	switch {
 	case c == nil:
 		return stateNotCreated
+	case c.State == "paused":
+		return "paused"
 	case c.Running():
 		return stateRunning
 	default:

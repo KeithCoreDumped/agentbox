@@ -500,7 +500,7 @@ func pruneProxyVersions(keep string) {
 func waitProxyDNS(s proxy.Snapshot) error {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if running, e := Running(proxyName); e != nil || !running {
+		if current, e := proxySidecar(); e != nil || current == nil || !current.Running() {
 			return fmt.Errorf("proxy sidecar failed to start; inspect `agentbox logs --proxy`")
 		}
 		if _, e := runDocker("exec", proxyName, "/bin/sh", "-c", `test -e /sys/class/net/Meta && awk '$2 ~ /:0035$/ && $4 == "0A" { found=1 } END { exit !found }' /proc/net/tcp /proc/net/tcp6`); e == nil {

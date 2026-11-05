@@ -726,7 +726,7 @@ func replaceHelper(containerName, srcImage, src, dest string) error {
 		if existing.Labels["io.agentbox.helper-source"] != containerName || existing.Labels["io.agentbox.helper-image"] != srcImage {
 			return fmt.Errorf("helper source name is occupied by an unrelated container")
 		}
-	} else if _, err := runDocker("create", "--name", tmpName, "--label", "io.agentbox.helper-source="+containerName, "--label", "io.agentbox.helper-image="+srcImage, srcImage, "true"); err != nil {
+	} else if _, err := runScopedCreate("--name", tmpName, "--label", "io.agentbox.helper-source="+containerName, "--label", "io.agentbox.helper-image="+srcImage, srcImage, "true"); err != nil {
 		return fmt.Errorf("helper source: %w", err)
 	}
 	defer func() { _ = Remove(tmpName) }()

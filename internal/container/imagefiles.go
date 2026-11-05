@@ -92,7 +92,7 @@ func deliverImageFiles(c Info, image string, progress io.Writer) error {
 		}
 		_ = Remove(existing.ID)
 	}
-	if _, err := runDocker("create", "--name", tmpName, "--label", "io.agentbox.files-source="+c.Name, image, "true"); err != nil {
+	if _, err := runScopedCreate("--name", tmpName, "--label", "io.agentbox.files-source="+c.Name, image, "true"); err != nil {
 		return fmt.Errorf("image file source: %w", err)
 	}
 	defer func() { _ = Remove(tmpName) }()

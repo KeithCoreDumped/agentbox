@@ -342,7 +342,7 @@ func runUnmanage(p unmanagePlan, image string, yes, deleteHome, askHome bool, st
 			return 1
 		}
 		if !deleteHome {
-			switch prompt.Confirm(stderr, false, "unmanage", "Delete HOME?", []string{"delete HOME " + homes.HomeRel(p.t.ID) + " in " + homes.VolumeName}) {
+			switch prompt.Confirm(stderr, false, "unmanage", "Delete HOME?", []string{"delete HOME " + "of workspace " + shortID(p.t.ID) + " in " + homes.VolumeName}) {
 			case prompt.NoTTY:
 				return prompt.ExitNoTTY
 			case prompt.No:

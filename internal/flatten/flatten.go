@@ -52,6 +52,8 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // Options controls Flatten.
@@ -78,13 +80,14 @@ type Options struct {
 
 // Result describes the image Flatten wrote.
 type Result struct {
-	DiffID       string // sha256:<hex> of the merged layer (uncompressed tar)
-	ImageID      string // sha256:<hex> of the new config JSON
-	BaseLayers   int
-	MergedLayers int // upper layers folded into one
-	Entries      int
-	Whiteouts    int
-	Opaques      int
+	DiffID         string // sha256:<hex> of the merged layer (uncompressed tar)
+	ImageID        string // sha256:<hex> of the new config JSON
+	ManifestDigest string // OCI manifest digest, when IncludeBase is set
+	BaseLayers     int
+	MergedLayers   int // upper layers folded into one
+	Entries        int
+	Whiteouts      int
+	Opaques        int
 }
 
 const maxJSONBlob = 64 << 20
@@ -95,8 +98,7 @@ type blob struct {
 	diffID   string
 	size     int64
 	raw      string // uncompressed layer tar, IncludeBase only
-	zstd     bool
-	trusted  bool // named by its diff ID and only header-walked
+	trusted  bool   // named by its diff ID and only header-walked
 	parseErr error
 }
 
@@ -223,8 +225,6 @@ func Flatten(save io.Reader, out io.Writer, opts Options) (Result, error) {
 		switch {
 		case b == nil:
 			return res, fmt.Errorf("layer %s missing from archive", p)
-		case b.zstd:
-			return res, fmt.Errorf("layer %s is zstd-compressed, which is not supported", p)
 		case b.layer == nil:
 			return res, fmt.Errorf("layer %s is not a tar archive: %v", p, b.parseErr)
 		case b.diffID != rootfs.DiffIDs[i]:
@@ -314,8 +314,11 @@ func Flatten(save io.Reader, out io.Writer, opts Options) (Result, error) {
 	if err := writeMember(tw, "manifest.json", int64(len(man)), bytes.NewReader(man)); err != nil {
 		return res, err
 	}
+	var manifestDigest string
 	if opts.IncludeBase {
-		if err := writeOCIIndex(tw, imageID, len(cfgBytes), diffIDs, sizes, opts.RepoTag, blobName); err != nil {
+		var err error
+		manifestDigest, err = writeOCIIndex(tw, imageID, len(cfgBytes), diffIDs, sizes, opts.RepoTag, blobName)
+		if err != nil {
 			return res, err
 		}
 	}
@@ -323,7 +326,7 @@ func Flatten(save io.Reader, out io.Writer, opts Options) (Result, error) {
 		return res, err
 	}
 	return Result{
-		DiffID: diffID, ImageID: imageID, BaseLayers: nb, MergedLayers: len(ul),
+		DiffID: diffID, ImageID: imageID, ManifestDigest: manifestDigest, BaseLayers: nb, MergedLayers: len(ul),
 		Entries: stats.Entries, Whiteouts: stats.Whiteouts, Opaques: stats.Opaques,
 	}, nil
 }
@@ -355,12 +358,9 @@ func readBlob(name string, size int64, r io.Reader, baseSet map[string]bool, sp 
 		return nil, fmt.Errorf("reading %s: %w", name, err)
 	}
 	gz := len(head) >= 2 && head[0] == 0x1f && head[1] == 0x8b
-	if len(head) >= 4 && bytes.Equal(head[:4], []byte{0x28, 0xb5, 0x2f, 0xfd}) {
-		_, err := io.Copy(io.Discard, br)
-		return &blob{zstd: true}, err
-	}
+	zs := len(head) >= 4 && bytes.Equal(head[:4], []byte{0x28, 0xb5, 0x2f, 0xfd})
 	isTar := len(head) >= 262 && string(head[257:262]) == "ustar"
-	if !gz && !isTar && looksJSON(head) && size <= maxJSONBlob {
+	if !gz && !zs && !isTar && looksJSON(head) && size <= maxJSONBlob {
 		data, err := io.ReadAll(br)
 		return &blob{json: data}, err
 	}
@@ -372,10 +372,17 @@ func readBlob(name string, size int64, r io.Reader, baseSet map[string]bool, sp 
 		}
 		defer zr.Close()
 		lr = zr
+	} else if zs {
+		zr, err := zstd.NewReader(br, zstd.WithDecoderConcurrency(1))
+		if err != nil {
+			return nil, fmt.Errorf("decompressing %s: %w", name, err)
+		}
+		defer zr.Close()
+		lr = zr
 	}
 	b := &blob{}
 	hexName, isBlob := strings.CutPrefix(name, "blobs/sha256/")
-	b.trusted = isBlob && !gz && len(hexName) == 64 && baseSet["sha256:"+hexName]
+	b.trusted = isBlob && !gz && !zs && len(hexName) == 64 && baseSet["sha256:"+hexName]
 	count := &countWriter{}
 	hasher := sha256.New()
 	ws := []io.Writer{count}
@@ -534,7 +541,7 @@ type descriptor struct {
 
 // writeOCIIndex adds oci-layout, index.json and an OCI manifest so a
 // containerd image store can import the complete archive.
-func writeOCIIndex(tw *tar.Writer, imageID string, cfgSize int, diffIDs []string, sizes map[string]int64, tag string, blobName func(string) string) error {
+func writeOCIIndex(tw *tar.Writer, imageID string, cfgSize int, diffIDs []string, sizes map[string]int64, tag string, blobName func(string) string) (string, error) {
 	var layers []descriptor
 	for _, d := range diffIDs {
 		layers = append(layers, descriptor{MediaType: "application/vnd.oci.image.layer.v1.tar", Digest: d, Size: sizes[d]})
@@ -546,12 +553,12 @@ func writeOCIIndex(tw *tar.Writer, imageID string, cfgSize int, diffIDs []string
 		"layers":        layers,
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 	sum := sha256.Sum256(man)
 	manDigest := "sha256:" + hex.EncodeToString(sum[:])
 	if err := writeMember(tw, blobName(manDigest), int64(len(man)), bytes.NewReader(man)); err != nil {
-		return err
+		return "", err
 	}
 	desc := descriptor{MediaType: "application/vnd.oci.image.manifest.v1+json", Digest: manDigest, Size: int64(len(man))}
 	if tag != "" {
@@ -569,13 +576,16 @@ func writeOCIIndex(tw *tar.Writer, imageID string, cfgSize int, diffIDs []string
 		"manifests":     []descriptor{desc},
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 	layout := []byte(`{"imageLayoutVersion":"1.0.0"}`)
 	if err := writeMember(tw, "oci-layout", int64(len(layout)), bytes.NewReader(layout)); err != nil {
-		return err
+		return "", err
 	}
-	return writeMember(tw, "index.json", int64(len(index)), bytes.NewReader(index))
+	if err := writeMember(tw, "index.json", int64(len(index)), bytes.NewReader(index)); err != nil {
+		return "", err
+	}
+	return manDigest, nil
 }
 
 // normalizeRef expands a short reference the way Docker does:

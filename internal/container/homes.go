@@ -466,7 +466,7 @@ func HomeReferrers(id string) ([]string, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	infos, err := inspect(ids)
+	infos, err := inspectUnscoped(ids)
 	if err != nil {
 		return nil, err
 	}
@@ -496,7 +496,7 @@ func RunningHomeReferrers(id string) ([]Info, error) {
 	if err != nil || len(ids) == 0 {
 		return nil, err
 	}
-	infos, err := inspect(ids)
+	infos, err := inspectUnscoped(ids)
 	if err != nil {
 		return nil, err
 	}

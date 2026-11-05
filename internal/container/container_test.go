@@ -67,6 +67,12 @@ func fakeDocker(t *testing.T, script string) {
 		flattenImage = oldFlatten
 	})
 	t.Helper()
+	// Most existing stubs model this build's managed containers. Explicit
+	// discovery-scope negative tests install their raw output after this helper.
+	if isolatedDiscovery {
+		script = strings.ReplaceAll(script, "agentbox-homes-v1", homes.VolumeName)
+		script = strings.ReplaceAll(script, `"Labels":{`, `"Labels":{"agentbox.home-volume":"`+homes.VolumeName+`",`)
+	}
 	path := filepath.Join(t.TempDir(), "docker")
 	script = strings.Replace(script, "#!/bin/sh", "#!/bin/sh\nif [ \"$1\" = info ] && [ \"$3\" = '{{json .SecurityOptions}}' ]; then printf '[]\\n'; exit 0; fi\nif [ \"$1\" = image ] && [ \"$4\" = '{{.Architecture}}' ]; then echo "+runtime.GOARCH+"; exit 0; fi", 1)
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
@@ -406,8 +412,8 @@ func ensureInspectTemplate(id, root string) string {
 	if err != nil {
 		home = "/home/test"
 	}
-	return fmt.Sprintf(`[{"Id":"__CID__","Name":"/__NAME__","State":{"Status":"__STATE__"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"5","agentbox.generation":"__GEN__","agentbox.compat-epoch":"1","agentbox.workspace-id":"%s","agentbox.workspace":"%s","agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]},"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Destination":%q}]}]`,
-		id, root, id, home, homes.HomeRel(id), home)
+	return strings.ReplaceAll(fmt.Sprintf(`[{"Id":"__CID__","Name":"/__NAME__","State":{"Status":"__STATE__"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"5","agentbox.generation":"__GEN__","agentbox.compat-epoch":"1","agentbox.workspace-id":"%s","agentbox.workspace":"%s","agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]},"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Destination":%q}]}]`,
+		id, root, id, home, homes.HomeRel(id), home), "agentbox-homes-v1", homes.VolumeName)
 }
 
 func startEnsureDocker(t *testing.T, id, root string) {

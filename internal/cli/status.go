@@ -48,6 +48,15 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 			a.Blocked = a.Blocked || f.Blocked
 		}
 	}
+	if a.Container != nil && a.Container.Running() {
+		warnings, err := container.ImageFileWarnings(*a.Container)
+		if err != nil {
+			a.Findings = append(a.Findings, container.Finding{Message: "image file check: " + err.Error()})
+		}
+		for _, warning := range warnings {
+			a.Findings = append(a.Findings, container.Finding{Message: warning})
+		}
+	}
 	id := workspace.ID(root, entry.Profile)
 	fmt.Fprintf(stdout, "Workspace: %s (id %s)\n", root, shortID(id))
 	if a.Unknown != "" {

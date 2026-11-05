@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
+	"github.com/KeithCoreDumped/agentbox/internal/flatten"
+	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
@@ -24,7 +26,7 @@ func fakeSnapshots(t *testing.T, id string, images map[string]string) {
 	var list []string
 	for snap, extra := range images {
 		list = append(list, snap)
-		labels := `{"io.agentbox.snapshot":"true","agentbox.managed":"true","agentbox.workspace-id":"` + id + `"` + extra + `}`
+		labels := `{"agentbox.home-volume":"` + homes.VolumeName + `","io.agentbox.snapshot":"true","agentbox.managed":"true","agentbox.workspace-id":"` + id + `"` + extra + `}`
 		if err := os.WriteFile(filepath.Join(dir, "image-labels", snap), []byte(labels), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -73,6 +75,7 @@ func TestApplyGrantResumeAdoptsTokenImages(t *testing.T) {
 		flattened bool
 	}{
 		{"commit", `,"io.agentbox.operation":"tok1"`, false},
+		{"commit inherits previous flatten", `,"io.agentbox.operation":"tok1","io.agentbox.flattened":"tok0"`, false},
 		{"flattened", `,"io.agentbox.flattened":"tok1"`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -138,5 +141,20 @@ func TestSchema2StateIsReadAndRewritten(t *testing.T) {
 	}
 	if st, _ = envstate.Load(id); st.SchemaVersion != envstate.SchemaVersion {
 		t.Fatalf("schema = %d", st.SchemaVersion)
+	}
+}
+
+func TestMatchesFlattenedImage(t *testing.T) {
+	r := flatten.Result{ImageID: "sha256:config", ManifestDigest: "sha256:manifest"}
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{{"sha256:config", true}, {"sha256:manifest", true}, {"sha256:other", false}, {"", false}} {
+		if got := matchesFlattenedImage(tc.id, r); got != tc.want {
+			t.Fatalf("%q: got %v", tc.id, got)
+		}
+	}
+	if matchesFlattenedImage("", flatten.Result{}) {
+		t.Fatal("empty IDs accepted")
 	}
 }

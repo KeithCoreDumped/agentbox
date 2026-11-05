@@ -564,6 +564,9 @@ func TestDoctorCorruptConfigFails(t *testing.T) {
 	if !strings.Contains(out.String(), "cannot read") {
 		t.Fatalf("want config failure:\n%s", out.String())
 	}
+	if strings.Contains(out.String(), "run `agentbox upgrade`") {
+		t.Fatalf("invalid config must not recommend upgrading a default image:\n%s", out.String())
+	}
 }
 
 // TestInspectShowsContainer covers `agentbox status --details`: registry data plus

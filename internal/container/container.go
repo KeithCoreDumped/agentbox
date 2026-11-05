@@ -316,6 +316,9 @@ func List() ([]Info, error) {
 // label value (a legal path like /Users/.../a,b) is unrecoverable.
 // `docker inspect` reports Config.Labels as a real JSON map.
 func discover(filters ...string) ([]Info, error) {
+	if isolatedDiscovery {
+		filters = append(filters, "label="+LabelHomeVolume+"="+homes.VolumeName)
+	}
 	ids, err := psIDs(filters...)
 	if err != nil || len(ids) == 0 {
 		return nil, err
@@ -407,7 +410,25 @@ type inspectMount struct {
 	} `json:"VolumeOptions"`
 }
 
+// inspect only exposes the selected acceptance volume in an e2e build,
+// including direct state-ID and replacement recovery lookups.
 func inspect(ids []string) ([]Info, error) {
+	infos, err := inspectUnscoped(ids)
+	if err != nil || !isolatedDiscovery {
+		return infos, err
+	}
+	visible := infos[:0]
+	for _, c := range infos {
+		if c.HomeVolume() == homes.VolumeName {
+			visible = append(visible, c)
+		}
+	}
+	return visible, nil
+}
+
+// inspectUnscoped is reserved for HOME mount reference checks: even an
+// unlabelled external container must prevent deleting a HOME it mounts.
+func inspectUnscoped(ids []string) ([]Info, error) {
 	out, err := runDocker(append([]string{"inspect"}, ids...)...)
 	if err != nil {
 		return nil, err
@@ -649,6 +670,9 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 		return nil, false, err
 	}
 	if c != nil {
+		if _, err := CheckWorkspaceGrant(root, profile, c); err != nil {
+			return nil, false, err
+		}
 		assessment := EvaluateExisting(root, profile, imageTag, c, st)
 		if assessment.Blocked {
 			return nil, false, fmt.Errorf("%s", assessment.Messages())
@@ -702,11 +726,11 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 // 261102-cli-workspace-unit §3.2.
 func createWithProgress(root, profile, id, imageTag string, st *envstate.File, progress io.Writer) (*Info, bool, error) {
 	started := time.Now()
-	fmt.Fprintf(progress, "agentbox: creating container %s for %s\n", workspace.ContainerName(root, profile), root)
 	g, err := prepareCreate(root, profile, imageTag, progress)
 	if err != nil {
 		return nil, false, err
 	}
+	fmt.Fprintf(progress, "agentbox: creating container %s for %s\n", workspace.ContainerName(root, profile), root)
 	fmt.Fprintf(progress, "agentbox: applying grant %s\n", grantLine(root, profile, g))
 	c, created, err := createFirst(root, profile, id, imageTag, g, st, progress)
 	if err == nil {
@@ -1921,4 +1945,14 @@ func withoutClearedEnv(environ []string) []string {
 		}
 	}
 	return out
+}
+
+// Source containers used by image-file/helper recovery carry the acceptance
+// scope too, so a resumed e2e operation can inspect its own temporary source.
+func runScopedCreate(args ...string) ([]byte, error) {
+	prefix := []string{"create"}
+	if isolatedDiscovery {
+		prefix = append(prefix, "--label", LabelHomeVolume+"="+homes.VolumeName)
+	}
+	return runDocker(append(prefix, args...)...)
 }

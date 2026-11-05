@@ -438,19 +438,6 @@ func importWorkspace(tr *tar.Reader, m exportManifest, image string, replace, ye
 			fmt.Fprintf(stderr, "Agentbox: %s already has a HOME (%s); pass --replace to replace it entirely\n", w.Workspace, humanBytes(existing.Bytes))
 			return 1
 		}
-		actions := []string{"replace the entire HOME of " + w.Workspace + " (" + humanBytes(existing.Bytes) + "); files absent from the archive are removed"}
-		if w.Grant != "" {
-			actions = append(actions, "replace grant "+tildePath(grantPath))
-		}
-		fmt.Fprintf(stderr, "agentbox: %s\n", actions[0])
-		switch prompt.Confirm(stderr, yes, "import --replace", "Replace HOME?", actions) {
-		case prompt.NoTTY:
-			return prompt.ExitNoTTY
-		case prompt.No:
-			fmt.Fprintln(stderr, "Agentbox: nothing imported")
-			return 1
-		}
-		replaceID = w.ID
 		unlock, err := container.LockExclusive(w.ID)
 		if err != nil {
 			fmt.Fprintf(stderr, "Agentbox: %s has an active session; stop it before replacing HOME\n", w.Workspace)
@@ -466,6 +453,19 @@ func importWorkspace(tr *tar.Reader, m exportManifest, image string, replace, ye
 			fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 			return 1
 		}
+		actions := []string{"replace the entire HOME of " + w.Workspace + " (" + humanBytes(existing.Bytes) + "); files absent from the archive are removed"}
+		if w.Grant != "" {
+			actions = append(actions, "replace grant "+tildePath(grantPath))
+		}
+		fmt.Fprintf(stderr, "agentbox: %s\n", actions[0])
+		switch prompt.Confirm(stderr, yes, "import --replace", "Replace HOME?", actions) {
+		case prompt.NoTTY:
+			return prompt.ExitNoTTY
+		case prompt.No:
+			fmt.Fprintln(stderr, "Agentbox: nothing imported")
+			return 1
+		}
+		replaceID = w.ID
 	}
 
 	var grant []byte

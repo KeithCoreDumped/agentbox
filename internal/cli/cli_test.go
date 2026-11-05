@@ -559,7 +559,7 @@ func TestStatusCLI(t *testing.T) {
 	dockerDir := t.TempDir()
 	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"5","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
 		name, id, id, canonical, cliHostHome(t), "homes/"+id+"/home")
-	stub := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\n  ps) echo cid123 ;;\n  inspect) printf '%%s\\n' '%s' ;;\nesac\n", inspect)
+	stub := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\n  ps) echo cid123 ;;\n  exec) echo /etc/profile.d/agentbox.sh ;;\n  inspect) printf '%%s\\n' '%s' ;;\nesac\n", inspect)
 	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -570,6 +570,9 @@ func TestStatusCLI(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Environment:") || !strings.Contains(out.String(), "unversioned") {
 		t.Fatalf("status = %q", out.String())
+	}
+	if !strings.Contains(out.String(), "/etc/profile.d/agentbox.sh is missing") || !strings.Contains(out.String(), "run `agentbox upgrade`") {
+		t.Fatalf("missing image repair hint: %s", out.String())
 	}
 }
 

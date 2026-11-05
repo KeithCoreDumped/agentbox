@@ -201,6 +201,8 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	d.begin("Image")
 	imagePresent := false
 	switch present, err := container.ImagePresent(cfg.Image.Ref()); {
+	case cfgErr != nil:
+		d.info("target image checks skipped until config.toml is valid")
 	case err != nil:
 		d.fail("%s: %v", cfg.Image.Ref(), err)
 	case !present:
@@ -267,7 +269,11 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	}
 
 	d.begin("Environment")
-	d.environmentState(cfg)
+	if cfgErr == nil {
+		d.environmentState(cfg)
+	} else {
+		d.info("target environment checks skipped until config.toml is valid")
+	}
 
 	// 10. Workspace grants (design 02 §15.6).
 	d.begin("Workspaces")
@@ -869,9 +875,14 @@ func (d *doctor) toolLayer(cfg config.Config) {
 	if err != nil {
 		d.warn("cannot inspect managed tool mounts: %v", err)
 	}
+	entries, _ := workspace.Entries()
+	registered := func(c container.Info) bool {
+		entry, ok := entries[c.Workspace()]
+		return ok && workspace.ID(c.Workspace(), entry.Profile) == c.WorkspaceID()
+	}
 	var uvGranted []string
 	for _, c := range infos {
-		if c.Labels[uvcache.Label] != "true" {
+		if c.Labels[uvcache.Label] != "true" || !registered(c) {
 			continue
 		}
 		// Without host uv, a grant that still sets uv = true is reported as an
@@ -895,7 +906,11 @@ func (d *doctor) toolLayer(cfg config.Config) {
 			}
 			s := *uvState
 			if !c.UVCacheMountValid {
-				d.fail("%s uv: invalid cache mount; run `agentbox grant apply`", c.Name)
+				if registered(c) {
+					d.fail("%s uv: invalid cache mount; run `agentbox grant apply`", c.Name)
+				} else {
+					d.warn("%s uv: invalid cache mount; workspace is not registered here, inspect its owning configuration before maintenance", c.Name)
+				}
 			}
 			d.uvPython(c)
 			if s.Active {

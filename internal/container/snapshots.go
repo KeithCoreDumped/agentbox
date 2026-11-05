@@ -16,6 +16,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/flatten"
+	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
@@ -51,6 +52,9 @@ func SnapshotTag(workspaceID string) string {
 // so --all is required: Docker 29 hides untagged images by default, and
 // the classic store hides a snapshot that a later commit was layered on.
 func workspaceSnapshots(id string, filters ...string) ([]string, []map[string]string, error) {
+	if isolatedDiscovery {
+		filters = append(filters, "label="+LabelHomeVolume+"="+homes.VolumeName)
+	}
 	args := []string{"image", "ls", "--all", "-q", "--no-trunc", "--filter", "label=" + labelSnapshotMark + "=true", "--filter", "label=" + LabelWorkspaceID + "=" + id}
 	for _, f := range filters {
 		args = append(args, "--filter", f)
@@ -70,6 +74,9 @@ func workspaceSnapshots(id string, filters ...string) ([]string, []map[string]st
 		labels, err := ImageLabels(snap)
 		if err != nil {
 			return nil, nil, err
+		}
+		if isolatedDiscovery && labels[LabelHomeVolume] != homes.VolumeName {
+			continue
 		}
 		if labels[labelSnapshotMark] != "true" || labels[LabelWorkspaceID] != id || labels[LabelManaged] != "true" {
 			continue
@@ -211,7 +218,7 @@ func commitSnapshot(id string, st *envstate.File, source string) (string, error)
 			return "", err
 		}
 		for i, snap := range ids {
-			if labels[i][labelSnapshotOperation] == op.SnapshotToken && labels[i][labelSnapshotFlattened] == "" {
+			if labels[i][labelSnapshotOperation] == op.SnapshotToken && labels[i][labelSnapshotFlattened] != op.SnapshotToken {
 				return snap, nil
 			}
 		}
@@ -290,16 +297,16 @@ func baseLayersOf(commitID, baseImage string, commitLabels map[string]string) ([
 // loads it under tag, returning the loaded image ID. It is a variable so
 // tests can stub the docker save/load round trip.
 var flattenImage = func(commitID string, baseLayers []string, tag string, labels map[string]string) (string, error) {
-	res, err := flattenRoundTrip(commitID, baseLayers, tag, labels, false)
+	_, err := flattenRoundTrip(commitID, baseLayers, tag, labels, false)
 	if errors.Is(err, errLoadRejected) {
 		// Stores that refuse an archive without the base layers (the
 		// containerd image store) need every layer in the archive.
-		res, err = flattenRoundTrip(commitID, baseLayers, tag, labels, true)
+		_, err = flattenRoundTrip(commitID, baseLayers, tag, labels, true)
 	}
 	if err != nil {
 		return "", err
 	}
-	return res.ImageID, nil
+	return ImageDigest(tag), nil
 }
 
 var errLoadRejected = errors.New("docker load rejected the archive")
@@ -346,7 +353,7 @@ func flattenRoundTrip(commitID string, baseLayers []string, tag string, labels m
 		}
 		return res, fmt.Errorf("loading saved container changes: %w", err)
 	}
-	if got := ImageDigest(tag); got != res.ImageID {
+	if got := ImageDigest(tag); !matchesFlattenedImage(got, res) {
 		return res, fmt.Errorf("loaded image %s is %s, want %s", tag, shortImageID(got), shortImageID(res.ImageID))
 	}
 	return res, nil
@@ -420,4 +427,10 @@ func displayImage(ref string) string {
 		return ref[i+1:]
 	}
 	return ref
+}
+
+// Classic stores identify an image by its config; containerd stores use the
+// OCI manifest. Both must match an exact digest of the archive we generated.
+func matchesFlattenedImage(got string, res flatten.Result) bool {
+	return got != "" && (got == res.ImageID || (res.ManifestDigest != "" && got == res.ManifestDigest))
 }

@@ -36,8 +36,21 @@ func maintenanceFailure(command string, err error, root string, stderr io.Writer
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 2
 	}
+	if errors.Is(err, container.ErrActiveExec) {
+		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
+		profile := workspace.DefaultProfile
+		if entries, eerr := workspace.Entries(); eerr == nil {
+			if entry, ok := entries[root]; ok {
+				profile = entry.Profile
+			}
+		}
+		if res, ierr := container.InspectWorkspace(workspace.ID(root, profile)); ierr == nil {
+			printSessions(stderr, container.ActiveSessions(res))
+		}
+		return 1
+	}
 	var restored *container.ReplayRestoredError
-	if errors.Is(err, container.ErrDeclined) || errors.Is(err, container.ErrActiveExec) || errors.As(err, &restored) {
+	if errors.Is(err, container.ErrDeclined) || errors.As(err, &restored) {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
 	}
