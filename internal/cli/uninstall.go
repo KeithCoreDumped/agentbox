@@ -113,7 +113,8 @@ func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 	}
 
 	var proxyC, proxyN []string
-	var images, legacy []string
+	var images []container.AgentboxImage
+	var legacy []string
 	homesVolume := false
 	if dockerOK {
 		var err error
@@ -151,8 +152,8 @@ func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 	if uvMounted() {
 		actions = append(actions, "unmount the uv shared cache view")
 	}
-	for _, ref := range images {
-		actions = append(actions, "remove image "+displayImage(ref))
+	for _, img := range images {
+		actions = append(actions, "remove image "+img.Display())
 	}
 	for _, d := range uninstallDirs() {
 		if fileExists(d) {
@@ -298,13 +299,6 @@ func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
-}
-
-func displayImage(ref string) string {
-	if strings.HasPrefix(ref, "sha256:") || !strings.Contains(ref, ":") {
-		return shortID(ref)
-	}
-	return ref
 }
 
 // uvMounted reports whether the uv cache view directory exists; the
