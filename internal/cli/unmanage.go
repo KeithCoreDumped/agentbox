@@ -328,12 +328,18 @@ func cmdUnmanage(args []string, stdout, stderr io.Writer) int {
 	return runUnmanage(p, cfg.Image.Ref(), yes, deleteHome, true, stdout, stderr)
 }
 
+// pendingDetail is a container.PendingOperation error without its
+// "unfinished maintenance: " prefix, for messages that name it themselves.
+func pendingDetail(err error) string {
+	return strings.TrimPrefix(err.Error(), container.ErrPendingOperation.Error()+": ")
+}
+
 // runUnmanage confirms and executes one plan. askHome=false is used by
 // uninstall, which asks about HOME once for all workspaces.
 func runUnmanage(p unmanagePlan, image string, yes, deleteHome, askHome bool, stdout, stderr io.Writer) int {
 	if p.res.State != nil {
 		if err := container.RemovalBlocker(p.res.State); err != nil {
-			fmt.Fprintf(stderr, "Agentbox: %s has %v\nFinish it first; unmanage refuses while a maintenance journal is open.\n", p.label(), strings.TrimPrefix(err.Error(), container.ErrPendingOperation.Error()+": "))
+			fmt.Fprintf(stderr, "Agentbox: %s has %v\nFinish it first; unmanage refuses while a maintenance journal is open.\n", p.label(), pendingDetail(err))
 			return 1
 		}
 	}

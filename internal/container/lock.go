@@ -70,12 +70,6 @@ func OperationName(op *envstate.Operation) string {
 	return op.Kind
 }
 
-// PendingOperationError reports an unfinished operation with the same recovery
-// instructions used by sessions and status. It returns nil for settled state.
-func PendingOperationError(st *envstate.File) error {
-	return pendingOperationError(st)
-}
-
 func pendingOperationError(st *envstate.File) error {
 	if st == nil || st.Operation == nil {
 		return nil
