@@ -227,6 +227,14 @@ func (p unmanagePlan) actions() []string {
 	switch {
 	case p.res.StateErr != nil:
 		out = append(out, "state      unreadable environment state")
+	case p.res.State != nil && p.res.State.Operation != nil:
+		// Only a create journal gets this far (RemovalBlocker).
+		op := p.res.State.Operation
+		line := "state      unfinished " + container.OperationName(op) + " (" + op.Status
+		if op.Phase != "" {
+			line += ", " + op.Phase
+		}
+		out = append(out, line+")")
 	case p.res.State != nil:
 		out = append(out, "state      environment "+p.res.State.Version().String()+", no pending maintenance")
 	}
@@ -324,7 +332,7 @@ func cmdUnmanage(args []string, stdout, stderr io.Writer) int {
 // uninstall, which asks about HOME once for all workspaces.
 func runUnmanage(p unmanagePlan, image string, yes, deleteHome, askHome bool, stdout, stderr io.Writer) int {
 	if p.res.State != nil {
-		if err := container.PendingOperation(p.res.State); err != nil {
+		if err := container.RemovalBlocker(p.res.State); err != nil {
 			fmt.Fprintf(stderr, "Agentbox: %s has %v\nFinish it first; unmanage refuses while a maintenance journal is open.\n", p.label(), strings.TrimPrefix(err.Error(), container.ErrPendingOperation.Error()+": "))
 			return 1
 		}

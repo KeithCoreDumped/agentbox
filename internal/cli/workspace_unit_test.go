@@ -376,6 +376,56 @@ func TestUnmanageRefusesActiveSessionAndJournal(t *testing.T) {
 	}
 }
 
+// A deterministic create failure (ensure-user) leaves a create journal
+// and possibly a half-created container; unmanage removes both instead
+// of asking to finish the create.
+func TestUnmanageRemovesFailedCreate(t *testing.T) {
+	for _, flags := range [][]string{{"--yes"}, {"--yes", "--delete-home"}} {
+		t.Run(strings.Join(flags, " "), func(t *testing.T) {
+			root, id := unitEnv(t)
+			d := newUnitDocker(t)
+			name := workspace.ContainerName(root, workspace.DefaultProfile)
+			d.set(t, "ps", "cid1\n")
+			d.set(t, "inspect", fmt.Sprintf(`[{"Id":"cid1","Created":"2026-10-31T07:07:00Z","Name":"/%s","State":{"Status":"created"},"Config":{"Labels":{"agentbox.managed":"true","agentbox.schema":"2","agentbox.generation":"1","agentbox.run-serial":"1","agentbox.workspace-id":%q,"agentbox.workspace":%q,"agentbox.profile":"default"}}}]`, name, id, root))
+			if err := envstate.Save(id, &envstate.File{Operation: &envstate.Operation{
+				Kind: envstate.OpCreate, Status: envstate.StatusFailed, Phase: envstate.PhaseCreating,
+				CandidateGeneration: 1, CandidateName: name,
+				Error: `ensure-user: agentbox-exec: --ensure-user: username "alice" already exists`,
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			fakeHomes(t, homeEntry(root, id, 1000))
+			calls := stubRemoval(t)
+			grant := grants.FilePath(root, workspace.DefaultProfile)
+
+			var out, errb bytes.Buffer
+			if code := Run(append([]string{"unmanage", "--id", id[:12]}, flags...), &out, &errb); code != 0 {
+				t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			for _, want := range []string{"container  " + name + "  stopped", "state      unfinished create (failed, creating)", "registry   " + root} {
+				if !strings.Contains(out.String(), want) {
+					t.Fatalf("preview lacks %q:\n%s", want, out.String())
+				}
+			}
+			if !strings.Contains(d.log(), "rm -f cid1") {
+				t.Fatalf("half-created container kept:\n%s", d.log())
+			}
+			if st, err := envstate.Load(id); err != nil || st != nil {
+				t.Fatalf("state left: %+v %v", st, err)
+			}
+			if fileExists(grant) {
+				t.Fatal("grant kept")
+			}
+			if e, _ := workspace.Entries(); len(e) != 0 {
+				t.Fatalf("registry %v", e)
+			}
+			if deleteHome := len(flags) == 2; (len(*calls) == 1) != deleteHome {
+				t.Fatalf("HOME removal %v with %v", *calls, flags)
+			}
+		})
+	}
+}
+
 func TestUnmanageByIDPrefixAfterPathRemoved(t *testing.T) {
 	root, id := unitEnv(t)
 	d := newUnitDocker(t)
