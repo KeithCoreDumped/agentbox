@@ -357,6 +357,20 @@ func ErrHomeVolumeAbsent() error { return errHomeVolumeAbsent }
 // IsHomeVolumeAbsent reports whether err means the volume is missing.
 func IsHomeVolumeAbsent(err error) bool { return errors.Is(err, errHomeVolumeAbsent) }
 
+// requirePresentImage refuses a helper image missing from the local
+// store: `docker run` would try to pull it and print the registry's raw
+// errors, and read-only paths must not pull.
+func requirePresentImage(image string) error {
+	present, err := ImagePresent(image)
+	if err != nil {
+		return err
+	}
+	if !present {
+		return fmt.Errorf("image %s is not present locally; run `agentbox upgrade` to pull it", image)
+	}
+	return nil
+}
+
 // ListHomeEntries runs the helper against the volume. image is the
 // managed image used for the helper container.
 func ListHomeEntries(image string) ([]homes.Entry, error) {
@@ -364,6 +378,9 @@ func ListHomeEntries(image string) ([]homes.Entry, error) {
 		if errors.Is(err, errHomeVolumeAbsent) {
 			return nil, nil
 		}
+		return nil, err
+	}
+	if err := requirePresentImage(image); err != nil {
 		return nil, err
 	}
 	out, err := runHomeHelper(image, nil, []string{GuestExecBin, "--home-list", homes.GuestRoot}, nil)
@@ -376,6 +393,9 @@ func ListHomeEntries(image string) ([]homes.Entry, error) {
 // ExportHome writes a tar of homes/<id> to w.
 func ExportHome(image, id string, w io.Writer) error {
 	if err := verifyHomeVolume(); err != nil {
+		return err
+	}
+	if err := requirePresentImage(image); err != nil {
 		return err
 	}
 	cu, err := containerUser()
@@ -518,6 +538,9 @@ func RunningHomeReferrers(id string) ([]Info, error) {
 // BackupVolume tars the entire named volume to w.
 func BackupVolume(image string, w io.Writer) error {
 	if err := verifyHomeVolume(); err != nil {
+		return err
+	}
+	if err := requirePresentImage(image); err != nil {
 		return err
 	}
 	cu, err := containerUser()

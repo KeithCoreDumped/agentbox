@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
@@ -24,8 +25,8 @@ import (
 )
 
 // unitDocker is a docker stub driven by files in dir: ps, inspect,
-// snaps, snaplabels, images, volumes, networks, proxy-ps. Every call is
-// appended to dir/log.
+// snaps, snaplabels, images, volumes, volume, networks, proxy-ps,
+// run-stderr. Every call is appended to dir/log.
 type unitDocker struct{ dir string }
 
 func newUnitDocker(t *testing.T) unitDocker {
@@ -44,7 +45,8 @@ case "$1" in
       ls) case "$*" in *io.agentbox.snapshot=true*) out snaps ;; *Repository*) out images ;; esac ;;
       inspect) case "$*" in *Config.Labels*) out snaplabels ;; *.Created*) echo 2026-10-31T07:07:00Z ;; *{{.Id}}*) [ -f "$d/imageid" ] || { echo "Error: No such image" >&2; exit 1; }; out imageid ;; *) echo "Error: No such image" >&2; exit 1 ;; esac ;;
     esac ;;
-  volume) case "$2" in ls) out volumes ;; inspect) echo "Error: No such volume" >&2; exit 1 ;; esac ;;
+  volume) case "$2" in ls) out volumes ;; inspect) [ -f "$d/volume" ] || { echo "Error: No such volume" >&2; exit 1; }; out volume ;; esac ;;
+  run) [ -f "$d/run-stderr" ] && { out run-stderr >&2; exit 125; } ;;
   network) case "$2" in ls) out networks ;; esac ;;
 esac
 exit 0
@@ -196,6 +198,50 @@ func TestListStatesAndHomeOnly(t *testing.T) {
 	}
 	if strings.Contains(out.String(), id) || strings.Contains(out.String(), "default") {
 		t.Fatalf("list shows a full ID or the profile:\n%s", out.String())
+	}
+}
+
+// A configured image missing locally: list does not pull it for the
+// HOME helper, prints one line naming the image and the fix, and still
+// prints the table with HOME unknown.
+func TestListMissingImageDoesNotPull(t *testing.T) {
+	root, id := unitEnv(t)
+	d := newUnitDocker(t)
+	d.set(t, "volume", `[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]`)
+	d.set(t, "run-stderr", "Unable to find image 'img' locally\ndocker: Error response from daemon: connection refused\n\nRun 'docker run --help' for more information\n")
+	var out, errb bytes.Buffer
+	if code := Run([]string{"list"}, &out, &errb); code != 0 {
+		t.Fatalf("list %d: %s", code, errb.String())
+	}
+	image := config.Default().Image.Ref()
+	want := "Agentbox: cannot read HOME volume: image " + image + " is not present locally; run `agentbox upgrade` to pull it\n"
+	if errb.String() != want {
+		t.Fatalf("stderr = %q, want %q", errb.String(), want)
+	}
+	if strings.Contains(d.log(), "run ") {
+		t.Fatalf("list ran a helper container:\n%s", d.log())
+	}
+	rows := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(rows) != 2 || !strings.Contains(rows[1], root) || !strings.Contains(rows[1], id[:12]) || !strings.HasSuffix(rows[1], " ?") {
+		t.Fatalf("list:\n%s", out.String())
+	}
+}
+
+// --delete-home names the HOME by its 12-char ID in the confirmation.
+func TestUnmanageDeleteHomeShowsShortID(t *testing.T) {
+	root, id := unitEnv(t)
+	d := newUnitDocker(t)
+	withContainer(t, d, root, id)
+	fakeHomes(t, homeEntry(root, id, 1000))
+	stubRemoval(t)
+	defer prompt.SetNonInteractiveForTest()()
+	var out, errb bytes.Buffer
+	if code := Run([]string{"unmanage", root, "--delete-home"}, &out, &errb); code != prompt.ExitNoTTY {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+	if !strings.Contains(errb.String(), "HOME       delete HOME of workspace "+id[:12]+" in agentbox-homes-v1") ||
+		strings.Contains(out.String()+errb.String(), id) {
+		t.Fatalf("output:\n%s%s", out.String(), errb.String())
 	}
 }
 

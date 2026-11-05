@@ -90,6 +90,9 @@ func AppliedProtocol(c Info) (int, error) {
 var ErrNewerCLIRequired = errors.New("requires a newer Agentbox CLI; install a newer CLI")
 
 func RequireLocalImage(image string) error {
+	if err := requirePresentImage(image); err != nil {
+		return err
+	}
 	p, err := ImageAuxProtocol(image)
 	if err != nil {
 		return fmt.Errorf("target image unavailable: %w; run `agentbox upgrade` to pull it", err)
