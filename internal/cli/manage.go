@@ -75,6 +75,10 @@ func cmdManage(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
+		if err := container.PendingOperationError(st); err != nil {
+			fmt.Fprintf(stderr, "Agentbox: %s (id %s): %v\n", canonical, shortID(id), err)
+			return 1
+		}
 	}
 	created, err := workspace.Manage(canonical, profile)
 	if err != nil {

@@ -772,3 +772,45 @@ func TestExistingInvalidGrantExecIsConfigError(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 }
+
+func TestManageReportsUnfinishedCreate(t *testing.T) {
+	for _, status := range []string{envstate.StatusFailed, envstate.StatusInProgress} {
+		t.Run(status, func(t *testing.T) {
+			root, id := unitEnv(t)
+			d := newUnitDocker(t)
+			if err := envstate.Save(id, &envstate.File{Operation: &envstate.Operation{
+				Kind: envstate.OpCreate, Status: status, Phase: envstate.PhaseCreating,
+				Error: `ensure-user: username "alice" already exists`,
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(paths.EnvStateFile(id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out, errb bytes.Buffer
+			if code := Run([]string{"manage", root}, &out, &errb); code != 1 {
+				t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			for _, want := range []string{root, id[:12], "unfinished create operation", "agentbox reset", "agentbox unmanage"} {
+				if !strings.Contains(errb.String(), want) {
+					t.Fatalf("missing %q: %s", want, errb.String())
+				}
+			}
+			if out.Len() != 0 || strings.Contains(errb.String(), id) {
+				t.Fatalf("misleading output or full ID: %s%s", out.String(), errb.String())
+			}
+			after, err := os.ReadFile(paths.EnvStateFile(id))
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("manage changed journal: %v", err)
+			}
+			for _, line := range strings.Split(d.log(), "\n") {
+				for _, verb := range []string{"create ", "run ", "start ", "rm "} {
+					if strings.HasPrefix(line, verb) {
+						t.Fatalf("manage mutated Docker: %s", d.log())
+					}
+				}
+			}
+		})
+	}
+}
