@@ -600,7 +600,7 @@ func TestUninstallRemovesHostState(t *testing.T) {
 	stubRemoval(t)
 	d.set(t, "proxy-ps", "proxycid\n")
 	d.set(t, "networks", "net1\nnet2\n")
-	d.set(t, "images", "ghcr.io/keithcoredumped/agentbox-base\te2-r5\tsha256:1\nghcr.io/keithcoredumped/agentbox-env\te2-r5\tsha256:2\nubuntu\tlatest\tsha256:3\n")
+	d.set(t, "images", "ghcr.io/keithcoredumped/agentbox-base\te2-r5\t345740c068bb\nagentbox-base\tdev\t345740c068bb\nghcr.io/keithcoredumped/agentbox-env\te2-r5\tsha256:2\nubuntu\tlatest\tsha256:3\n")
 	d.set(t, "volumes", "agentbox-homes-v1\nagentbox-home-default\n")
 	bin := filepath.Join(t.TempDir(), "agentbox")
 	os.WriteFile(bin, []byte("bin"), 0o755)
@@ -623,13 +623,19 @@ func TestUninstallRemovesHostState(t *testing.T) {
 	if _, err := os.Stat(bin); err != nil {
 		t.Fatal("binary removed without confirmation")
 	}
+	// Tags sharing an image ID are one action, in the summary and in the
+	// no-TTY refusal.
+	merged := "remove image agentbox-base:dev, ghcr.io/keithcoredumped/agentbox-base:e2-r5 (345740c068bb)"
+	if strings.Count(out.String(), merged) != 1 || strings.Count(errb.String(), merged) != 1 || strings.Contains(out.String()+errb.String(), "remove image agentbox-base:dev\n") {
+		t.Fatalf("image actions not merged:\n%s%s", out.String(), errb.String())
+	}
 	out.Reset()
 	errb.Reset()
 	if code := Run([]string{"uninstall", "--yes"}, &out, &errb); code != 0 {
 		t.Fatalf("uninstall %d: %s%s", code, out.String(), errb.String())
 	}
 	log := d.log()
-	for _, want := range []string{"rm -f cid1", "rm -f proxycid", "network rm net1", "network rm net2", "image rm ghcr.io/keithcoredumped/agentbox-base:e2-r5", "image rm ghcr.io/keithcoredumped/agentbox-env:e2-r5"} {
+	for _, want := range []string{"rm -f cid1", "rm -f proxycid", "network rm net1", "network rm net2", "image rm ghcr.io/keithcoredumped/agentbox-base:e2-r5", "image rm agentbox-base:dev", "image rm ghcr.io/keithcoredumped/agentbox-env:e2-r5"} {
 		if !strings.Contains(log, want) {
 			t.Fatalf("docker log missing %q:\n%s", want, log)
 		}

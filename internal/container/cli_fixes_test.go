@@ -4,6 +4,8 @@ package container
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -27,14 +29,47 @@ case " $* " in
     printf 'other\tlatest\t123456789abc\n' ;;
 esac
 `)
-	refs, err := AgentboxImages()
+	imgs, err := AgentboxImages()
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := strings.Join(refs, " ")
-	want := "agentbox-snapshot:01f2031bb292 ghcr.io/keithcoredumped/agentbox-base:e2-r5 sha256:aaaabbbbccccddddeeeeffff00001111222233334444555566667777888899990"
-	if got != want {
-		t.Fatalf("AgentboxImages = %q, want %q", got, want)
+	var got []string
+	for _, img := range imgs {
+		got = append(got, img.Display())
+	}
+	want := "agentbox-snapshot:01f2031bb292 (30aec76e9299)|ghcr.io/keithcoredumped/agentbox-base:e2-r5 (1cb51a5ff049)|aaaabbbbcccc"
+	if strings.Join(got, "|") != want {
+		t.Fatalf("AgentboxImages = %q, want %q", strings.Join(got, "|"), want)
+	}
+	if imgs[2].ID != "sha256:aaaabbbbccccddddeeeeffff00001111222233334444555566667777888899990" {
+		t.Fatalf("untagged snapshot ID = %q", imgs[2].ID)
+	}
+}
+
+// Tags that share an image ID are one image, listed with all its tags.
+func TestAgentboxImagesMergesTagsOfOneImage(t *testing.T) {
+	fakeDocker(t, `#!/bin/sh
+case " $* " in
+  *" --no-trunc "*) ;;
+  *" image ls "*)
+    printf 'agentbox-base\te2-r5\t345740c068bb\n'
+    printf 'agentbox-base\tdev\t345740c068bb\n'
+    printf 'agentbox-env\te3-conflict\t9f8e7d6c5b4a\n'
+    printf 'ghcr.io/keithcoredumped/agentbox-env\te3-conflict\t9f8e7d6c5b4a\n'
+    printf 'agentbox-env\t<none>\t0123456789ab\n' ;;
+esac
+`)
+	imgs, err := AgentboxImages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, img := range imgs {
+		got = append(got, img.Display())
+	}
+	want := "0123456789ab|agentbox-base:dev, agentbox-base:e2-r5 (345740c068bb)|agentbox-env:e3-conflict, ghcr.io/keithcoredumped/agentbox-env:e3-conflict (9f8e7d6c5b4a)"
+	if strings.Join(got, "|") != want {
+		t.Fatalf("AgentboxImages = %q, want %q", strings.Join(got, "|"), want)
 	}
 }
 
@@ -48,20 +83,54 @@ esac
 exit 0
 `)
 	var out bytes.Buffer
-	if errs := RemoveImages([]string{"agentbox-snapshot:01f2031bb292", "ghcr.io/keithcoredumped/agentbox-base:e2-r5", testSnapshotID}, &out); len(errs) != 0 {
+	imgs := []AgentboxImage{
+		{ID: "30aec76e9299", Refs: []string{"agentbox-snapshot:01f2031bb292"}},
+		{ID: "1cb51a5ff049", Refs: []string{"ghcr.io/keithcoredumped/agentbox-base:e2-r5"}},
+		{ID: testSnapshotID},
+	}
+	if errs := RemoveImages(imgs, &out); len(errs) != 0 {
 		t.Fatal(errs)
 	}
-	want := "agentbox: removed image ghcr.io/keithcoredumped/agentbox-base:e2-r5\nagentbox: removed image 30aec76e9299\n"
+	want := "agentbox: removed image ghcr.io/keithcoredumped/agentbox-base:e2-r5 (1cb51a5ff049)\nagentbox: removed image 30aec76e9299\n"
 	if out.String() != want {
 		t.Fatalf("progress = %q, want %q", out.String(), want)
 	}
 }
 
+// Every tag of a merged image is removed, and it is reported once.
+func TestRemoveImagesRemovesEveryTag(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	fakeDocker(t, "#!/bin/sh\necho \"$*\" >> "+log+"\n")
+	var out bytes.Buffer
+	img := AgentboxImage{ID: "345740c068bb", Refs: []string{"agentbox-base:dev", "agentbox-base:e2-r5"}}
+	if errs := RemoveImages([]AgentboxImage{img}, &out); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	calls, _ := os.ReadFile(log)
+	if string(calls) != "image rm agentbox-base:dev\nimage rm agentbox-base:e2-r5\n" {
+		t.Fatalf("docker calls = %q", calls)
+	}
+	if want := "agentbox: removed image agentbox-base:dev, agentbox-base:e2-r5 (345740c068bb)\n"; out.String() != want {
+		t.Fatalf("progress = %q, want %q", out.String(), want)
+	}
+}
+
 func TestRemoveImagesErrorKeepsTag(t *testing.T) {
-	fakeDocker(t, "#!/bin/sh\necho 'Error response from daemon: image is in use' >&2\nexit 1\n")
-	errs := RemoveImages([]string{"ghcr.io/keithcoredumped/agentbox-base:e2-r5"}, &bytes.Buffer{})
+	fakeDocker(t, `#!/bin/sh
+case "$3" in
+  *:dev) exit 0 ;;
+esac
+echo 'Error response from daemon: image is in use' >&2
+exit 1
+`)
+	var out bytes.Buffer
+	img := AgentboxImage{ID: "1cb51a5ff049", Refs: []string{"ghcr.io/keithcoredumped/agentbox-base:dev", "ghcr.io/keithcoredumped/agentbox-base:e2-r5"}}
+	errs := RemoveImages([]AgentboxImage{img}, &out)
 	if len(errs) != 1 || !strings.HasPrefix(errs[0].Error(), "ghcr.io/keithcoredumped/agentbox-base:e2-r5: ") {
 		t.Fatalf("errs = %v", errs)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("partly removed image reported as removed: %q", out.String())
 	}
 }
 

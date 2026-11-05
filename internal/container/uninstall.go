@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,69 +16,122 @@ import (
 // registry prefixes do not matter.
 var agentboxRepos = map[string]bool{"agentbox-base": true, "agentbox-env": true, SnapshotTagRepo: true}
 
-// AgentboxImages lists tagged agentbox-base/env/snapshot images and
-// untagged snapshot commits, as references `docker image rm` accepts.
-func AgentboxImages() ([]string, error) {
+// AgentboxImage is one physical image: every agentbox tag that points at
+// it, or none for an untagged snapshot commit.
+type AgentboxImage struct {
+	ID   string
+	Refs []string
+}
+
+// Display lists the tags and the 12-char image ID, or only the ID when
+// the image is untagged.
+func (img AgentboxImage) Display() string {
+	if len(img.Refs) == 0 {
+		return ShortImageID(img.ID)
+	}
+	return strings.Join(img.Refs, ", ") + " (" + ShortImageID(img.ID) + ")"
+}
+
+// AgentboxImages lists agentbox-base/env/snapshot images and untagged
+// snapshot commits, one entry per image ID with all of its tags.
+func AgentboxImages() ([]AgentboxImage, error) {
 	out, err := runDocker("image", "ls", "--format", "{{.Repository}}\t{{.Tag}}\t{{.ID}}")
 	if err != nil {
 		return nil, err
 	}
-	// seen holds refs and the short IDs of listed images, so a tagged
-	// snapshot is listed once, by its tag, and not again by its ID.
-	seen := map[string]bool{}
-	var refs []string
+	// byID is keyed by short ID, so a tagged snapshot is listed once, by
+	// its tags, and not again by the full ID the label query returns.
+	byID := map[string]*AgentboxImage{}
+	var imgs []*AgentboxImage
+	add := func(id string) *AgentboxImage {
+		key := ShortImageID(id)
+		if img := byID[key]; img != nil {
+			return img
+		}
+		img := &AgentboxImage{ID: id}
+		byID[key] = img
+		imgs = append(imgs, img)
+		return img
+	}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		f := strings.Split(line, "\t")
 		if len(f) != 3 || !agentboxRepos[path.Base(f[0])] {
 			continue
 		}
-		ref := f[0] + ":" + f[1]
-		if f[1] == "<none>" {
-			ref = f[2]
+		img := add(f[2])
+		if ref := f[0] + ":" + f[1]; f[1] != "<none>" && !slices.Contains(img.Refs, ref) {
+			img.Refs = append(img.Refs, ref)
 		}
-		if !seen[ref] {
-			seen[ref] = true
-			refs = append(refs, ref)
-		}
-		seen[ShortImageID(f[2])] = true
 	}
 	snaps, err := runDocker("image", "ls", "--all", "-q", "--no-trunc", "--filter", "label="+labelSnapshotMark+"=true")
 	if err != nil {
 		return nil, err
 	}
 	for _, id := range strings.Fields(string(snaps)) {
-		if !seen[id] && !seen[ShortImageID(id)] {
-			seen[id] = true
-			refs = append(refs, id)
-		}
+		add(id)
 	}
-	sort.Strings(refs)
-	return refs, nil
+	list := make([]AgentboxImage, len(imgs))
+	for i, img := range imgs {
+		sort.Strings(img.Refs)
+		list[i] = *img
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].sortKey() < list[j].sortKey() })
+	return list, nil
 }
 
-// RemoveImages removes refs, retrying while children block parents.
-// Images still in use are reported, not forced. An image already gone
-// (for example a snapshot removed with its workspace) is not reported
-// again.
-func RemoveImages(refs []string, progress io.Writer) []error {
-	left := refs
+func (img AgentboxImage) sortKey() string {
+	if len(img.Refs) > 0 {
+		return img.Refs[0]
+	}
+	return img.ID
+}
+
+// RemoveImages removes every tag of each image (the last one deletes
+// it), or the ID of an untagged image, retrying while children block
+// parents. Images still in use are reported, not forced. A ref already
+// gone (for example a snapshot removed with its workspace) is not
+// reported again.
+func RemoveImages(imgs []AgentboxImage, progress io.Writer) []error {
+	type pending struct {
+		img     AgentboxImage
+		refs    []string
+		removed bool
+	}
+	var left []*pending
+	for _, img := range imgs {
+		refs := img.Refs
+		if len(refs) == 0 {
+			refs = []string{img.ID}
+		}
+		left = append(left, &pending{img: img, refs: refs})
+	}
 	var errs []error
 	for len(left) > 0 {
-		var next []string
+		var next []*pending
 		errs = nil
-		for _, ref := range left {
-			_, err := runDocker("image", "rm", ref)
-			if err != nil && noSuchImage(err) {
-				continue
+		progressed := false
+		for _, p := range left {
+			var keep []string
+			for _, ref := range p.refs {
+				_, err := runDocker("image", "rm", ref)
+				if err != nil && noSuchImage(err) {
+					progressed = true
+					continue
+				}
+				if err != nil {
+					keep = append(keep, ref)
+					errs = append(errs, fmt.Errorf("%s: %w", displayRef(ref), err))
+					continue
+				}
+				progressed, p.removed = true, true
 			}
-			if err != nil {
-				next = append(next, ref)
-				errs = append(errs, fmt.Errorf("%s: %w", displayRef(ref), err))
-				continue
+			if p.refs = keep; len(keep) > 0 {
+				next = append(next, p)
+			} else if p.removed {
+				fmt.Fprintf(progress, "agentbox: removed image %s\n", p.img.Display())
 			}
-			fmt.Fprintf(progress, "agentbox: removed image %s\n", displayRef(ref))
 		}
-		if len(next) == len(left) {
+		if !progressed {
 			return errs
 		}
 		left = next
