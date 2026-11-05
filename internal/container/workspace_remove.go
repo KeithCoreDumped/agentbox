@@ -239,12 +239,24 @@ func PendingOperation(st *envstate.File) error {
 	return nil
 }
 
+// RemovalBlocker is PendingOperation for workspace removal: an
+// unfinished create journal does not block it, since a create has no
+// old container or backups to protect and removal deletes whatever it
+// left. Every other journal still has to be finished first.
+func RemovalBlocker(st *envstate.File) error {
+	if st != nil && st.Operation != nil && st.Operation.Kind == envstate.OpCreate {
+		return nil
+	}
+	return PendingOperation(st)
+}
+
 // RemoveWorkspace deletes every container, snapshot image, run directory,
 // the environment state and the lock files of one workspace. It holds the
 // exclusive maintenance and provisioning locks for the whole removal and
 // runs also (grant file, registry entry, HOME) before releasing them.
-// Active sessions fail with ErrActiveExec; an unfinished maintenance
-// journal fails with ErrPendingOperation.
+// Active sessions, including a create still running under the shared
+// maintain lock, fail with ErrActiveExec; an unfinished maintenance
+// journal other than a create fails with ErrPendingOperation.
 func RemoveWorkspace(id string, progress io.Writer, also func() error) error {
 	unlockM, err := LockExclusive(id)
 	if err != nil {
@@ -277,7 +289,7 @@ func RemoveWorkspace(id string, progress io.Writer, also func() error) error {
 		return ErrActiveExec
 	}
 	if res.State != nil {
-		if err := PendingOperation(res.State); err != nil {
+		if err := RemovalBlocker(res.State); err != nil {
 			return err
 		}
 	}
