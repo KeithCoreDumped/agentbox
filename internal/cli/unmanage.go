@@ -387,7 +387,7 @@ func runUnmanage(p unmanagePlan, image string, yes, deleteHome, askHome bool, st
 	}
 	confirmActions := append([]string{}, actions...)
 	if deleteHome && p.home != nil {
-		confirmActions = append(confirmActions, "HOME       delete "+homes.HomeRel(p.t.ID)+" in "+homes.VolumeName)
+		confirmActions = append(confirmActions, "HOME       delete HOME of workspace "+shortID(p.t.ID)+" in "+homes.VolumeName)
 	}
 	switch prompt.Confirm(stderr, yes, "unmanage", "Remove workspace?", confirmActions) {
 	case prompt.NoTTY:

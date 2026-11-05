@@ -158,3 +158,43 @@ func TestRunHomeHelperErrorMapping(t *testing.T) {
 		})
 	}
 }
+
+// A real unlinkat failure inside HOME (e.g. a read-only bind mount)
+// reaches the user with the 12-char ID only, plus the failing path and
+// cause.
+func TestRemoveHomeErrorShowsShortID(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	id := workspace.ID("/ws", "default")
+	full := homes.GuestRoot + "/homes/" + id + "/home/zz/stuck"
+	stub := strings.Replace(ensureStub(), `case " $* " in *" --home-stat "*)`,
+		`case " $* " in *" --home-rm "*) echo "agentbox-exec: --home-rm: unlinkat `+full+`: read-only file system" >&2; exit 90 ;; *" --home-stat "*)`, 1)
+	fakeDocker(t, stub)
+	err := RemoveHome("img:tag", id)
+	if err == nil || strings.Contains(err.Error(), id) ||
+		!strings.Contains(err.Error(), "--home-rm: unlinkat "+homes.GuestRoot+"/homes/"+id[:12]+"/home/zz/stuck: read-only file system") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Reading the HOME volume never pulls: a missing helper image fails
+// before `docker run` with one line naming the image and the fix.
+func TestHomeReadsRefuseMissingImage(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	stub := strings.Replace(ensureStub(), "  image)\n    echo \"$@\" >> \"$dir/calls\"\n",
+		"  image)\n    echo \"$@\" >> \"$dir/calls\"\n    if [ \"$2\" = inspect ] && [ \"$3\" = img:gone ]; then echo \"Error: No such image: img:gone\" >&2; exit 1; fi\n", 1)
+	fakeDocker(t, stub)
+	want := "image img:gone is not present locally; run `agentbox upgrade` to pull it"
+	if _, err := ListHomeEntries("img:gone"); err == nil || err.Error() != want {
+		t.Fatalf("ListHomeEntries err = %v", err)
+	}
+	if err := ExportHome("img:gone", workspace.ID("/ws", "default"), io.Discard); err == nil || err.Error() != want {
+		t.Fatalf("ExportHome err = %v", err)
+	}
+	if err := BackupVolume("img:gone", io.Discard); err == nil || err.Error() != want {
+		t.Fatalf("BackupVolume err = %v", err)
+	}
+	data, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
+	if !strings.Contains(string(data), "image inspect img:gone") || strings.Contains(string(data), "run ") {
+		t.Fatalf("docker calls for a missing image:\n%s", data)
+	}
+}

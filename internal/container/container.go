@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -579,14 +580,19 @@ func runDocker(args ...string) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
+// fullHexID matches a 64-hex workspace, container or image ID.
+var fullHexID = regexp.MustCompile(`[0-9a-f]{64}`)
+
 // dockerError normalizes docker CLI failures: a missing binary is
 // ErrDockerNotFound; a non-zero exit carries stderr's first lines.
+// Full IDs in stderr, such as homes/<id> paths printed by the HOME
+// helpers, are cut to the 12-char display form.
 func dockerError(err error, stderr string) error {
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
 		return ErrDockerNotFound
 	}
 	if msg := strings.TrimSpace(stderr); msg != "" {
-		return fmt.Errorf("docker: %s", msg)
+		return fmt.Errorf("docker: %s", fullHexID.ReplaceAllStringFunc(msg, homes.ShortID))
 	}
 	return fmt.Errorf("docker: %w", err)
 }
