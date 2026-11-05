@@ -275,14 +275,21 @@ func writeFile(tw *tar.Writer, name string, data []byte) error {
 	return err
 }
 
+var errGeneratorAborted = errors.New("archive generator exited without finishing")
+
 // copyPrefixed streams the tar produced by gen into tw under prefix.
 func copyPrefixed(tw *tar.Writer, prefix string, gen func(io.Writer) error) error {
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		err := gen(pw)
-		pw.CloseWithError(err)
-		done <- err
+		// Deferred so a generator that never returns normally (a panic or
+		// runtime.Goexit) still closes the pipe instead of blocking the reader.
+		err := errGeneratorAborted
+		defer func() {
+			pw.CloseWithError(err)
+			done <- err
+		}()
+		err = gen(pw)
 	}()
 	tr := tar.NewReader(pr)
 	var copyErr error

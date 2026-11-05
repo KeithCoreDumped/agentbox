@@ -1,11 +1,15 @@
 package cli
 
 import (
+	"archive/tar"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
@@ -77,8 +81,9 @@ func TestExportRefusesRunningContainerNamingStop(t *testing.T) {
 	oldE := exportHome
 	t.Cleanup(func() { exportHome = oldE })
 	exportHome = func(string, string, io.Writer) error {
-		t.Fatal("HOME exported from a running container")
-		return nil
+		// Runs on copyPrefixed's generator goroutine, where t.Fatal is not allowed.
+		t.Error("HOME exported from a running container")
+		return errors.New("HOME exported from a running container")
 	}
 	var out, errb bytes.Buffer
 	if code := Run([]string{"export", root}, &out, &errb); code != 1 {
@@ -89,6 +94,60 @@ func TestExportRefusesRunningContainerNamingStop(t *testing.T) {
 		t.Fatalf("stderr:\n%s\nwant:\n%s", errb.String(), want)
 	}
 }
+
+// copyPrefixed returns, with an error, whether the archive generator
+// fails early, exits its goroutine without returning, or the archive
+// writer fails mid-stream; none of them may leave the reader blocked.
+func TestCopyPrefixedNeverBlocksOnGenerator(t *testing.T) {
+	entry := func(w io.Writer) error {
+		tw := tar.NewWriter(w)
+		if err := tw.WriteHeader(&tar.Header{Name: "./f", Mode: 0o600, Size: 4, Typeflag: tar.TypeReg}); err != nil {
+			return err
+		}
+		_, err := tw.Write([]byte("data"))
+		return err
+	}
+	for name, tc := range map[string]struct {
+		gen func(io.Writer) error
+		out io.Writer
+	}{
+		"fails after a partial entry": {func(w io.Writer) error {
+			if err := entry(w); err != nil {
+				return err
+			}
+			return errors.New("helper exited 1")
+		}, io.Discard},
+		"exits without returning": {func(w io.Writer) error {
+			_ = entry(w)
+			runtime.Goexit()
+			return nil
+		}, io.Discard},
+		"archive writer fails": {func(w io.Writer) error {
+			for {
+				if err := entry(w); err != nil {
+					return err
+				}
+			}
+		}, failingWriter{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			done := make(chan error, 1)
+			go func() { done <- copyPrefixed(tar.NewWriter(tc.out), homePrefix, tc.gen) }()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("copyPrefixed succeeded")
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("copyPrefixed blocked on the generator")
+			}
+		})
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("stdout closed") }
 
 // A versioned workspace whose configured image is unversioned and
 // differs from the applied base shows `upgrade available` in list.
