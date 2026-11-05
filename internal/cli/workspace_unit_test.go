@@ -5,6 +5,7 @@ package cli
 import (
 	"archive/tar"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -171,6 +172,28 @@ func TestManageDefersCreationAndAsksOnTerminal(t *testing.T) {
 		if asked != tc.tty || (len(started) == 1) != tc.create {
 			t.Fatalf("tty=%v answers=%q: asked=%v started=%v stderr=%s", tc.tty, tc.answers, asked, started, errb.String())
 		}
+	}
+}
+
+// Sessions refuse the create journal a failed "create now" leaves, so
+// manage points at reset for the managed path instead.
+func TestManageCreateFailurePointsAtReset(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	old := startWorkspace
+	startWorkspace = func(root, profile, image string, w io.Writer) (*container.Info, bool, error) {
+		return nil, false, errors.New("ensure-user: boom")
+	}
+	t.Cleanup(func() { startWorkspace = old })
+	root := testutil.CanonicalTempDir(t)
+	restore := prompt.SetAnswersForTest("y\n")
+	var out, errb bytes.Buffer
+	code := Run([]string{"manage", root}, &out, &errb)
+	restore()
+	want := "Agentbox: cannot create the container: ensure-user: boom\nThe workspace stays managed; run `agentbox reset " + tildePath(root) + "` to retry.\n"
+	if code != 1 || !strings.HasSuffix(errb.String(), want) {
+		t.Fatalf("exit %d:\n%s", code, errb.String())
 	}
 }
 

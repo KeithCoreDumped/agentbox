@@ -131,7 +131,7 @@ func cmdManage(args []string, stdout, stderr io.Writer) int {
 		if errors.As(err, &grantErr) || errors.As(err, &proxyErr) {
 			return configFailure(err, canonical, stderr)
 		}
-		fmt.Fprintf(stderr, "Agentbox: cannot create the container: %v\nThe workspace stays managed; the next session retries.\n", err)
+		fmt.Fprintf(stderr, "Agentbox: cannot create the container: %v\nThe workspace stays managed; run `agentbox reset %s` to retry.\n", err, tildePath(canonical))
 		return 1
 	}
 	return 0

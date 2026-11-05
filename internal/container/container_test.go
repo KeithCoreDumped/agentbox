@@ -872,6 +872,63 @@ func TestEnsureUserFailureRemovesContainer(t *testing.T) {
 	}
 }
 
+// Sessions refuse every open journal, so a create journal names reset
+// (which resumes it) and unmanage (which removes it), not a session.
+func TestPendingCreateHint(t *testing.T) {
+	for status, want := range map[string]string{
+		envstate.StatusFailed:     "run `agentbox reset` to retry creating the container, or `agentbox unmanage` to remove the workspace instead",
+		envstate.StatusInProgress: "run `agentbox reset` to finish creating the container, or `agentbox unmanage` to remove the workspace instead",
+	} {
+		st := &envstate.File{Operation: &envstate.Operation{Kind: envstate.OpCreate, Status: status, Phase: envstate.PhaseCreating}}
+		got := pendingOperationError(st).Error()
+		if !strings.HasSuffix(got, "); "+want) || strings.Contains(got, "session") {
+			t.Fatalf("%s: %s", status, got)
+		}
+	}
+}
+
+// A failed create blocks sessions and points at reset, which retries it.
+func TestResetRetriesFailedCreate(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	fakeReaper(t)
+	root := "/home/alice/src/demo-app"
+	id := workspace.ID(root, "default")
+	startEnsureUserDocker(t, id, root, 1)
+	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err == nil || !strings.Contains(err.Error(), "ensure-user") {
+		t.Fatalf("Ensure error = %v", err)
+	}
+	st, _ := envstate.Load(id)
+	if st == nil || st.Operation == nil || st.Operation.Kind != envstate.OpCreate || st.Operation.Status != envstate.StatusFailed {
+		t.Fatalf("state %+v", st)
+	}
+
+	startEnsureDocker(t, id, root)
+	_, _, err := Ensure(root, "default", "img:tag", io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "run `agentbox reset` to retry creating the container") {
+		t.Fatalf("session on a failed create = %v", err)
+	}
+	if st, _ := envstate.Load(id); st == nil || st.Operation == nil {
+		t.Fatal("session settled the journal")
+	}
+	a := Evaluate(root, "default", "img:tag")
+	if !a.Blocked || !strings.Contains(a.Messages(), "agentbox reset") || strings.Contains(a.Messages(), "first claude/codex/grok") {
+		t.Fatalf("assessment %q", a.Messages())
+	}
+
+	c, err := Reset(root, "default", "img:tag", Options{}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _ = envstate.Load(id)
+	if st == nil || st.Operation != nil || st.ContainerID != c.ID || st.ActiveGeneration != 1 {
+		t.Fatalf("state after reset %+v", st)
+	}
+	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
+		t.Fatalf("session after reset = %v", err)
+	}
+}
+
 func TestApplyGrantInvalidGrantKeepsContainer(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
