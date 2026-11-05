@@ -81,8 +81,11 @@ func pendingOperationError(st *envstate.File) error {
 		hint = "run `agentbox " + op.Command + "` to finish restoring the old container"
 	case op.Command != "":
 		hint = "run `agentbox " + op.Command + "` to resume it"
+	case op.Kind == envstate.OpCreate && op.Status == envstate.StatusFailed:
+		// Sessions refuse every open journal; reset resumes a create.
+		hint = "run `agentbox reset` to retry creating the container, or `agentbox unmanage` to remove the workspace instead"
 	case op.Kind == envstate.OpCreate:
-		hint = "run any claude/codex/grok session or `agentbox exec` to finish creating the container"
+		hint = "run `agentbox reset` to finish creating the container, or `agentbox unmanage` to remove the workspace instead"
 	case op.Kind == envstate.OpUpgrade:
 		hint = "run `agentbox upgrade` to resume it"
 	case op.Kind == envstate.OpRecreate, op.Kind == envstate.OpRebuild, op.Kind == envstate.OpReset,

@@ -196,11 +196,15 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 		}
 	}
 	if c == nil {
-		if imageReady {
-			a.add(false, "container not created; it is created on the first claude/codex/grok or `agentbox exec` run")
-		} else if imageOld {
+		switch {
+		case imageOld:
 			a.add(true, "container not created and the local image helper is incompatible; run `agentbox upgrade` to pull a current image")
-		} else {
+		case st != nil && st.Operation != nil:
+			// Sessions refuse an open journal (an unfinished create
+			// included); its hint above names the command instead.
+		case imageReady:
+			a.add(false, "container not created; it is created on the first claude/codex/grok or `agentbox exec` run")
+		default:
 			a.add(false, "container not created; the image is pulled when the container is created on the first claude/codex/grok or `agentbox exec` run")
 		}
 		return a
