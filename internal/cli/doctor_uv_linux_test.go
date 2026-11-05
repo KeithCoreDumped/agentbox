@@ -29,7 +29,7 @@ case "$1" in
   inspect) printf '%s\n' '[{"Id":"cid123","Name":"/agentbox-x","State":{"Status":"exited"},"Config":{"Labels":{"agentbox.managed":"true","agentbox.uv":"true","agentbox.workspace":"` + root + `","agentbox.profile":"default"}}}]' ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(scopedFixture(stub)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	// PATH holds only the docker stub, so the host has no uv.

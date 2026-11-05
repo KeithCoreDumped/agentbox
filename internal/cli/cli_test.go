@@ -16,6 +16,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
@@ -180,7 +181,7 @@ case "$1" in
   exec) printf '%%s\n' "$*" > '%s' ;;
 esac
 `, inspect, execArgs)
-	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(scopedFixture(stub)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dockerDir)
@@ -246,7 +247,7 @@ func TestListShowsOneRowPerWorkspace(t *testing.T) {
 	}
 	dir := t.TempDir()
 	script := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\n ps) printf 'cid1\\ncid2\\n' ;;\n inspect) printf '%%s\\n' '[%s,%s]' ;;\n esac\n", info("cid1", n1, "1"), info("cid2", n2, "2"))
-	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(scopedFixture(script)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
@@ -295,7 +296,7 @@ case "$1" in
   inspect) printf '%%s\n' '%s' ;;
 esac
 `, inspect)
-	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(scopedFixture(stub)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dockerDir)
@@ -362,7 +363,7 @@ func TestInspectShowsHomeLayout(t *testing.T) {
 	}
 	for _, want := range []string{
 		"container:",
-		"home volume:", "agentbox-homes-v1",
+		"home volume:", homes.VolumeName,
 		"home subpath:", "homes/" + id + "/home",
 	} {
 		if !strings.Contains(out.String(), want) {
@@ -511,7 +512,7 @@ PY
 esac
 exit 0
 `, testutil.ShellTools(t, "cat", "mkdir", "sed", "python3"), created, inspect)
-	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(scopedFixture(stub)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dockerDir)
@@ -560,7 +561,7 @@ func TestStatusCLI(t *testing.T) {
 	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"5","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
 		name, id, id, canonical, cliHostHome(t), "homes/"+id+"/home")
 	stub := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\n  ps) echo cid123 ;;\n  exec) echo /etc/profile.d/agentbox.sh ;;\n  inspect) printf '%%s\\n' '%s' ;;\nesac\n", inspect)
-	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(scopedFixture(stub)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dockerDir)
@@ -646,7 +647,7 @@ func TestStatusCLIActiveMissing(t *testing.T) {
 	}
 	dockerDir := t.TempDir()
 	stub := "#!/bin/sh\ncase \"$1\" in\n  ps) ;;\n  inspect) echo 'Error: No such object: cid123' >&2; exit 1 ;;\nesac\n"
-	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(scopedFixture(stub)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dockerDir)

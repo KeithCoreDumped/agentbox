@@ -75,7 +75,7 @@ case "$1" in
 esac
 exit 0
 `, imageCase, imageReply)
-	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(docker), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(scopedFixture(docker)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	fixture := filepath.Join(t.TempDir(), "fixture")
@@ -522,7 +522,7 @@ case "$1" in
 esac
 exit 0
 `
-	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(stub), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte(scopedFixture(stub)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
@@ -595,7 +595,7 @@ case "$1" in
   inspect) printf '%%s\n' '%s' ;;
 esac
 `, inspect)
-	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(scopedFixture(stub)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dockerDir)
@@ -663,7 +663,7 @@ case "$1" in
   inspect) printf '%%s\n' '%s' ;;
 esac
 `, inspect)
-	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(scopedFixture(stub)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dockerDir)
@@ -711,7 +711,7 @@ case "$1" in
   inspect) printf '%%s\n' '%s' ;;
 esac
 `, inspect)
-	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(scopedFixture(stub)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dockerDir)
@@ -920,7 +920,7 @@ case "$1" in
   inspect) printf '%s\n' '[{"Id":"cid123","Name":"/agentbox-x","State":{"Status":"exited"},"Config":{"Labels":{"agentbox.managed":"true"}}}]' ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(stub), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(scopedFixture(stub)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dockerDir)

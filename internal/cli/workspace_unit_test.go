@@ -59,8 +59,28 @@ exit 0
 	return unitDocker{dir}
 }
 
+// releaseVolume is the HOME volume of the release build; the
+// agentbox_e2e_volume build selects homes.VolumeName instead.
+const releaseVolume = "agentbox-homes-v1"
+
+// scopedFixture makes a docker fixture model this build's managed
+// resources: the acceptance build only discovers containers and snapshots
+// labelled with its own HOME volume, so fixtures written for the release
+// volume get that volume and label (as container.fakeDocker does).
+func scopedFixture(s string) string {
+	if homes.VolumeName == releaseVolume {
+		return s
+	}
+	s = strings.ReplaceAll(s, releaseVolume, homes.VolumeName)
+	return strings.ReplaceAll(s, `"Labels":{`, `"Labels":{"`+homes.LabelHomeVolume+`":"`+homes.VolumeName+`",`)
+}
+
 func (d unitDocker) set(t *testing.T, name, content string) {
 	t.Helper()
+	content = scopedFixture(content)
+	if name == "snaplabels" && homes.VolumeName != releaseVolume {
+		content = strings.Replace(content, "{", `{"`+homes.LabelHomeVolume+`":"`+homes.VolumeName+`",`, 1)
+	}
 	if err := os.WriteFile(filepath.Join(d.dir, name), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +282,7 @@ func TestUnmanageDeleteHomeShowsShortID(t *testing.T) {
 	if code := Run([]string{"unmanage", root, "--delete-home"}, &out, &errb); code != prompt.ExitNoTTY {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
 	}
-	if !strings.Contains(errb.String(), "HOME       delete HOME of workspace "+id[:12]+" in agentbox-homes-v1") ||
+	if !strings.Contains(errb.String(), "HOME       delete HOME of workspace "+id[:12]+" in "+homes.VolumeName) ||
 		strings.Contains(out.String()+errb.String(), id) {
 		t.Fatalf("output:\n%s%s", out.String(), errb.String())
 	}
@@ -698,7 +718,7 @@ func TestUninstallDeleteHomeRemovesVolumes(t *testing.T) {
 	if code := Run([]string{"uninstall", "--yes", "--delete-home", "--delete-config"}, &out, &errb); code != 0 {
 		t.Fatalf("uninstall %d: %s", code, errb.String())
 	}
-	if log := d.log(); !strings.Contains(log, "volume rm agentbox-homes-v1") || !strings.Contains(log, "volume rm agentbox-home-default") {
+	if log := d.log(); !strings.Contains(log, "volume rm "+homes.VolumeName) || !strings.Contains(log, "volume rm agentbox-home-default") {
 		t.Fatalf("volumes kept:\n%s", log)
 	}
 	if _, err := os.Stat(paths.ConfigDir()); !os.IsNotExist(err) {
