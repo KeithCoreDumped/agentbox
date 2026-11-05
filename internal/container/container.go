@@ -1876,7 +1876,7 @@ func StartWorkspace(root, profile, image string, w io.Writer) (*Info, bool, erro
 	}
 	if st != nil && st.Operation != nil {
 		if st.Operation.Kind != envstate.OpCreate {
-			return nil, false, pendingOperationError(st)
+			return nil, false, PendingOperation(st)
 		}
 		if st.Operation.TargetImage != "" {
 			image = st.Operation.TargetImage

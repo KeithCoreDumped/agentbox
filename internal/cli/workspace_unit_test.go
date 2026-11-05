@@ -869,3 +869,29 @@ func TestManageRegistersUnmanagedPathWithUnfinishedCreate(t *testing.T) {
 		})
 	}
 }
+
+func TestManageCreateNowNamesOtherJournalCommand(t *testing.T) {
+	root, id := unitEnv(t)
+	newUnitDocker(t)
+	st := &envstate.File{Operation: &envstate.Operation{Kind: envstate.OpUpgrade, Status: envstate.StatusFailed}}
+	if err := envstate.Save(id, st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Unmanage(root); err != nil {
+		t.Fatal(err)
+	}
+	old := startWorkspace
+	startWorkspace = func(root, profile, image string, w io.Writer) (*container.Info, bool, error) {
+		return nil, false, container.PendingOperation(st)
+	}
+	t.Cleanup(func() { startWorkspace = old })
+	restore := prompt.SetAnswersForTest("y\n")
+	var out, errb bytes.Buffer
+	code := Run([]string{"manage", root}, &out, &errb)
+	restore()
+	if code != 1 || !strings.Contains(errb.String(), "Agentbox: "+root+" (id "+id[:12]+"): unfinished upgrade operation") ||
+		!strings.Contains(errb.String(), "agentbox upgrade") || strings.Contains(errb.String(), "agentbox reset") ||
+		strings.Contains(errb.String(), "unfinished maintenance") {
+		t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+	}
+}

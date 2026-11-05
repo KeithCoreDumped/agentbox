@@ -1102,3 +1102,21 @@ func mustCreateArgs(t *testing.T, o createOpts) []string {
 	}
 	return args
 }
+
+func TestStartWorkspaceTagsOtherJournals(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	fakeReaper(t)
+	root := "/home/alice/src/demo-app"
+	id := workspace.ID(root, "default")
+	if err := envstate.Save(id, &envstate.File{Operation: &envstate.Operation{
+		Kind: envstate.OpUpgrade, Status: envstate.StatusFailed,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	startEnsureDocker(t, id, root)
+	_, _, err := StartWorkspace(root, "default", "img:tag", io.Discard)
+	if !errors.Is(err, ErrPendingOperation) || !strings.Contains(err.Error(), "agentbox upgrade") {
+		t.Fatalf("StartWorkspace on an upgrade journal = %v", err)
+	}
+}

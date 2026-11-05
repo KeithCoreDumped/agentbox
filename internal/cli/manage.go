@@ -138,6 +138,12 @@ func cmdManage(args []string, stdout, stderr io.Writer) int {
 		if errors.As(err, &grantErr) || errors.As(err, &proxyErr) {
 			return configFailure(err, canonical, stderr)
 		}
+		// Another operation's journal names its own recovery command;
+		// reset does not finish it.
+		if errors.Is(err, container.ErrPendingOperation) {
+			fmt.Fprintf(stderr, "Agentbox: %s (id %s): %s\n", canonical, shortID(id), pendingDetail(err))
+			return 1
+		}
 		fmt.Fprintf(stderr, "Agentbox: cannot create the container: %v\nThe workspace stays managed; run `agentbox reset %s` to retry.\n", err, tildePath(canonical))
 		return 1
 	}
