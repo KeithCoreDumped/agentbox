@@ -67,16 +67,13 @@ func cmdManage(args []string, stdout, stderr io.Writer) int {
 
 	profile := workspace.DefaultProfile
 	id := workspace.ID(canonical, profile)
-	if st, err := envstate.Load(id); err != nil {
+	st, err := envstate.Load(id)
+	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	} else if st != nil {
 		if err := container.CheckWritable(id); err != nil {
 			fmt.Fprintln(stderr, err)
-			return 1
-		}
-		if err := container.PendingOperationError(st); err != nil {
-			fmt.Fprintf(stderr, "Agentbox: %s (id %s): %v\n", canonical, shortID(id), err)
 			return 1
 		}
 	}
@@ -89,6 +86,12 @@ func cmdManage(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Agentbox: using canonical path %s\n", canonical)
 	}
 	if !created {
+		// A newly registered path keeps its journal for the session,
+		// `agentbox exec` or "create now" below to resume or report.
+		if err := container.PendingOperation(st); err != nil {
+			fmt.Fprintf(stderr, "Agentbox: %s (id %s): %s\n", canonical, shortID(id), pendingDetail(err))
+			return 1
+		}
 		fmt.Fprintf(stdout, "%s is already managed (id %s)\n", canonical, shortID(id))
 		return 0
 	}

@@ -814,3 +814,58 @@ func TestManageReportsUnfinishedCreate(t *testing.T) {
 		})
 	}
 }
+
+// A path whose registry entry was lost keeps its environment state; manage
+// registers it again instead of pointing at reset, which needs a managed
+// workspace. The session or "create now" resumes the journal afterwards.
+func TestManageRegistersUnmanagedPathWithUnfinishedCreate(t *testing.T) {
+	for _, tty := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tty=%v", tty), func(t *testing.T) {
+			root, id := unitEnv(t)
+			newUnitDocker(t)
+			if err := envstate.Save(id, &envstate.File{Operation: &envstate.Operation{
+				Kind: envstate.OpCreate, Status: envstate.StatusFailed, Phase: envstate.PhaseCreating,
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := workspace.Unmanage(root); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(paths.EnvStateFile(id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var started []string
+			old := startWorkspace
+			startWorkspace = func(root, profile, image string, w io.Writer) (*container.Info, bool, error) {
+				started = append(started, root)
+				return &container.Info{}, true, nil
+			}
+			t.Cleanup(func() { startWorkspace = old })
+			var restore func()
+			if tty {
+				restore = prompt.SetAnswersForTest("y\n")
+			} else {
+				restore = prompt.SetNonInteractiveForTest()
+			}
+			var out, errb bytes.Buffer
+			code := Run([]string{"manage", root}, &out, &errb)
+			restore()
+			if code != 0 || !strings.Contains(out.String(), "Managed "+root+" (id "+id[:12]+")") ||
+				strings.Contains(errb.String(), "agentbox reset") || strings.Contains(errb.String(), "unfinished") {
+				t.Fatalf("exit %d: %s%s", code, out.String(), errb.String())
+			}
+			roots, err := workspace.ManagedRoots()
+			if err != nil || len(roots) != 1 || roots[0] != root {
+				t.Fatalf("registry %v: %v", roots, err)
+			}
+			if (len(started) == 1) != tty {
+				t.Fatalf("tty=%v started=%v", tty, started)
+			}
+			after, err := os.ReadFile(paths.EnvStateFile(id))
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("manage changed journal: %v", err)
+			}
+		})
+	}
+}

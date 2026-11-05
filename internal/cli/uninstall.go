@@ -96,7 +96,7 @@ func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 		}
 		if p.res.State != nil {
 			if err := container.RemovalBlocker(p.res.State); err != nil {
-				fmt.Fprintf(stderr, "Agentbox: %s has %v\n", p.label(), strings.TrimPrefix(err.Error(), container.ErrPendingOperation.Error()+": "))
+				fmt.Fprintf(stderr, "Agentbox: %s has %v\n", p.label(), pendingDetail(err))
 				blocked = true
 			}
 		}
