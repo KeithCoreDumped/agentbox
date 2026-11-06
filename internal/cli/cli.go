@@ -55,6 +55,8 @@ Configuration:
 
 Host:
   agentbox setup                         link shims to this binary and write the config template
+  agentbox pull                          pull the configured base image, its environment manifest and,
+                                         when [proxy] is set, the proxy image
   agentbox uninstall [--dry-run] [--yes] [--workspaces] [--delete-home] [--images] [--delete-config]
                                          remove Agentbox in stages: the program (--yes; workspaces keep
                                          working after reinstalling), then workspaces with their state,
@@ -90,6 +92,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdStatus(args[1:], stdout, stderr)
 	case "upgrade":
 		return cmdUpgrade(args[1:], stdout, stderr)
+	case "pull":
+		return cmdPull(args[1:], stdout, stderr)
 	case "stop":
 		return cmdStop(args[1:], stdout, stderr)
 	case "reset":

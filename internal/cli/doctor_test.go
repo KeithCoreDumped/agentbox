@@ -297,7 +297,7 @@ func TestDoctorImageMissingHintsPull(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("doctor exit = %d, want 0:\n%s", code, out.String())
 	}
-	if !strings.Contains(out.String(), "pulled when a container is first created") || strings.Contains(out.String(), "image pull") {
+	if !strings.Contains(out.String(), "not present; run `agentbox pull`, or it is pulled when a container is first created") || strings.Contains(out.String(), "image pull") {
 		t.Fatalf("want auto-pull note:\n%s", out.String())
 	}
 
