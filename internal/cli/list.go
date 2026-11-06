@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -92,7 +93,12 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 	homesKnown := false
 	if dockerOK {
 		ents, err := listHomeEntries(cfg.Image.Ref())
-		if err != nil {
+		var absent *container.ImageAbsentError
+		if errors.As(err, &absent) && len(infos) == 0 {
+			// No workspace has a container yet: the first session or
+			// `agentbox exec` pulls the image, so upgrade is not the step.
+			fmt.Fprintf(stderr, "Agentbox: HOME sizes unknown: image %s is not present locally; it is pulled when a container is created on the first claude/codex/grok or `agentbox exec` run\n", absent.Image)
+		} else if err != nil {
 			fmt.Fprintf(stderr, "Agentbox: cannot read HOME volume: %v\n", err)
 		} else {
 			homesKnown = true
@@ -151,15 +157,21 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 		if missing {
 			notes = append(notes, "container missing (agentbox reset)")
 		}
-		// Old containers and the generation-named layout come from an
-		// earlier Agentbox version; `agentbox upgrade` migrates both.
-		if old := len(group) - btoi(active != nil); old > 0 {
+		if st != nil && st.Operation != nil {
+			// An unfinished operation is the one next step, as in status
+			// and sessions: upgrade refuses it, and its command (reset
+			// for a create) settles the half-made container itself.
+			note := "unfinished " + container.OperationName(st.Operation)
+			if cmd := container.OperationCommand(st.Operation); cmd != "" {
+				note += " (agentbox " + cmd + ")"
+			}
+			notes = append(notes, note)
+		} else if old := len(group) - btoi(active != nil); old > 0 {
+			// Old containers and the generation-named layout come from an
+			// earlier Agentbox version; `agentbox upgrade` migrates both.
 			notes = append(notes, fmt.Sprintf("%d old containers (agentbox upgrade)", old))
 		} else if active != nil && active.LegacyLayout() {
 			notes = append(notes, "earlier layout (agentbox upgrade)")
-		}
-		if st != nil && st.Operation != nil {
-			notes = append(notes, "unfinished "+container.OperationName(st.Operation))
 		}
 		home, hn := homeCol(id)
 		notes = append(notes, hn...)

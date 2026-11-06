@@ -257,8 +257,8 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 			return 92
 		}
 		fmt.Fprintf(stderr,
-			"Agentbox: failed to start managed workspace container\nworkspace: %s\ncontainer: %s\ncause: %v\nhint: run `agentbox doctor`\n",
-			root, workspace.ContainerName(root, entry.Profile), err)
+			"Agentbox: failed to start managed workspace container\nworkspace: %s\ncontainer: %s\ncause: %v\n%s",
+			root, workspace.ContainerName(root, entry.Profile), err, container.StartFailureHint(err))
 		return 92
 	}
 	// Running containers still need current host tools and Python broker settings.

@@ -268,8 +268,8 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			return exitProvisioning
 		}
 		fmt.Fprintf(os.Stderr,
-			"Agentbox: failed to start managed workspace container\nworkspace: %s\ncontainer: %s\ncause: %v\nhint: run `agentbox doctor`\n",
-			root, workspace.ContainerName(root, profile), err)
+			"Agentbox: failed to start managed workspace container\nworkspace: %s\ncontainer: %s\ncause: %v\n%s",
+			root, workspace.ContainerName(root, profile), err, container.StartFailureHint(err))
 		return exitProvisioning
 	}
 

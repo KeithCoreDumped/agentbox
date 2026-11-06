@@ -245,28 +245,87 @@ func TestListStatesAndHomeOnly(t *testing.T) {
 }
 
 // A configured image missing locally: list does not pull it for the
-// HOME helper, prints one line naming the image and the fix, and still
-// prints the table with HOME unknown.
+// HOME helper, prints one line naming the image, and still prints the
+// table with HOME unknown. With a container present the line points at
+// upgrade; when no workspace has a container yet the first session pulls
+// the image, so the line names that instead of upgrade.
 func TestListMissingImageDoesNotPull(t *testing.T) {
+	for _, created := range []bool{false, true} {
+		t.Run(fmt.Sprintf("created=%v", created), func(t *testing.T) {
+			root, id := unitEnv(t)
+			d := newUnitDocker(t)
+			d.set(t, "volume", `[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]`)
+			d.set(t, "run-stderr", "Unable to find image 'img' locally\ndocker: Error response from daemon: connection refused\n\nRun 'docker run --help' for more information\n")
+			if created {
+				withContainer(t, d, root, id)
+			}
+			var out, errb bytes.Buffer
+			if code := Run([]string{"list"}, &out, &errb); code != 0 {
+				t.Fatalf("list %d: %s", code, errb.String())
+			}
+			image := config.Default().Image.Ref()
+			want := "Agentbox: HOME sizes unknown: image " + image + " is not present locally; it is pulled when a container is created on the first claude/codex/grok or `agentbox exec` run\n"
+			if created {
+				want = "Agentbox: cannot read HOME volume: image " + image + " is not present locally; run `agentbox upgrade` to pull it\n"
+			}
+			if errb.String() != want {
+				t.Fatalf("stderr = %q, want %q", errb.String(), want)
+			}
+			if strings.Contains(d.log(), "run ") {
+				t.Fatalf("list ran a helper container:\n%s", d.log())
+			}
+			rows := strings.Split(strings.TrimSpace(out.String()), "\n")
+			if len(rows) != 2 || !strings.Contains(rows[1], root) || !strings.Contains(rows[1], id[:12]) || !strings.Contains(rows[1], " ? ") && !strings.HasSuffix(rows[1], " ?") {
+				t.Fatalf("list:\n%s", out.String())
+			}
+		})
+	}
+}
+
+// A create journal left by an earlier Agentbox version next to its
+// half-made generation-named container: list names only the journal's
+// command (reset, as status and sessions do), not upgrade for the old
+// container; reset replaces that container when it finishes the create.
+func TestListUnfinishedCreateNamesOneCommand(t *testing.T) {
 	root, id := unitEnv(t)
 	d := newUnitDocker(t)
-	d.set(t, "volume", `[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]`)
-	d.set(t, "run-stderr", "Unable to find image 'img' locally\ndocker: Error response from daemon: connection refused\n\nRun 'docker run --help' for more information\n")
+	fakeHomes(t, homeEntry(root, id, 0))
+	legacy := fmt.Sprintf("crj-managed-%s-g1", id[:12])
+	d.set(t, "ps", "cid1\n")
+	d.set(t, "inspect", fmt.Sprintf(`[{"Id":"cid1","Created":"2026-10-31T07:07:00Z","Name":"/%s","State":{"Status":"created"},"Config":{"Labels":{"agentbox.managed":"true","agentbox.generation":"1","agentbox.workspace-id":%q,"agentbox.workspace":%q,"agentbox.profile":"default"}}}]`, legacy, id, root))
+	if err := envstate.Save(id, &envstate.File{Operation: &envstate.Operation{
+		Kind: envstate.OpCreate, Status: envstate.StatusInProgress, Phase: envstate.PhaseCreating,
+		CandidateGeneration: 1, CandidateName: legacy,
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	var out, errb bytes.Buffer
 	if code := Run([]string{"list"}, &out, &errb); code != 0 {
 		t.Fatalf("list %d: %s", code, errb.String())
 	}
-	image := config.Default().Image.Ref()
-	want := "Agentbox: cannot read HOME volume: image " + image + " is not present locally; run `agentbox upgrade` to pull it\n"
-	if errb.String() != want {
-		t.Fatalf("stderr = %q, want %q", errb.String(), want)
-	}
-	if strings.Contains(d.log(), "run ") {
-		t.Fatalf("list ran a helper container:\n%s", d.log())
-	}
 	rows := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(rows) != 2 || !strings.Contains(rows[1], root) || !strings.Contains(rows[1], id[:12]) || !strings.HasSuffix(rows[1], " ?") {
-		t.Fatalf("list:\n%s", out.String())
+	if len(rows) != 2 || !strings.Contains(rows[1], "not created") || !strings.HasSuffix(rows[1], "unfinished create (agentbox reset)") ||
+		strings.Contains(out.String(), "upgrade") {
+		t.Fatalf("list:\n%s\nstderr: %s", out.String(), errb.String())
+	}
+}
+
+// exec refused by an unfinished create names reset/unmanage in the cause
+// and adds no `agentbox doctor` hint: one next step.
+func TestExecUnfinishedCreateHasNoDoctorHint(t *testing.T) {
+	root, id := unitEnv(t)
+	newUnitDocker(t)
+	if err := envstate.Save(id, &envstate.File{Operation: &envstate.Operation{
+		Kind: envstate.OpCreate, Status: envstate.StatusInProgress, Phase: envstate.PhaseCreating,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	code := Run([]string{"exec", root, "--", "true"}, &out, &errb)
+	if code != 92 || !strings.Contains(errb.String(), "cause: unfinished create operation") ||
+		!strings.Contains(errb.String(), "agentbox reset") || !strings.Contains(errb.String(), "agentbox unmanage") ||
+		strings.Contains(errb.String(), "hint:") || strings.Contains(errb.String(), "agentbox doctor") {
+		t.Fatalf("exit %d: %s", code, errb.String())
 	}
 }
 

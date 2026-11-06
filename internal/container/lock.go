@@ -70,6 +70,44 @@ func OperationName(op *envstate.Operation) string {
 	return op.Kind
 }
 
+// OperationCommand is the one command that settles an unfinished
+// operation, as named by its recovery hint: the command that started it,
+// reset for a create (sessions refuse the journal), or upgrade for an
+// upgrade or a journal of an earlier Agentbox version. It is empty when
+// no single command applies.
+func OperationCommand(op *envstate.Operation) string {
+	switch {
+	case op == nil:
+		return ""
+	case op.Command != "":
+		return op.Command
+	case op.Kind == envstate.OpCreate:
+		return "reset"
+	case op.Kind == envstate.OpUpgrade, op.Kind == envstate.OpRecreate, op.Kind == envstate.OpRebuild,
+		op.Kind == envstate.OpReset, op.Kind == envstate.OpRollback, op.Kind == envstate.OpRemove:
+		return "upgrade"
+	}
+	return ""
+}
+
+// OperationError is an unfinished maintenance journal; its message
+// already names the command that settles it, so callers add no further
+// hint.
+type OperationError struct{ msg string }
+
+func (e *OperationError) Error() string { return e.msg }
+
+// StartFailureHint is the hint line printed after a failed container
+// start: none when the cause already names the command that settles it
+// (an unfinished operation), `agentbox doctor` otherwise.
+func StartFailureHint(err error) string {
+	var opErr *OperationError
+	if errors.As(err, &opErr) {
+		return ""
+	}
+	return "hint: run `agentbox doctor`\n"
+}
+
 func pendingOperationError(st *envstate.File) error {
 	if st == nil || st.Operation == nil {
 		return nil
@@ -101,5 +139,5 @@ func pendingOperationError(st *envstate.File) error {
 		msg += ": " + op.Error
 	}
 	msg += "); " + hint
-	return errors.New(msg)
+	return &OperationError{msg: msg}
 }

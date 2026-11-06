@@ -366,9 +366,16 @@ func requirePresentImage(image string) error {
 		return err
 	}
 	if !present {
-		return fmt.Errorf("image %s is not present locally; run `agentbox upgrade` to pull it", image)
+		return &ImageAbsentError{Image: image}
 	}
 	return nil
+}
+
+// ImageAbsentError reports an image that is not present locally.
+type ImageAbsentError struct{ Image string }
+
+func (e *ImageAbsentError) Error() string {
+	return fmt.Sprintf("image %s is not present locally; run `agentbox upgrade` to pull it", e.Image)
 }
 
 // ListHomeEntries runs the helper against the volume. image is the
