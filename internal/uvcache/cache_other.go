@@ -7,3 +7,6 @@ func Status() State { return Ensure() }
 
 // Unmount is a no-op: the FUSE cache view exists only on Linux.
 func Unmount() error { return nil }
+
+// Mounted is always false: the FUSE cache view exists only on Linux.
+func Mounted() bool { return false }

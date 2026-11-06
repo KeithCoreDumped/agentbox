@@ -548,7 +548,7 @@ func TestReplacementPrunesUnreferencedSnapshots(t *testing.T) {
 		t.Fatalf("snapshot %s", c.SnapshotImage())
 	}
 	calls := readCalls(t)
-	if !strings.Contains(calls, "image rm sha256:flat1") || strings.Contains(calls, "image rm sha256:flat2") || strings.Contains(calls, "image rm sha256:other") {
+	if !strings.Contains(calls, "image rm --no-prune sha256:flat1") || strings.Contains(calls, "image rm --no-prune sha256:flat2") || strings.Contains(calls, "image rm --no-prune sha256:other") {
 		t.Fatalf("pruned the wrong images:\n%s", calls)
 	}
 }

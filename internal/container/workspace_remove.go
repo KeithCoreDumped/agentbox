@@ -349,11 +349,14 @@ func removeSnapshotImages(snaps []SnapshotImage, progress io.Writer) error {
 		var next []SnapshotImage
 		var lastErr error
 		for _, s := range left {
-			args := []string{"image", "rm"}
+			// --no-prune: every snapshot of the workspace is listed and
+			// removed here, child first; an untagged parent that is not
+			// listed is not Agentbox's to delete.
+			args := []string{"image", "rm", "--no-prune"}
 			if s.Tag != "" {
 				// Untag first so the ID removal below is not refused for
 				// a tag still pointing at it.
-				_, _ = runDocker("image", "rm", s.Tag)
+				_, _ = runDocker("image", "rm", "--no-prune", s.Tag)
 			}
 			_, err := runDocker(append(args, s.ID)...)
 			if err != nil && !noSuchImage(err) {

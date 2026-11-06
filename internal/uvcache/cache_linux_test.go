@@ -403,3 +403,24 @@ func TestCleanupDoesNotTrustMetadataID(t *testing.T) {
 		t.Fatal("unsafe cleanup", e)
 	}
 }
+
+// Mounted follows the FUSE probe, not the merged directory: EnsureRoot
+// creates the directory without mounting anything.
+func TestMountedChecksTheMount(t *testing.T) {
+	isolated(t)
+	old := probeMount
+	t.Cleanup(func() { probeMount = old })
+	if err := EnsureRoot(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ mounted, live bool }{{false, false}, {true, false}, {true, true}} {
+		probeMount = func() (bool, bool) { return tc.mounted, tc.live }
+		if got := Mounted(); got != tc.mounted {
+			t.Fatalf("Mounted() = %v with probe %+v", got, tc)
+		}
+	}
+	probeMount = old
+	if Mounted() {
+		t.Fatal("an unmounted merged directory reported as mounted")
+	}
+}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/envver"
+	"github.com/KeithCoreDumped/agentbox/internal/proxy"
 )
 
 const testSnapshotID = "sha256:30aec76e92990123456789abcdef0123456789abcdef0123456789abcdef01"
@@ -73,12 +74,34 @@ esac
 	}
 }
 
+// The built-in proxy image is listed by its exact tag only; other tags
+// of the same repository are not Agentbox's.
+func TestAgentboxImagesListsProxyImage(t *testing.T) {
+	fakeDocker(t, `#!/bin/sh
+case " $* " in
+  *" --no-trunc "*) ;;
+  *" image ls "*)
+    printf 'metacubex/mihomo\t`+strings.TrimPrefix(proxy.DefaultImage, "docker.io/metacubex/mihomo:")+`\tab12cd34ef56\n'
+    printf 'metacubex/mihomo\tlatest\t0011223344aa\n'
+    printf 'other/mihomo\tv1\t5566778899bb\n' ;;
+esac
+`)
+	imgs, err := AgentboxImages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.TrimPrefix(proxy.DefaultImage, "docker.io/") + " (ab12cd34ef56)"
+	if len(imgs) != 1 || imgs[0].Display() != want {
+		t.Fatalf("AgentboxImages = %+v, want %q", imgs, want)
+	}
+}
+
 // An image already removed (the snapshot goes with unmanage) is not
 // reported as removed a second time.
 func TestRemoveImagesSkipsImagesAlreadyGone(t *testing.T) {
 	fakeDocker(t, `#!/bin/sh
-case "$3" in
-  agentbox-snapshot:*) echo "Error response from daemon: No such image: $3" >&2; exit 1 ;;
+case "$4" in
+  agentbox-snapshot:*) echo "Error response from daemon: No such image: $4" >&2; exit 1 ;;
 esac
 exit 0
 `)
@@ -107,7 +130,7 @@ func TestRemoveImagesRemovesEveryTag(t *testing.T) {
 		t.Fatal(errs)
 	}
 	calls, _ := os.ReadFile(log)
-	if string(calls) != "image rm agentbox-base:dev\nimage rm agentbox-base:e2-r5\n" {
+	if string(calls) != "image rm --no-prune agentbox-base:dev\nimage rm --no-prune agentbox-base:e2-r5\n" {
 		t.Fatalf("docker calls = %q", calls)
 	}
 	if want := "agentbox: removed image agentbox-base:dev, agentbox-base:e2-r5 (345740c068bb)\n"; out.String() != want {
@@ -117,7 +140,7 @@ func TestRemoveImagesRemovesEveryTag(t *testing.T) {
 
 func TestRemoveImagesErrorKeepsTag(t *testing.T) {
 	fakeDocker(t, `#!/bin/sh
-case "$3" in
+case "$4" in
   *:dev) exit 0 ;;
 esac
 echo 'Error response from daemon: image is in use' >&2
