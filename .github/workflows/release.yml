@@ -83,8 +83,8 @@ jobs:
           curl -fsSL https://github.com/KeithCoreDumped/agentbox-releases/releases/download/${GITHUB_REF_NAME}/install.sh | sh -s -- --version ${GITHUB_REF_NAME}
           \`\`\`
 
-          Then run \`agentbox image pull\` and \`agentbox status\`. A new major version
-          is a new compat epoch: existing workspaces need \`agentbox upgrade --all --rebuild\`.
+          Then run \`agentbox status\`; existing workspaces move to the new image with
+          \`agentbox upgrade --all\`.
           EOF
           flags=()
           [ "$PRERELEASE" != true ] || flags=(--prerelease)
