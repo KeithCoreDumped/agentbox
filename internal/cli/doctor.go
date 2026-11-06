@@ -697,7 +697,7 @@ func (d *doctor) grantWorkspace(cfg config.Config, root, path string, g grants.G
 		d.fail("grant %s: %v", path, gerr)
 		return
 	}
-	if err := container.CheckGrantPlatform(g); err != nil {
+	if err := container.CheckGrantRequirements(g); err != nil {
 		var proxyErr *container.ProxyConfigError
 		if errors.As(err, &proxyErr) {
 			d.fail("grant %s: %v", path, err)

@@ -1297,12 +1297,8 @@ func createArgs(o createOpts) ([]string, error) {
 		return nil, err
 	}
 	if o.Grant.UV {
-		rootless, err := dockerRootless()
-		if err != nil {
+		if err := checkUVPlatform(); err != nil {
 			return nil, err
-		}
-		if runtime.GOOS != "linux" || !rootless {
-			return nil, &ProxyConfigError{fmt.Errorf("uv = true requires Linux rootless Docker")}
 		}
 	}
 	project := workspace.Project(o.Root)

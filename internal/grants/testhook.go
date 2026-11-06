@@ -18,3 +18,12 @@ func SetMemInfoForTest(data string) (restore func()) {
 	readMemInfo = func() ([]byte, error) { return []byte(data), nil }
 	return func() { readMemInfo = old }
 }
+
+// SetHostUVForTest makes grant parsing find the host uv at path ("" means
+// absent). Call the returned function via t.Cleanup to restore the lookup.
+// Production code must not call it.
+func SetHostUVForTest(path string) (restore func()) {
+	old := hostUV
+	hostUV = func() string { return path }
+	return func() { hostUV = old }
+}

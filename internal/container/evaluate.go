@@ -149,16 +149,21 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 	if grantErr != nil {
 		a.add(true, fmt.Sprintf("invalid grant: %v; fix the grant file and run `agentbox grant check`", grantErr))
 	}
-	if grantErr == nil && g.Network == "proxy" {
-		if err := checkRootlessNetwork(g.Network); err != nil {
-			var proxyErr *ProxyConfigError
-			if errors.As(err, &proxyErr) {
-				grantInvalid = true
-				a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox grant check`", err))
-			} else {
-				a.add(false, err.Error())
-			}
-		} else if err := CheckGrantRequirements(g); err != nil {
+	// The same platform checks create runs before it writes a journal, so a
+	// grant create would reject is never reported usable (also when the
+	// container is not created yet).
+	if grantErr == nil && (g.Network == "proxy" || g.UV) {
+		// Rootless proxy is named before a missing [proxy] section; a
+		// Docker mode query failure is only a note.
+		err := checkRootlessNetwork(g.Network)
+		var proxyErr *ProxyConfigError
+		if err == nil {
+			err = CheckGrantRequirements(g)
+		} else if !errors.As(err, &proxyErr) {
+			a.add(false, err.Error())
+			err = nil
+		}
+		if err != nil {
 			grantInvalid = true
 			a.add(true, fmt.Sprintf("invalid grant: %v; run `agentbox grant check`", err))
 		}
