@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 
@@ -32,35 +31,88 @@ var (
 		return filepath.EvalSymlinks(p)
 	}
 	unmountUVCache = uvcache.Unmount
+	uvCacheMounted = uvcache.Mounted
 )
 
-// uninstallDirs are the host directories uninstall removes (config is
-// confirmed separately).
-func uninstallDirs() []string {
+const uninstallUsage = "Agentbox: usage: agentbox uninstall [--dry-run] [--yes] [--workspaces] [--delete-home] [--images] [--delete-config]"
+
+// shimRoot is ~/.local/lib/agentbox, removed with the program (stage 1).
+func shimRoot() string { return filepath.Dir(paths.ShimDir()) }
+
+// workspaceDirs are the host directories removed with the workspaces
+// (stage 2): state holds the registry and journals, and the tool layers
+// under ~/.local/share/agentbox are mounted into containers.
+func workspaceDirs() []string {
 	return []string{
 		paths.StateDir(),
 		filepath.Dir(paths.ToolsDir()), // ~/.local/share/agentbox
 		paths.CacheDir(),
-		filepath.Dir(paths.ShimDir()), // ~/.local/lib/agentbox
 	}
 }
 
+// uninstallStage is one stage of plan 261102-cli-workspace-unit §3.7.
+type uninstallStage struct {
+	title   string
+	enable  string // the question or flag that selects it
+	actions []string
+}
+
+func (st uninstallStage) print(w io.Writer, withEnable bool) {
+	if len(st.actions) == 0 {
+		return
+	}
+	if withEnable {
+		fmt.Fprintf(w, "%s (%s):\n", st.title, st.enable)
+	} else {
+		fmt.Fprintf(w, "%s:\n", st.title)
+	}
+	for _, a := range st.actions {
+		fmt.Fprintln(w, "  "+a)
+	}
+}
+
+// lines is the stage as action lines for prompt.Refuse.
+func (st uninstallStage) lines() []string {
+	if len(st.actions) == 0 {
+		return nil
+	}
+	out := []string{st.title + " (" + st.enable + "):"}
+	for _, a := range st.actions {
+		out = append(out, "  "+a)
+	}
+	return out
+}
+
 // cmdUninstall implements `agentbox uninstall` (plan
-// 261102-cli-workspace-unit §3.7).
+// 261102-cli-workspace-unit §3.7): stage 1 removes the program, stage 2
+// the workspaces, 2a their HOME, 3 the images and 4 the configuration.
 func cmdUninstall(args []string, stdout, stderr io.Writer) int {
-	var yes, deleteHome, deleteConfig bool
+	var dryRun, yes, wsFlag, homeFlag, imagesFlag, configFlag bool
 	for _, a := range args {
 		switch a {
+		case "--dry-run":
+			dryRun = true
 		case "--yes", "-y":
 			yes = true
+		case "--workspaces":
+			wsFlag = true
 		case "--delete-home":
-			deleteHome = true
+			homeFlag = true
+		case "--images":
+			imagesFlag = true
 		case "--delete-config":
-			deleteConfig = true
+			configFlag = true
 		default:
-			fmt.Fprintln(stderr, "Agentbox: usage: agentbox uninstall [--yes] [--delete-home] [--delete-config]")
+			fmt.Fprintln(stderr, uninstallUsage)
 			return 2
 		}
+	}
+	interactive := !dryRun && prompt.Interactive()
+	if !dryRun && !interactive && (homeFlag || imagesFlag) && !wsFlag {
+		// Containers still use the HOME volume, env images and snapshots.
+		fmt.Fprintln(stderr, "Agentbox: uninstall: --delete-home and --images need --workspaces; workspaces in use keep their HOME and images")
+		fmt.Fprintln(stderr, uninstallUsage)
+		return 2
 	}
 	cfg, cfgErr := config.Load()
 	if cfgErr != nil {
@@ -69,11 +121,12 @@ func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 	src := loadSources(cfg.Image.Ref(), true)
 	dockerOK := src.dockerErr == nil
 	if !dockerOK && !errors.Is(src.dockerErr, container.ErrDockerNotFound) {
-		fmt.Fprintf(stderr, "Agentbox: docker is not usable (%v); start it so containers and images can be removed\n", src.dockerErr)
+		fmt.Fprintf(stderr, "Agentbox: docker is not usable (%v); start it so containers and images can be checked\n", src.dockerErr)
 		return 1
 	}
 
-	// Every workspace known from any source, removed one by one.
+	// Every workspace known from any source; blockers are collected
+	// before the first question (plan §3.7).
 	ids := src.candidates()
 	var order []string
 	for id := range ids {
@@ -81,7 +134,12 @@ func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 	}
 	sort.Slice(order, func(i, j int) bool { return ids[order[i]]+order[i] < ids[order[j]]+order[j] })
 	var plans []unmanagePlan
-	var blocked bool
+	var journals []string
+	type sessionBlock struct {
+		label    string
+		sessions []container.Session
+	}
+	var sessions []sessionBlock
 	for _, id := range order {
 		t := wsTarget{ID: id, Root: ids[id], Profile: workspace.DefaultProfile}
 		for root, e := range src.registry {
@@ -96,29 +154,22 @@ func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 		}
 		if p.res.State != nil {
 			if err := container.RemovalBlocker(p.res.State); err != nil {
-				fmt.Fprintf(stderr, "Agentbox: %s has %v\n", p.label(), pendingDetail(err))
-				blocked = true
+				journals = append(journals, p.label()+" has "+pendingDetail(err))
 			}
 		}
 		if s := container.ActiveSessions(p.res); len(s) > 0 {
-			fmt.Fprintf(stderr, "Agentbox: %s has active sessions\n", p.label())
-			printSessions(stderr, s)
-			blocked = true
+			sessions = append(sessions, sessionBlock{p.label(), s})
 		}
 		plans = append(plans, p)
 	}
-	if blocked {
-		fmt.Fprintln(stderr, "Agentbox: uninstall changed nothing")
-		return 1
-	}
 
-	var proxyC, proxyN []string
+	var proxyC, proxyN, proxied []string
 	var images []container.AgentboxImage
 	var legacy []string
 	homesVolume := false
 	if dockerOK {
 		var err error
-		if proxyC, proxyN, err = container.ProxyResources(); err != nil {
+		if proxyC, proxyN, proxied, err = container.ProxyResources(); err != nil {
 			fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 			return 1
 		}
@@ -131,72 +182,196 @@ func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
+	uvMounted := uvCacheMounted()
 	self, selfErr := selfExecutable()
 
-	// One summary, then one confirmation (plan §4).
-	var actions []string
-	var homeCount int
+	// Stage listings. Proxy networks go with the program unless proxied
+	// workspace containers remain: they cannot start without the
+	// original network IDs, so then the networks go with stage 2.
+	var nWorkspaces, homeCount int
 	var homeBytes int64
 	for _, p := range plans {
 		if p.hasWorkspace() {
-			actions = append(actions, "unmanage "+p.label())
+			nWorkspaces++
 		}
 		if p.home != nil {
 			homeCount++
 			homeBytes += p.home.Bytes
 		}
 	}
-	if len(proxyC)+len(proxyN) > 0 {
-		actions = append(actions, fmt.Sprintf("remove proxy sidecar (%d containers, %d networks)", len(proxyC), len(proxyN)))
+	networksWithWorkspaces := len(proxyN) > 0 && len(proxied) > 0
+	program := uninstallStage{title: "1. Agentbox program", enable: "`Uninstall Agentbox?` or --yes"}
+	if len(proxyC) > 0 {
+		program.actions = append(program.actions, fmt.Sprintf("remove proxy sidecar (%d containers) and stop its keeper", len(proxyC)))
 	}
-	if uvMounted() {
-		actions = append(actions, "unmount the uv shared cache view")
+	if len(proxyN) > 0 && !networksWithWorkspaces {
+		program.actions = append(program.actions, fmt.Sprintf("remove proxy networks (%d)", len(proxyN)))
 	}
-	for _, img := range images {
-		actions = append(actions, "remove image "+img.Display())
+	if uvMounted {
+		program.actions = append(program.actions, "unmount the uv shared cache view")
 	}
-	for _, d := range uninstallDirs() {
-		if fileExists(d) {
-			actions = append(actions, "remove "+tildePath(d))
-		}
+	if fileExists(shimRoot()) {
+		program.actions = append(program.actions, "remove "+tildePath(shimRoot()))
 	}
 	if selfErr == nil {
-		actions = append(actions, "remove "+tildePath(self))
+		program.actions = append(program.actions, "remove "+tildePath(self))
 	}
-	fmt.Fprintln(stdout, "Uninstall Agentbox:")
-	for _, a := range actions {
-		fmt.Fprintln(stdout, "  "+a)
+	wsQuestion := fmt.Sprintf("Also remove %d workspaces?", nWorkspaces)
+	if nWorkspaces == 0 {
+		wsQuestion = "Also remove Agentbox state, tools and cache?"
 	}
-	if !dockerOK {
-		fmt.Fprintln(stdout, "Docker is not installed; no containers, images or volumes are checked.")
+	wsStage := uninstallStage{title: "2. Workspaces", enable: "`" + wsQuestion + "` or --workspaces"}
+	for _, p := range plans {
+		if p.hasWorkspace() {
+			wsStage.actions = append(wsStage.actions, "unmanage "+p.label())
+		}
 	}
-	if homeCount > 0 || homesVolume {
-		fmt.Fprintf(stdout, "HOME of %d workspaces (%s) in %s is kept unless you also delete it.\n", homeCount, humanBytes(homeBytes), homes.VolumeName)
-		fmt.Fprintln(stdout, "To back it up first: agentbox export --all > agentbox-all.tar")
+	if networksWithWorkspaces {
+		wsStage.actions = append(wsStage.actions, fmt.Sprintf("remove proxy networks (%d, used by proxied workspace containers)", len(proxyN)))
 	}
-	if len(legacy) > 0 {
-		fmt.Fprintf(stdout, "Old shared HOME volumes: %s (kept unless deleted below)\n", strings.Join(legacy, ", "))
+	for _, d := range workspaceDirs() {
+		if fileExists(d) {
+			wsStage.actions = append(wsStage.actions, "remove "+tildePath(d))
+		}
 	}
+	homeStage := uninstallStage{title: "2a. HOME", enable: "`Also delete every workspace HOME?`, old volumes asked separately, or --delete-home; needs stage 2"}
+	if homesVolume {
+		homeStage.actions = append(homeStage.actions, fmt.Sprintf("delete volume %s (HOME of %d workspaces, %s)", homes.VolumeName, homeCount, humanBytes(homeBytes)))
+	}
+	for _, v := range legacy {
+		homeStage.actions = append(homeStage.actions, "delete old shared HOME volume "+v)
+	}
+	imageStage := uninstallStage{title: "3. Images", enable: "`Also remove these images?` or --images; needs stage 2"}
+	for _, img := range images {
+		imageStage.actions = append(imageStage.actions, "remove image "+img.Display())
+	}
+	configQuestion := "Also delete " + tildePath(paths.ConfigDir()) + "?"
+	configStage := uninstallStage{title: "4. Configuration", enable: "`" + configQuestion + "` or --delete-config"}
 	if fileExists(paths.ConfigDir()) {
-		fmt.Fprintf(stdout, "Configuration %s is kept unless you also delete it.\n", tildePath(paths.ConfigDir()))
+		configStage.actions = append(configStage.actions, "remove "+tildePath(paths.ConfigDir()))
 	}
-	switch prompt.Confirm(stderr, yes, "uninstall", "Uninstall Agentbox?", actions) {
-	case prompt.NoTTY:
-		return prompt.ExitNoTTY
-	case prompt.No:
-		fmt.Fprintln(stderr, "Agentbox: nothing removed")
+	all := []uninstallStage{program, wsStage, homeStage, imageStage, configStage}
+	dockerNote := func(w io.Writer) {
+		if !dockerOK {
+			fmt.Fprintln(w, "Docker is not installed; no containers, images or volumes are checked.")
+		}
+	}
+	printJournals := func(w io.Writer) {
+		for _, j := range journals {
+			fmt.Fprintln(w, "  "+j)
+		}
+	}
+
+	if dryRun {
+		fmt.Fprintln(stdout, "Uninstall Agentbox, by stage (dry run):")
+		for _, st := range all {
+			st.print(stdout, true)
+		}
+		dockerNote(stdout)
+		if len(sessions) > 0 {
+			fmt.Fprintln(stdout, "Blocked: workspaces have active sessions; uninstall would change nothing.")
+			for _, s := range sessions {
+				fmt.Fprintln(stdout, s.label)
+				printSessions(stdout, s.sessions)
+			}
+		}
+		if len(journals) > 0 {
+			fmt.Fprintln(stdout, "Blocked: stage 2 (and 2a, 3) cannot run while maintenance journals are unfinished:")
+			printJournals(stdout)
+		}
+		if len(sessions) == 0 && len(journals) == 0 {
+			fmt.Fprintln(stdout, "Nothing blocks uninstall.")
+		}
+		fmt.Fprintln(stdout, "Dry run: nothing changed.")
+		return 0
+	}
+
+	// Blockers, all before the first question.
+	if len(sessions) > 0 {
+		for _, s := range sessions {
+			fmt.Fprintf(stderr, "Agentbox: %s has active sessions\n", s.label)
+			printSessions(stderr, s.sessions)
+		}
+		fmt.Fprintln(stderr, "Agentbox: uninstall changed nothing")
 		return 1
 	}
-	interactive := !yes && prompt.Interactive()
-	if (homeCount > 0 || homesVolume) && !deleteHome && interactive {
-		deleteHome = prompt.Ask(stderr, "Also delete every workspace HOME?")
+	if len(journals) > 0 && wsFlag {
+		fmt.Fprintln(stderr, "Agentbox: workspaces cannot be removed while maintenance journals are unfinished:")
+		printJournals(stderr)
+		fmt.Fprintln(stderr, "Finish them first. Agentbox: uninstall changed nothing")
+		return 1
 	}
-	deleteLegacy := deleteHome
-	if len(legacy) > 0 && !deleteLegacy && interactive {
-		deleteLegacy = prompt.Ask(stderr, "Also delete old shared HOME volumes "+strings.Join(legacy, ", ")+"?")
-	}
-	if fileExists(paths.ConfigDir()) && !deleteConfig && interactive {
-		deleteConfig = prompt.Ask(stderr, "Also delete "+tildePath(paths.ConfigDir())+"?")
+
+	var removeWS, deleteHome, deleteLegacy, removeImages, deleteConfig bool
+	if !interactive {
+		if !yes {
+			// The stages these flags would select (plan §4).
+			lines := program.lines()
+			lines = append(lines, stageIf(wsFlag, wsStage)...)
+			lines = append(lines, stageIf(homeFlag, homeStage)...)
+			lines = append(lines, stageIf(imagesFlag, imageStage)...)
+			lines = append(lines, stageIf(configFlag, configStage)...)
+			return prompt.Refuse(stderr, "uninstall", lines)
+		}
+		removeWS, deleteHome, removeImages, deleteConfig = wsFlag, homeFlag, imagesFlag, configFlag
+		deleteLegacy = deleteHome
+		fmt.Fprintln(stdout, "Uninstall Agentbox:")
+		program.print(stdout, false)
+		if removeWS {
+			wsStage.print(stdout, false)
+		}
+		if deleteHome {
+			homeStage.print(stdout, false)
+		}
+		if removeImages {
+			imageStage.print(stdout, false)
+		}
+		if deleteConfig {
+			configStage.print(stdout, false)
+		}
+		dockerNote(stdout)
+	} else {
+		// Each later stage appears only once the stage it depends on is
+		// selected; a flag answers its question in advance.
+		program.print(stdout, false)
+		dockerNote(stdout)
+		if len(journals) > 0 {
+			fmt.Fprintln(stderr, "Agentbox: workspaces cannot be removed while maintenance journals are unfinished:")
+			printJournals(stderr)
+			fmt.Fprintln(stderr, "Finish them first; this run can remove only the program and the configuration.")
+		}
+		if !yes && !prompt.Ask(stderr, "Uninstall Agentbox?") {
+			fmt.Fprintln(stderr, "Agentbox: nothing removed")
+			return 1
+		}
+		switch {
+		case len(journals) > 0:
+		case len(wsStage.actions) == 0:
+			removeWS = true // nothing to remove; HOME and images may still go
+		default:
+			wsStage.print(stdout, false)
+			removeWS = wsFlag || prompt.Ask(stderr, wsQuestion)
+		}
+		if removeWS && (homeCount > 0 || homesVolume) {
+			homeStage.print(stdout, false)
+			fmt.Fprintf(stdout, "HOME of %d workspaces (%s of Claude/Codex/Grok history and logins) is kept unless you also delete it.\n", homeCount, humanBytes(homeBytes))
+			fmt.Fprintln(stdout, "To back it up first: agentbox export --all > agentbox-all.tar")
+			deleteHome = homeFlag || prompt.Ask(stderr, "Also delete every workspace HOME?")
+		}
+		if removeWS && len(legacy) > 0 {
+			if !homesVolume && homeCount == 0 {
+				homeStage.print(stdout, false)
+			}
+			deleteLegacy = homeFlag || prompt.Ask(stderr, "Also delete old shared HOME volumes "+strings.Join(legacy, ", ")+"?")
+		}
+		if removeWS && len(images) > 0 {
+			imageStage.print(stdout, false)
+			removeImages = imagesFlag || prompt.Ask(stderr, "Also remove these images?")
+		}
+		if len(configStage.actions) > 0 {
+			configStage.print(stdout, false)
+			deleteConfig = configFlag || prompt.Ask(stderr, configQuestion)
+		}
 	}
 
 	failed := 0
@@ -204,44 +379,73 @@ func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 		failed++
 		fmt.Fprintf(stderr, "Agentbox: "+format+"\n", a...)
 	}
-	// 1. Workspaces. When every HOME goes, the volume is removed as a
-	// whole below instead of entry by entry.
-	for _, p := range plans {
-		if !p.hasWorkspace() {
-			continue
-		}
-		grantPath := p.grantPath
-		root, managed := p.t.Root, p.t.Managed
-		err := removeWorkspace(p.t.ID, stderr, func() error {
-			if grantPath != "" {
-				if err := os.Remove(grantPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
-					return err
-				}
-			}
-			if managed {
-				_, err := workspace.Unmanage(root)
-				return err
-			}
-			return nil
-		})
-		if err != nil {
-			fail("unmanage %s: %v", p.label(), err)
-			continue
-		}
-		fmt.Fprintf(stdout, "Removed workspace %s\n", p.label())
-	}
+	// Stage 1: proxy sidecar, keeper and the uv FUSE view.
 	if dockerOK {
-		// 2. Proxy sidecar.
-		if err := container.RemoveProxyResources(stderr); err != nil {
+		if err := container.RemoveProxySidecar(proxyC, stderr); err != nil {
 			fail("%v", err)
 		}
+		if !networksWithWorkspaces {
+			if err := container.RemoveProxyNetworks(proxyN, stderr); err != nil {
+				fail("%v", err)
+			}
+		}
 	}
-	// 3. uv shared cache FUSE view (Linux).
-	if err := unmountUVCache(); err != nil {
-		fail("uv cache: %v", err)
+	if uvMounted {
+		if err := unmountUVCache(); err != nil {
+			fail("uv cache: %v", err)
+		}
 	}
-	if dockerOK {
-		// 4. Volumes.
+	// Stage 2: workspaces, then their directories. When every HOME goes,
+	// the volume is removed as a whole below instead of entry by entry.
+	if removeWS {
+		wsFailed := 0
+		for _, p := range plans {
+			if !p.hasWorkspace() {
+				continue
+			}
+			grantPath := p.grantPath
+			root, managed := p.t.Root, p.t.Managed
+			err := removeWorkspace(p.t.ID, stderr, func() error {
+				if grantPath != "" {
+					if err := os.Remove(grantPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+						return err
+					}
+				}
+				if managed {
+					_, err := workspace.Unmanage(root)
+					return err
+				}
+				return nil
+			})
+			if err != nil {
+				wsFailed++
+				fail("unmanage %s: %v", p.label(), err)
+				continue
+			}
+			fmt.Fprintf(stdout, "Removed workspace %s\n", p.label())
+		}
+		if dockerOK && networksWithWorkspaces {
+			if err := container.RemoveProxyNetworks(proxyN, stderr); err != nil {
+				fail("%v", err)
+			}
+		}
+		for _, d := range workspaceDirs() {
+			switch {
+			case !fileExists(d):
+			case wsFailed > 0:
+				// The workspaces left behind still need their state and tools.
+				fail("kept %s: %d workspaces were not removed; rerun after fixing them", tildePath(d), wsFailed)
+			default:
+				if err := removeTree(d); err != nil {
+					fail("remove %s: %v", d, err)
+				} else {
+					fmt.Fprintf(stdout, "Removed %s\n", tildePath(d))
+				}
+			}
+		}
+	}
+	if dockerOK && removeWS {
+		// Stage 2a.
 		if deleteHome && homesVolume {
 			if err := container.RemoveVolume(homes.VolumeName); err != nil {
 				fail("remove volume %s: %v", homes.VolumeName, err)
@@ -258,27 +462,30 @@ func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 				}
 			}
 		}
-		// 5. Images.
-		for _, err := range container.RemoveImages(images, stderr) {
-			fail("remove image %v", err)
+		// Stage 3.
+		if removeImages && len(images) > 0 {
+			for _, err := range container.RemoveImages(images, stderr) {
+				fail("remove image %v", err)
+			}
+			fmt.Fprintln(stdout, container.DanglingHint)
 		}
 	}
-	// 6. Host directories.
-	dirs := uninstallDirs()
-	if deleteConfig {
-		dirs = append(dirs, paths.ConfigDir())
-	}
-	for _, d := range dirs {
-		if !fileExists(d) {
-			continue
-		}
-		if err := removeTree(d); err != nil {
-			fail("remove %s: %v", d, err)
+	// Stage 4.
+	if deleteConfig && fileExists(paths.ConfigDir()) {
+		if err := removeTree(paths.ConfigDir()); err != nil {
+			fail("remove %s: %v", paths.ConfigDir(), err)
 		} else {
-			fmt.Fprintf(stdout, "Removed %s\n", tildePath(d))
+			fmt.Fprintf(stdout, "Removed %s\n", tildePath(paths.ConfigDir()))
 		}
 	}
-	// 7. The binary itself, last.
+	// Stage 1: the shims, then the binary itself, last.
+	if fileExists(shimRoot()) {
+		if err := removeTree(shimRoot()); err != nil {
+			fail("remove %s: %v", shimRoot(), err)
+		} else {
+			fmt.Fprintf(stdout, "Removed %s\n", tildePath(shimRoot()))
+		}
+	}
 	if selfErr != nil {
 		fail("cannot locate the agentbox binary: %v", selfErr)
 	} else if err := os.Remove(self); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -287,11 +494,49 @@ func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "Removed %s\n", tildePath(self))
 	}
 
-	if !deleteHome && (homeCount > 0 || homesVolume) {
-		fmt.Fprintf(stdout, "Kept HOME volume %s; delete it later with `docker volume rm %s`.\n", homes.VolumeName, homes.VolumeName)
+	// What is kept, and how to remove it later.
+	if !removeWS {
+		var kept []string
+		if nWorkspaces > 0 {
+			kept = append(kept, fmt.Sprintf("%d workspaces", nWorkspaces))
+		}
+		if homeCount > 0 || homesVolume {
+			kept = append(kept, "HOME volume "+homes.VolumeName)
+		}
+		if len(images) > 0 {
+			kept = append(kept, fmt.Sprintf("%d images", len(images)))
+		}
+		if networksWithWorkspaces {
+			kept = append(kept, "proxy networks")
+		}
+		for _, d := range workspaceDirs() {
+			if fileExists(d) {
+				kept = append(kept, tildePath(d))
+			}
+		}
+		if len(kept) > 0 {
+			fmt.Fprintf(stdout, "Kept %s; they work again after reinstalling Agentbox, and `agentbox uninstall --workspaces` then removes them.\n", strings.Join(kept, ", "))
+		}
+	} else {
+		if !deleteHome && homesVolume {
+			fmt.Fprintf(stdout, "Kept HOME volume %s; delete it later with `docker volume rm %s`.\n", homes.VolumeName, homes.VolumeName)
+		}
+		if !deleteLegacy && len(legacy) > 0 {
+			fmt.Fprintf(stdout, "Kept old shared HOME volumes %s; delete them later with `docker volume rm %s`.\n", strings.Join(legacy, ", "), strings.Join(legacy, " "))
+		}
+		if !removeImages && len(images) > 0 {
+			var refs []string
+			for _, img := range images {
+				if len(img.Refs) == 0 {
+					refs = append(refs, container.ShortImageID(img.ID))
+				}
+				refs = append(refs, img.Refs...)
+			}
+			fmt.Fprintf(stdout, "Kept %d images; delete them later with `docker image rm --no-prune %s`.\n", len(images), strings.Join(refs, " "))
+		}
 	}
 	if !deleteConfig && fileExists(paths.ConfigDir()) {
-		fmt.Fprintf(stdout, "Kept %s.\n", tildePath(paths.ConfigDir()))
+		fmt.Fprintf(stdout, "Kept %s; delete it later with `rm -rf %s`.\n", tildePath(paths.ConfigDir()), tildePath(paths.ConfigDir()))
 	}
 	printRCLines(stdout)
 	if failed > 0 {
@@ -301,10 +546,12 @@ func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// uvMounted reports whether the uv cache view directory exists; the
-// unmount itself checks the mount precisely.
-func uvMounted() bool {
-	return fileExists(filepath.Join(paths.UVCacheMountDir(), "merged")) && runtime.GOOS == "linux"
+// stageIf is the stage's action lines when its flag selects it.
+func stageIf(selected bool, st uninstallStage) []string {
+	if !selected {
+		return nil
+	}
+	return st.lines()
 }
 
 // removeTree deletes a directory tree, first making read-only

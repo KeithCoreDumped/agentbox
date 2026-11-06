@@ -1703,12 +1703,13 @@ func Commit(nameOrID, token string) (string, error) {
 	return id, nil
 }
 
-// RemoveImage force-removes an image.
+// RemoveImage removes an image without pruning its untagged parents:
+// those are snapshots pruneWorkspaceSnapshots lists and may still protect.
 func RemoveImage(id string) error {
 	if id == "" {
 		return nil
 	}
-	_, err := runDocker("image", "rm", id)
+	_, err := runDocker("image", "rm", "--no-prune", id)
 	return err
 }
 

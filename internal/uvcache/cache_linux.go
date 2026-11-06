@@ -260,3 +260,10 @@ func restoreWhiteouts(upper string) error {
 // Unmount removes the shared cache view for `agentbox uninstall`; a view
 // that is not mounted is not an error.
 func Unmount() error { return unmountView() }
+
+// Mounted reports whether the shared cache view is a FUSE mount
+// (including a dead one), not merely whether its directory exists.
+func Mounted() bool {
+	mounted, _ := probeMount()
+	return mounted
+}

@@ -55,8 +55,12 @@ Configuration:
 
 Host:
   agentbox setup                         link shims to this binary and write the config template
-  agentbox uninstall [--yes] [--delete-home] [--delete-config]
-                                         remove Agentbox, its containers, images and host state
+  agentbox uninstall [--dry-run] [--yes] [--workspaces] [--delete-home] [--images] [--delete-config]
+                                         remove Agentbox in stages: the program (--yes; workspaces keep
+                                         working after reinstalling), then workspaces with their state,
+                                         tools and cache (--workspaces), every HOME (--delete-home) and
+                                         images (--images), both needing --workspaces, and the
+                                         configuration (--delete-config); --dry-run lists every stage
   agentbox doctor                        check environment health
   agentbox version                       print version
   agentbox help                          show this help

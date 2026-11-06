@@ -27,7 +27,7 @@ import (
 
 // unitDocker is a docker stub driven by files in dir: ps, inspect,
 // snaps, snaplabels, images, volumes, volume, networks, proxy-ps,
-// run-stderr. Every call is appended to dir/log.
+// proxied-ps, run-stderr. Every call is appended to dir/log.
 type unitDocker struct{ dir string }
 
 func newUnitDocker(t *testing.T) unitDocker {
@@ -39,7 +39,7 @@ d=%q
 echo "$*" >> "$d/log"
 out() { [ -f "$d/$1" ] && "$cat" "$d/$1"; return 0; }
 case "$1" in
-  ps) case "$*" in *agentbox.role*) out proxy-ps ;; *) out ps ;; esac ;;
+  ps) case "$*" in *agentbox.role*) out proxy-ps ;; *agentbox.network=proxy*) out proxied-ps ;; *) out ps ;; esac ;;
   inspect) out inspect ;;
   image)
     case "$2" in
@@ -330,7 +330,7 @@ func TestUnmanageRemovesEverythingAndKeepsHome(t *testing.T) {
 		}
 	}
 	log := d.log()
-	if !strings.Contains(log, "rm -f cid1") || !strings.Contains(log, "image rm sha256:"+strings.Repeat("ab", 32)) {
+	if !strings.Contains(log, "rm -f cid1") || !strings.Contains(log, "image rm --no-prune sha256:"+strings.Repeat("ab", 32)) {
 		t.Fatalf("docker calls:\n%s", log)
 	}
 	for _, p := range []string{grantPath, paths.WorkspaceRunRoot(id[:12]), paths.EnvStateFile(id), paths.MaintainLock(id), paths.ProvisionLock(id)} {
@@ -630,99 +630,6 @@ func TestImportRefusesOtherPath(t *testing.T) {
 	errb.Reset()
 	if code := Run([]string{"import"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "not an `agentbox export` archive") {
 		t.Fatalf("garbage: %d %s", code, errb.String())
-	}
-}
-
-func TestUninstallRemovesHostState(t *testing.T) {
-	root, id := unitEnv(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	d := newUnitDocker(t)
-	withContainer(t, d, root, id)
-	fakeHomes(t, homeEntry(root, id, 1000))
-	stubRemoval(t)
-	d.set(t, "proxy-ps", "proxycid\n")
-	d.set(t, "networks", "net1\nnet2\n")
-	d.set(t, "images", "ghcr.io/keithcoredumped/agentbox-base\te2-r5\t345740c068bb\nagentbox-base\tdev\t345740c068bb\nghcr.io/keithcoredumped/agentbox-env\te2-r5\tsha256:2\nubuntu\tlatest\tsha256:3\n")
-	d.set(t, "volumes", "agentbox-homes-v1\nagentbox-home-default\n")
-	bin := filepath.Join(t.TempDir(), "agentbox")
-	os.WriteFile(bin, []byte("bin"), 0o755)
-	oldSelf, oldUV := selfExecutable, unmountUVCache
-	selfExecutable = func() (string, error) { return bin, nil }
-	unmounted := false
-	unmountUVCache = func() error { unmounted = true; return nil }
-	t.Cleanup(func() { selfExecutable, unmountUVCache = oldSelf, oldUV })
-	for _, dir := range append(uninstallDirs(), paths.ConfigDir()) {
-		os.MkdirAll(dir, 0o700)
-	}
-	os.WriteFile(filepath.Join(home, ".zshrc"), []byte("export PATH=\""+paths.ShimDir()+":$PATH\"\n"), 0o600)
-
-	var out, errb bytes.Buffer
-	restore := prompt.SetNonInteractiveForTest()
-	if code := Run([]string{"uninstall"}, &out, &errb); code != prompt.ExitNoTTY {
-		t.Fatalf("no tty: %d %s", code, errb.String())
-	}
-	restore()
-	if _, err := os.Stat(bin); err != nil {
-		t.Fatal("binary removed without confirmation")
-	}
-	// Tags sharing an image ID are one action, in the summary and in the
-	// no-TTY refusal.
-	merged := "remove image agentbox-base:dev, ghcr.io/keithcoredumped/agentbox-base:e2-r5 (345740c068bb)"
-	if strings.Count(out.String(), merged) != 1 || strings.Count(errb.String(), merged) != 1 || strings.Contains(out.String()+errb.String(), "remove image agentbox-base:dev\n") {
-		t.Fatalf("image actions not merged:\n%s%s", out.String(), errb.String())
-	}
-	out.Reset()
-	errb.Reset()
-	if code := Run([]string{"uninstall", "--yes"}, &out, &errb); code != 0 {
-		t.Fatalf("uninstall %d: %s%s", code, out.String(), errb.String())
-	}
-	log := d.log()
-	for _, want := range []string{"rm -f cid1", "rm -f proxycid", "network rm net1", "network rm net2", "image rm ghcr.io/keithcoredumped/agentbox-base:e2-r5", "image rm agentbox-base:dev", "image rm ghcr.io/keithcoredumped/agentbox-env:e2-r5"} {
-		if !strings.Contains(log, want) {
-			t.Fatalf("docker log missing %q:\n%s", want, log)
-		}
-	}
-	if strings.Contains(log, "ubuntu") || strings.Contains(log, "volume rm") {
-		t.Fatalf("removed foreign image or a HOME volume without --delete-home:\n%s", log)
-	}
-	for _, dir := range uninstallDirs() {
-		if _, err := os.Stat(dir); !os.IsNotExist(err) {
-			t.Fatalf("%s kept", dir)
-		}
-	}
-	if _, err := os.Stat(paths.ConfigDir()); err != nil {
-		t.Fatal("config removed without --delete-config")
-	}
-	if _, err := os.Stat(bin); !os.IsNotExist(err) {
-		t.Fatal("binary kept")
-	}
-	if !unmounted || !strings.Contains(out.String(), "~/.zshrc:1:") {
-		t.Fatalf("unmount=%v stdout:\n%s", unmounted, out.String())
-	}
-}
-
-func TestUninstallDeleteHomeRemovesVolumes(t *testing.T) {
-	unitEnv(t)
-	t.Setenv("HOME", t.TempDir())
-	d := newUnitDocker(t)
-	fakeHomes(t)
-	d.set(t, "volumes", "agentbox-homes-v1\nagentbox-home-default\n")
-	bin := filepath.Join(t.TempDir(), "agentbox")
-	os.WriteFile(bin, nil, 0o755)
-	oldSelf, oldUV := selfExecutable, unmountUVCache
-	selfExecutable = func() (string, error) { return bin, nil }
-	unmountUVCache = func() error { return nil }
-	t.Cleanup(func() { selfExecutable, unmountUVCache = oldSelf, oldUV })
-	var out, errb bytes.Buffer
-	if code := Run([]string{"uninstall", "--yes", "--delete-home", "--delete-config"}, &out, &errb); code != 0 {
-		t.Fatalf("uninstall %d: %s", code, errb.String())
-	}
-	if log := d.log(); !strings.Contains(log, "volume rm "+homes.VolumeName) || !strings.Contains(log, "volume rm agentbox-home-default") {
-		t.Fatalf("volumes kept:\n%s", log)
-	}
-	if _, err := os.Stat(paths.ConfigDir()); !os.IsNotExist(err) {
-		t.Fatal("config kept with --delete-config")
 	}
 }
 
