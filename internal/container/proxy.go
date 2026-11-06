@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -92,20 +93,51 @@ func proxyPlatform() (string, error) {
 	return "linux-engine", nil
 }
 
-// CheckGrantRequirements checks host configuration a valid grant depends
-// on: network = "proxy" needs a valid [proxy] section, checked first and
-// without Docker, then a supported Docker platform. Unsupported settings
-// are ProxyConfigError; a Docker query failure is returned as is.
+// CheckGrantRequirements runs the checks create applies to a parsed grant
+// beyond the file itself, so every caller (create, maintenance, status,
+// `agentbox grant check`, doctor) rejects the same grants before any
+// journal is written: network = "proxy" needs a valid [proxy] section,
+// checked first and without Docker, then a supported Docker platform;
+// uv = true needs Linux rootless Docker. grants.Parse only checks what the
+// host itself provides (OS, host uv on PATH), never the Docker daemon.
+// Unsupported settings are ProxyConfigError; a Docker query failure is
+// returned as is.
 func CheckGrantRequirements(g grants.Grant) error {
-	if g.Network != "proxy" {
-		return nil
+	if g.Network == "proxy" {
+		if _, err := proxyConfig(); err != nil {
+			return err
+		}
+		if _, err := proxyPlatform(); err != nil {
+			return err
+		}
 	}
-	if _, err := proxyConfig(); err != nil {
+	if g.UV {
+		if err := checkUVPlatform(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// hostGOOS is the host OS for platform checks; tests replace it.
+var hostGOOS = runtime.GOOS
+
+// checkUVPlatform rejects uv = true unless Docker is Linux rootless: the
+// shared cache is a FUSE overlay mounted by the host user.
+func checkUVPlatform() error {
+	if hostGOOS != "linux" {
+		return &ProxyConfigError{fmt.Errorf("uv = true requires Linux rootless Docker")}
+	}
+	rootless, err := dockerRootless()
+	if err != nil {
 		return err
 	}
-	_, err := proxyPlatform()
-	return err
+	if !rootless {
+		return &ProxyConfigError{fmt.Errorf("uv = true requires Linux rootless Docker")}
+	}
+	return nil
 }
+
 func readProxyNetwork(name string) (*proxyNetwork, error) {
 	b, e := runDocker("network", "inspect", name)
 	if e != nil {

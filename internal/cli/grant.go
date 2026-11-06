@@ -89,7 +89,7 @@ func checkGrantFile(root, profile string, c *container.Info, stderr io.Writer) (
 		fmt.Fprintf(stderr, "Agentbox: grant error: %v\n", err)
 		return g, 95
 	}
-	if err := container.CheckGrantPlatform(g); err != nil {
+	if err := container.CheckGrantRequirements(g); err != nil {
 		var proxyErr *container.ProxyConfigError
 		if errors.As(err, &proxyErr) {
 			fmt.Fprintf(stderr, "Agentbox: grant error: %s: %v\n", path, err)

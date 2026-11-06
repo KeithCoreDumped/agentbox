@@ -1,9 +1,7 @@
 package container
 
 import (
-	"fmt"
 	"path/filepath"
-	"runtime"
 	"strconv"
 
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
@@ -14,40 +12,6 @@ import (
 
 // This file holds read-only views used by `agentbox grant check|show` and
 // `agentbox config show`. Nothing here creates, starts or changes containers.
-
-// CheckGrantPlatform runs the checks create applies to a parsed grant
-// beyond the file itself: network = "proxy" needs a valid [proxy] and a
-// supported platform, and uv = true needs Linux rootless Docker. Errors the
-// user can fix are *ProxyConfigError; other errors mean Docker could not be
-// asked.
-func CheckGrantPlatform(g grants.Grant) error {
-	if g.Network == "proxy" {
-		// [proxy] first: it needs no Docker, so it is reported even when
-		// the platform cannot be asked.
-		if _, err := proxyConfig(); err != nil {
-			return err
-		}
-		if err := checkRootlessNetwork(g.Network); err != nil {
-			return err
-		}
-		if _, err := proxyPlatform(); err != nil {
-			return err
-		}
-	}
-	if g.UV {
-		if runtime.GOOS != "linux" {
-			return &ProxyConfigError{fmt.Errorf("uv = true requires Linux rootless Docker")}
-		}
-		rootless, err := dockerRootless()
-		if err != nil {
-			return err
-		}
-		if !rootless {
-			return &ProxyConfigError{fmt.Errorf("uv = true requires Linux rootless Docker")}
-		}
-	}
-	return nil
-}
 
 // GrantItem is one row of `agentbox grant show`: a grant key or a
 // host-derived resource, its value, and whether the container uses it.
