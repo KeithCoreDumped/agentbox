@@ -887,6 +887,34 @@ func TestPendingCreateHint(t *testing.T) {
 	}
 }
 
+// list names an unfinished operation by OperationCommand; it must be the
+// command its recovery hint leads with. A start failure caused by the
+// journal adds no doctor hint after it.
+func TestOperationCommandMatchesHint(t *testing.T) {
+	for _, op := range []envstate.Operation{
+		{Kind: envstate.OpCreate, Status: envstate.StatusInProgress},
+		{Kind: envstate.OpCreate, Status: envstate.StatusFailed},
+		{Kind: envstate.OpUpgrade, Status: envstate.StatusFailed},
+		{Kind: envstate.OpReplace, Command: "grant apply", Status: envstate.StatusFailed},
+		{Kind: envstate.OpReset, Command: "reset", Status: envstate.StatusFailed, Phase: envstate.PhaseRestoring},
+		{Kind: envstate.OpRecreate, Status: envstate.StatusInProgress},
+		{Kind: envstate.OpReset, Status: envstate.StatusInProgress},
+	} {
+		op := op
+		err := pendingOperationError(&envstate.File{Operation: &op})
+		cmd := OperationCommand(&op)
+		if cmd == "" || !strings.Contains(err.Error(), "); run `agentbox "+cmd+"`") && !strings.Contains(err.Error(), "; run `agentbox "+cmd+"`") {
+			t.Fatalf("%+v: command %q, hint %s", op, cmd, err)
+		}
+		if h := StartFailureHint(fmt.Errorf("start: %w", err)); h != "" {
+			t.Fatalf("%+v: hint %q after %s", op, h, err)
+		}
+	}
+	if h := StartFailureHint(errors.New("docker create failed")); h != "hint: run `agentbox doctor`\n" {
+		t.Fatalf("hint %q", h)
+	}
+}
+
 // A failed create blocks sessions and points at reset, which retries it.
 func TestResetRetriesFailedCreate(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
