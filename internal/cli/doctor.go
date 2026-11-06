@@ -208,7 +208,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	case !present:
 		// Existing containers stay usable; workspaces that need the image
 		// are reported as blocked by the shared assessment below.
-		d.warn("%s not present; it is pulled when a container is first created, or by `agentbox upgrade`", cfg.Image.Ref())
+		d.warn("%s not present; run `agentbox pull`, or it is pulled when a container is first created", cfg.Image.Ref())
 	default:
 		imagePresent = true
 		d.ok("%s present", cfg.Image.Ref())

@@ -130,6 +130,49 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 		})
 }
 
+// cmdPull implements `agentbox pull` (plan 261107-image-pull §2): pull the
+// configured base image, its environment manifest and, when [proxy] is
+// set, the sidecar image. Unlike upgrade, a failed pull is an error even
+// when the image is present locally. No workspace, state or container is
+// touched.
+func cmdPull(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		fmt.Fprintln(stderr, "Agentbox: pull takes no arguments")
+		return 2
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return configFailure(err, "", stderr)
+	}
+	ref := cfg.Image.Ref()
+	if err := container.PullImage(ref, stderr); err != nil {
+		fmt.Fprintf(stderr, "Agentbox: pull failed: pull %s: %v\n", ref, err)
+		return 1
+	}
+	pulled := []string{ref}
+	if err := container.PullRelease(ref, stderr); err != nil {
+		fmt.Fprintf(stderr, "Agentbox: pull failed: %v\n", err)
+		return 1
+	}
+	// Only a versioned image's manifest is known to be pulled here; for an
+	// unversioned one PullRelease notes a missing env image on stderr.
+	if container.ImageVersion(ref).Versioned() {
+		pulled = append(pulled, container.EnvManifestRef(ref))
+	}
+	if cfg.Proxy != nil {
+		proxyRef := cfg.Proxy.Ref()
+		if err := container.PullImage(proxyRef, stderr); err != nil {
+			fmt.Fprintf(stderr, "Agentbox: pull failed: pull %s: %v\n", proxyRef, err)
+			return 1
+		}
+		pulled = append(pulled, proxyRef)
+	}
+	for _, r := range pulled {
+		fmt.Fprintf(stdout, "Pulled %s\n", r)
+	}
+	return 0
+}
+
 // maintainAll runs a maintenance command on every managed workspace: it
 // shows every plan, confirms once for all of them (plan
 // 261102-cli-workspace-unit §4), then runs each workspace with the

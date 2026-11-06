@@ -264,7 +264,7 @@ func TestListMissingImageDoesNotPull(t *testing.T) {
 				t.Fatalf("list %d: %s", code, errb.String())
 			}
 			image := config.Default().Image.Ref()
-			want := "Agentbox: HOME sizes unknown: image " + image + " is not present locally; it is pulled when a container is created on the first claude/codex/grok or `agentbox exec` run\n"
+			want := "Agentbox: HOME sizes unknown: image " + image + " is not present locally; run `agentbox pull`, or it is pulled when a container is created on the first claude/codex/grok or `agentbox exec` run\n"
 			if created {
 				want = "Agentbox: cannot read HOME volume: image " + image + " is not present locally; run `agentbox upgrade` to pull it\n"
 			}

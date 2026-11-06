@@ -802,18 +802,25 @@ func readImageFile(ref, name string) ([]byte, error) {
 // platform fails on arm64.
 const envImagePlatform = "linux/amd64"
 
+// EnvManifestRef is the env image PullRelease pulls for imageTag: for a
+// versioned local image the tag comes from its epoch/revision labels.
+func EnvManifestRef(imageTag string) string {
+	v := ImageVersion(imageTag)
+	if !v.Versioned() {
+		return release.EnvImageRef(imageTag)
+	}
+	name := strings.SplitN(imageTag, "@", 2)[0]
+	if i := strings.LastIndexByte(name, ':'); i > strings.LastIndexByte(name, '/') {
+		name = name[:i]
+	}
+	return strings.Replace(name, "agentbox-base", "agentbox-env", 1) + ":" + v.String()
+}
+
 // PullRelease pulls the companion env image and caches the manifest.
 // Existing containers are not modified.
 func PullRelease(imageTag string, w io.Writer) error {
-	ref := release.EnvImageRef(imageTag)
+	ref := EnvManifestRef(imageTag)
 	v := ImageVersion(imageTag)
-	if v.Versioned() {
-		name := strings.SplitN(imageTag, "@", 2)[0]
-		if i := strings.LastIndexByte(name, ':'); i > strings.LastIndexByte(name, '/') {
-			name = name[:i]
-		}
-		ref = strings.Replace(name, "agentbox-base", "agentbox-env", 1) + ":" + v.String()
-	}
 	if err := pullImage(w, "pull", "--platform", envImagePlatform, ref); err != nil {
 		if v.Versioned() {
 			return fmt.Errorf("cannot pull target environment manifest: %w", err)

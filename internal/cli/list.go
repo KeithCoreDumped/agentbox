@@ -95,9 +95,10 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 		ents, err := listHomeEntries(cfg.Image.Ref())
 		var absent *container.ImageAbsentError
 		if errors.As(err, &absent) && len(infos) == 0 {
-			// No workspace has a container yet: the first session or
-			// `agentbox exec` pulls the image, so upgrade is not the step.
-			fmt.Fprintf(stderr, "Agentbox: HOME sizes unknown: image %s is not present locally; it is pulled when a container is created on the first claude/codex/grok or `agentbox exec` run\n", absent.Image)
+			// No workspace has a container yet: `agentbox pull`, the first
+			// session or `agentbox exec` pulls the image, so upgrade is not
+			// the step.
+			fmt.Fprintf(stderr, "Agentbox: HOME sizes unknown: image %s is not present locally; run `agentbox pull`, or it is pulled when a container is created on the first claude/codex/grok or `agentbox exec` run\n", absent.Image)
 		} else if err != nil {
 			fmt.Fprintf(stderr, "Agentbox: cannot read HOME volume: %v\n", err)
 		} else {
