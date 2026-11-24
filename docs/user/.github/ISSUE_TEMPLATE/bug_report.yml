@@ -1,0 +1,75 @@
+name: Bug 报告
+description: 报告 Agentbox 的错误或与文档不符的行为
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请确认已升级到最新版本，并运行过 `agentbox doctor`。请勿在日志中粘贴 API key、token 等凭据。
+  - type: input
+    id: version
+    attributes:
+      label: Agentbox 版本
+      description: "`agentbox version` 的输出"
+      placeholder: agentbox vX.Y.Z
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 平台
+      options:
+        - Linux rootful Docker
+        - Linux rootless Docker
+        - WSL2
+        - macOS（OrbStack）
+        - macOS（Docker Desktop）
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 环境细节
+      description: 发行版、Docker 版本、架构；涉及 GPU 时附驱动与 CUDA Toolkit 版本
+  - type: dropdown
+    id: cli
+    attributes:
+      label: 涉及的 CLI 或命令
+      multiple: true
+      options:
+        - claude
+        - codex
+        - grok
+        - agentbox exec
+        - agentbox 管理命令（manage、grant、upgrade 等）
+        - 安装脚本
+        - 其他
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. agentbox manage .
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+      description: 含退出码与 stderr 中的 `Agentbox:` 提示
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 诊断输出
+      description: "`agentbox doctor`、`agentbox status --details`、`agentbox logs --last` 的相关部分（已去除凭据）"
+      render: text

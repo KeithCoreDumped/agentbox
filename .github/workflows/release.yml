@@ -4,6 +4,15 @@
 # patch = CLI-only release); this workflow never builds the image itself.
 # vE.R.P-alpha.N / -beta.N / -rc.N publish a prerelease bound to the same
 # environment; releases/latest (the default install) skips prereleases.
+#
+# Before publishing, docs/user/ must pass scripts/check-user-docs.sh and its
+# CHANGELOG.md must have a "## <tag>" section, which becomes the release
+# notes (followed by the install command). docs/user/ then replaces the
+# public repo's tree on main (one sync commit, only when something changed)
+# and the release tag is created at that commit. Both checks run before
+# anything is pushed. Reruns are safe: an unchanged tree adds no commit, and
+# an already existing release fails the run before the sync, never
+# overwritten.
 # Needs secret RELEASES_TOKEN with contents:write on the releases repo.
 name: release
 
@@ -13,6 +22,11 @@ on:
 
 permissions:
   contents: read
+
+# Serialize releases so docs syncs to the public main never race.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -67,14 +81,17 @@ jobs:
       - name: Build archives
         run: make dist VERSION="${GITHUB_REF_NAME}" DEFAULT_IMAGE="${{ steps.env.outputs.image }}"
 
-      - name: Publish
+      - name: Check user docs and release notes
         env:
-          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           IMAGE: ${{ steps.env.outputs.image }}
-          PRERELEASE: ${{ steps.env.outputs.prerelease }}
         run: |
           set -euo pipefail
-          cat > /tmp/notes.md <<EOF
+          scripts/check-user-docs.sh docs/user
+          scripts/changelog-section.sh "${GITHUB_REF_NAME}" docs/user/CHANGELOG.md > /tmp/notes.md
+          cat >> /tmp/notes.md <<EOF
+
+          ---
+
           Agentbox CLI ${GITHUB_REF_NAME} (source ${GITHUB_SHA::12}), default image \`${IMAGE}\`.
 
           Install or update:
@@ -86,9 +103,51 @@ jobs:
           Then run \`agentbox status\`; existing workspaces move to the new image with
           \`agentbox upgrade --all\`.
           EOF
+          cat /tmp/notes.md
+
+      - name: Sync public docs
+        id: sync
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Do not touch public main for a tag that is already released.
+          if gh release view "${GITHUB_REF_NAME}" --repo KeithCoreDumped/agentbox-releases >/dev/null 2>&1; then
+            echo "release ${GITHUB_REF_NAME} already exists; not overwriting" >&2
+            exit 1
+          fi
+          pub=/tmp/agentbox-releases
+          git clone --quiet --branch main \
+            "https://x-access-token:${RELEASES_TOKEN}@github.com/KeithCoreDumped/agentbox-releases.git" "$pub"
+          # docs/user/ is the whole public tree: drop everything but .git, copy it in.
+          find "$pub" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -R docs/user/. "$pub"/
+          git -C "$pub" add -A
+          if git -C "$pub" diff --cached --quiet; then
+            echo "public docs unchanged at $(git -C "$pub" rev-parse HEAD)"
+          else
+            echo "public docs changes since $(git -C "$pub" rev-parse --short=12 HEAD):"
+            git -C "$pub" diff --cached --stat
+            git -C "$pub" \
+              -c user.name='github-actions[bot]' \
+              -c user.email='41898079+github-actions[bot]@users.noreply.github.com' \
+              commit --quiet -m "docs: sync from agentbox ${GITHUB_SHA::12} (${GITHUB_REF_NAME})"
+            git -C "$pub" push --quiet origin HEAD:main
+          fi
+          echo "target=$(git -C "$pub" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          TARGET: ${{ steps.sync.outputs.target }}
+          PRERELEASE: ${{ steps.env.outputs.prerelease }}
+        run: |
+          set -euo pipefail
           flags=()
           [ "$PRERELEASE" != true ] || flags=(--prerelease)
           gh release create "${GITHUB_REF_NAME}" dist/* \
             --repo KeithCoreDumped/agentbox-releases \
+            --target "${TARGET}" \
             --title "${GITHUB_REF_NAME}" \
             --notes-file /tmp/notes.md "${flags[@]}"
