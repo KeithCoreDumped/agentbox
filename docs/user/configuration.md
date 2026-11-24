@@ -1,0 +1,145 @@
+# 配置
+
+## 全局配置
+
+`agentbox setup`（安装脚本最后调用）在首次安装时生成注释形式的全局配置模板 `config.toml`，再次安装不会覆盖已编辑的配置。
+
+```sh
+agentbox config edit     # 编辑，退出后自动 check
+agentbox config path     # 显示路径，手动编辑后运行 agentbox config check
+agentbox config check    # 校验
+agentbox config show     # 显示生效配置，并标出默认值或文件来源
+agentbox config apply    # 应用代理配置变更，见下文
+```
+
+配置错误时 managed 会话以状态码 95 退出，并提示 `agentbox config check` 或 `agentbox status --details`。
+
+## 工具层
+
+容器内的 Claude、Codex、Grok、ccstatusline、uv/uvx、gh 由统一工具层提供，不随镜像固定：
+
+* Linux 优先硬链接当前宿主 CLI，跨文件系统或属主限制时本地复制。Linux 宿主与镜像架构必须一致。
+* macOS 下载同版本的 Linux 产物；宿主已有 uv/gh 时下载 release manifest 固定版本的 Linux 产物。
+* ccstatusline 与平台无关，Linux 与 macOS 都复用宿主安装，只支持依赖已打包进 `dist/ccstatusline.js` 的版本（旧版本会提示升级宿主 ccstatusline）。
+* 宿主没有的工具在容器内也没有，不下载；agent 需要时可在容器内自行安装。请求的 CLI 不可用时 managed 调用立即报错并给出恢复方式。
+
+下载只在 macOS 上进行，stderr 显示来源主机与进度，不设时限，可按 Ctrl-C 中断（不留下不完整版本，按 shell 惯例返回 130），之后配置代理或 `[tools.mirrors]` 重试。
+
+每次 managed 调用刷新工具与 PATH，宿主升级或移除工具无需重建容器；新版本发布后每个工具只保留当前与上一个版本。宿主有某个工具但准备失败时沿用上次的版本并警告，不影响容器启动。`--version` 始终报告宿主版本。`agentbox doctor` 逐个报告宿主来源、已发布版本、各容器最近一次刷新结果、复制退回、退回旧版本、glibc 兼容性与影子安装。`XDG_DATA_HOME`、配置与状态路径应在不同启动方式之间保持稳定。
+
+容器内更新器目标由只读空挂载保护，请在宿主更新 CLI。交互式终端会话中，若 Codex/Grok 在容器 HOME 留下的更新检查缓存显示有更新版本，会在 stderr 提示更新宿主 CLI；不联网检查，Claude 不提示，非终端会话不提示。
+
+### 登录 shell 的 PATH
+
+容器 `/etc/profile` 会为登录 shell（如 `bash -lc`）重设 PATH；镜像的 `/etc/profile.d/agentbox.sh` 随后把工具层目录 `/run/agentbox/tools/bin` 加回 PATH 开头，已存在时不重复。旧镜像创建的容器缺少该文件时的处理见 [GPU](gpu.md#旧容器缺少镜像文件)。
+
+Codex 的 shell 快照保存在 HOME 的 `~/.codex/shell_snapshots/`，换容器或 reset 后仍保留：处理后请开启新会话；恢复的旧会话若仍找不到工具，删除该目录下的旧快照再开启新会话。Agentbox 不自动删除或改写快照。
+
+### 下载镜像 `[tools.mirrors]`
+
+可用 `[tools.mirrors]` 设置 `github`、`claude`、`npm` 三个分发镜像，值为 HTTP(S) 基础 URL，不能带凭据、查询串或片段：
+
+```toml
+[tools.mirrors]
+github = "https://mirror.example/github"
+npm = "https://mirror.example/npm"
+```
+
+下载只使用这些显式镜像和标准代理环境变量，不读取宿主 npm registry 或 uv index，并校验官方或 release manifest 的完整性信息。
+
+## statusline 显示 hostname
+
+managed 容器的 hostname 是 `managed-<project>`（非 default profile 时为 `managed-<project>-<profile>`）。在 statusline 里加一个显示 hostname 的部件，宿主会话显示真实主机名，managed 会话显示 `managed-<project>`，两边用同一份配置。此前创建的容器在 `list`、`status --details`、`doctor` 中标 `stale-hostname`，随下一次必要的换容器生效，不单独触发换容器。
+
+* **Claude（ccstatusline）**：在 ccstatusline TUI 中添加 Custom Command 部件，命令填 `hostname`；或在宿主 `~/.config/ccstatusline/settings.json` 的部件列表中加入 `{ "id": "9", "type": "custom-command", "commandPath": "hostname", "color": "red" }`（`id` 取未占用的值）。下次 exec 时自动复制进容器。
+* **Codex**：宿主 `~/.codex/config.toml` 的 `[tui]` 下，在 `status_line` 中加入内置条目 `"hostname"`，例如 `status_line = ["hostname", "model-with-reasoning", "context-used"]`。
+* **Grok**：宿主 `~/.grok/config.toml` 中设置命令型 status line。命令型可能替换 builtin 部件，加入前请确认：
+
+  ```toml
+  [ui.status_line]
+  type = "command"
+  command = "hostname"
+  ```
+
+## workspace 网络代理
+
+可让指定 workspace 的全部流量经 mihomo sidecar（TUN）走代理，支持黑白名单与 API 凭据网关。
+
+**平台**：Linux rootful Docker Engine，包括能从宿主进程访问 Windows loopback 代理的 WSL2 mirrored。Docker Desktop / OrbStack 与 rootless Docker 不支持，代理启动会被拒绝；普通 workspace 不受影响。
+
+### 启用
+
+1. 在全局配置（`agentbox config edit`）中添加 `[proxy]`，例如：
+
+   ```toml
+   [proxy]
+   mode = "host"
+   subnet = "198.51.100.0/24"
+   egress_subnet = "203.0.113.0/24"
+   final = "proxy"                   # proxy | direct | reject
+   reject = ["full:blocked.example"]
+   direct = ["example.org", "192.168.50.0/24"]
+   proxy = ["keyword:api"]
+
+   [proxy.host]
+   upstream = "socks5://127.0.0.1:7890" # http 或 socks5，须写明端口
+   relay_port = 17890
+
+   [proxy.gateway]
+   enable = true                     # 默认 false
+   port = 18080
+   ```
+
+2. 在 workspace grant（`agentbox grant edit .`）的所有 TOML 表之前加入 `network = "proxy"`。省略或写 `"default"` 使用 Docker 默认网络。
+3. 运行：
+
+   ```sh
+   agentbox config check
+   agentbox grant apply .
+   agentbox proxy status
+   ```
+
+切换网络模式需要换容器（保留可写层），不能原地修改已有容器。只有启用了代理的 workspace 才要求 `[proxy]` 存在；配置有误只影响代理 workspace。
+
+### 规则与上游
+
+* 规则顺序：reject、direct、proxy，然后是 standalone 模式下的原生 rules，最后是 `final`。
+* 写法：裸域名匹配该域名及子域名，`full:` 精确匹配域名，`keyword:` 匹配关键字，IPv4/CIDR 按地址匹配（不解析域名）。规范化后重复的条目报错。
+* `subnet` 与 `egress_subnet` 必须是规范的 IPv4 网段，前缀不长于 /24，互不重叠，避开 10/8、loopback、fake-IP 与 multicast 范围。已部署的网络不支持修改 subnet。
+* host 模式下 loopback 上游经宿主 keeper 中转（loopback SOCKS5 中转不提供 UDP）；非 loopback 上游由 sidecar 直接连接。
+* standalone 模式复用宿主的 mihomo YAML：
+
+  ```toml
+  [proxy]
+  mode = "standalone"
+  [proxy.standalone]
+  config = "~/.config/agentbox/mihomo.yaml"
+  target = "my-proxy-group"
+  ```
+
+  `target` 必须是 YAML 中的节点或组名。节点、provider、组、DNS 上游和原生 rules 可复用；监听器、tun、dns 监听、routing-mark 等由 Agentbox 管理的键不能设置，`config check` 一次列出全部冲突键并退出 95。原生 `MATCH` 与显式 `final` 冲突；没有 `MATCH` 时自动补上 `final`。
+
+代理镜像（mihomo）独立于 managed 镜像，版本由 Agentbox 内置，由 `agentbox pull`、`agentbox upgrade` 一并拉取，代理 workspace 启动时缺失也会自动拉取。`[proxy]` 中的 `image`（及可选 `digest`）是高级选项，仅用于指向同一版本的镜像站或私有仓库副本，设置后 doctor 会警告。URL 中的用户名密码只保存在宿主的私有配置中，`config show` 脱敏。
+
+### 生效与停止
+
+* 修改配置不影响正在运行的代理，只把代理标为 `stale-proxy`；运行 `agentbox config apply` 应用（重启组件，进行中的连接和网关 token 失效），或等组件停止后再启动时应用。应用失败时代理 workspace 拒绝新会话，重试 `config apply`。
+* 最后一个代理 workspace 停止约 30 秒后 sidecar 自动停止，下一次会话自动恢复。sidecar 停止时代理 workspace 断网，不会降级为直连。
+* `agentbox proxy stop` 停止组件；仍有代理 workspace 运行时须加 `--force`。
+* 代理 workspace 不转发任何 `*_proxy` 环境变量（含 `NO_PROXY`），避免与 TUN 叠加。
+
+### API 凭据网关
+
+`[proxy.gateway] enable = true` 时，代理 workspace 中 Claude 的 `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN`、Codex 配置中的 key、Grok 的 `XAI_API_KEY` 在宿主解析，每次会话换成一次性 token，容器只得到 token 与网关地址 `http://gw.agentbox:8080`，真实凭据不进入容器。会话结束后 token 失效。
+
+网关开启时，其他名字以 `_KEY`、`_TOKEN`、`_SECRET` 结尾而网关不替换的透传变量（如 `CODEX_API_KEY`、`CLAUDE_CODE_OAUTH_TOKEN`）不转发，提示 `gateway-withheld`。Bedrock/Vertex 保持原路径并提示 bypass；`ANTHROPIC_CUSTOM_HEADERS` 等自定义 header 仍照常透传，可能含凭据。网关不限制模型或额度，日志不记录 key、请求体或 URL。
+
+### 状态与诊断
+
+| 命令 | 作用 |
+|---|---|
+| `agentbox proxy status` | 配置、平台、网络、sidecar、keeper、ws 路由与 stale 状态 |
+| `agentbox config check` | 有 `[proxy]` 时渲染配置、运行 `mihomo -t`、探测宿主 loopback 上游 |
+| `agentbox logs --proxy [-f]` | sidecar 与 keeper 日志 |
+
+`list`、`status`、`doctor` 显示 `network: proxy`、`proxy-down`、`route-missing`、`stale-proxy`。代理配置错误退出 95，代理准备失败退出 92。卸载使用过代理的安装时的注意事项见 [全新安装迁移](migration/fresh-install.md#workspace-代理的清理)。

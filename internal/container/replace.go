@@ -505,7 +505,7 @@ func lockedMaintenance(root, profile string) (id string, unlock func(), err erro
 // write to.
 func checkReplaceable(c Info) error {
 	if c.HomeLayout() != homes.LayoutVersion {
-		return fmt.Errorf("legacy shared HOME is not migrated; preserve its volume and follow docs/install-fresh.md")
+		return fmt.Errorf("legacy shared HOME is not migrated; preserve its volume and follow https://github.com/KeithCoreDumped/agentbox-releases/blob/main/migration/fresh-install.md")
 	}
 	if err := CheckWritable(c.WorkspaceID()); err != nil {
 		return err

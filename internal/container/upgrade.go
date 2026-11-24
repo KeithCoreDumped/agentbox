@@ -159,7 +159,7 @@ func planUpgradeLocked(root, profile, id, imageTag string) (*Plan, error) {
 	}
 	plan.Container = c.Name
 	if c.HomeLayout() != homes.LayoutVersion {
-		return nil, fmt.Errorf("legacy shared HOME is not migrated; preserve its volume and follow docs/install-fresh.md")
+		return nil, fmt.Errorf("legacy shared HOME is not migrated; preserve its volume and follow https://github.com/KeithCoreDumped/agentbox-releases/blob/main/migration/fresh-install.md")
 	}
 	if p, err := AppliedProtocol(*c); err != nil {
 		return nil, err

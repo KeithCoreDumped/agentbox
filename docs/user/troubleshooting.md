@@ -1,0 +1,48 @@
+# 故障排查
+
+## 先看什么
+
+1. `agentbox status [PATH]`：可用性、待处理项和下一步命令；`--details` 展开版本、挂载、HOME、GPU、CUDA Toolkit 等。
+2. `agentbox doctor`：只读检查全局环境和全部 managed workspace，诊断过程不启动容器。CLI 更新后建议手动运行一次。
+3. `agentbox logs --last`：最近一次调用；`agentbox logs <exec-id>` 查看详情；`agentbox logs -f` 跟随 AionUI 等后台调用；`agentbox logs --proxy` 查看代理日志。
+
+## 退出码
+
+真实 CLI 正常启动后返回的非零退出码原样转发。Agentbox 自身的错误使用 90–99，并以 `Agentbox:` 前缀输出到 stderr：
+
+| 退出码 | 含义 |
+|---|---|
+| 90 | 未实现或用法错误 |
+| 91 | 递归护栏触发 |
+| 92 | 容器准备或 Docker 错误（含代理准备失败） |
+| 93 | 宿主状态文件错误（如 `workspaces.json`） |
+| 94 | 显式要求 managed，但当前目录不在 managed workspace 内 |
+| 95 | 配置错误：`config.toml`、workspace grant、宿主 Claude settings 不可读或无效，或必需的附属文件缺失 |
+
+* 退出码 95 时按提示运行 `agentbox config check`、`agentbox grant check .` 或 `agentbox status --details`，修正后重试。
+* 在 CLI 启动前中断（如 macOS 上工具下载时按 Ctrl-C）不算错误，按 shell 惯例返回 130。
+* 管理命令在没有终端又没带 `--yes` 时退出 2，并在 stderr 列出将要执行的动作。
+
+## 常见情况
+
+| 现象 | 处理 |
+|---|---|
+| GUI 首个会话超时 | 首次创建容器时在拉取镜像。先运行 `agentbox pull`，或运行 `agentbox exec . -- true` |
+| 会话提示容器不存在 | 容器在 Agentbox 之外被删除，运行 `agentbox reset` |
+| 维护命令（grant apply、upgrade、reset）中途失败 | 旧容器保留；`agentbox status` 显示阶段、原因和恢复命令，重试同一维护命令即可续做 |
+| managed 调用因 helper 版本被阻断 | 运行 `agentbox upgrade` |
+| 宿主 CUDA Toolkit、uv 托管 Python 目录或 conda prefix 变化 | 按 status/doctor 提示运行 `agentbox grant apply` |
+| 登录 shell（`bash -lc`）找不到工具 | 旧容器缺少镜像文件，见 [GPU](gpu.md#旧容器缺少镜像文件) |
+| Codex 恢复的旧会话找不到工具 | 开启新会话；仍不行时删除 `~/.codex/shell_snapshots/` 下的旧快照 |
+| 宿主驱动升级后 GPU 不可用 | 结束活动会话，`agentbox stop` 后重新开始会话 |
+| 容器内 uv 报缓存目录不存在 | 见 [Python](python.md#清理私有层) |
+| `uv venv` / `uv sync` 因目录只读失败 | 先运行 `uv python install <版本>`，见 [Python](python.md#在容器内安装解释器) |
+| 代理 workspace 断网或拒绝新会话 | `agentbox proxy status` 查看；配置改过时运行 `agentbox config apply` |
+| 会话或 `agentbox exec` 提示旧格式状态不受支持 | 见 [全新安装迁移](migration/fresh-install.md) |
+| 路径已移动或删除，无法 unmanage | 用 `agentbox unmanage --id <ID 前缀>` |
+
+## 重启与重建
+
+* 重启容器：`agentbox stop` 后开始任意会话，或 `agentbox exec . -- true`。
+* 以当前镜像和 grant 重建容器，放弃可写层但保留 HOME、workspace 与 grant：`agentbox reset .`。
+* `grant apply`、`upgrade`、`reset` 成功后都删除旧容器，不保留旧代，也没有回滚。需要保留数据时先 `agentbox export`，见 [使用](usage.md#备份与恢复)。
