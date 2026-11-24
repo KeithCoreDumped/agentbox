@@ -158,7 +158,7 @@ type OldFormatError struct {
 }
 
 func (e *OldFormatError) Error() string {
-	msg := "old Agentbox state is not supported; remove the old installation and install this version cleanly (see docs/install-fresh.md)"
+	msg := "old Agentbox state is not supported; remove the old installation and install this version cleanly (see https://github.com/KeithCoreDumped/agentbox-releases/blob/main/migration/fresh-install.md)"
 	if e.Reason != "" {
 		msg += ": " + e.Reason
 	}

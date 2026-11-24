@@ -283,7 +283,7 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 		if n == homes.NoteError {
 			a.add(true, "invalid HOME layout; run `agentbox doctor`")
 		} else if c.HomeLayout() != homes.LayoutVersion {
-			a.add(true, "legacy shared HOME is not migrated; preserve/export its volume and follow docs/install-fresh.md")
+			a.add(true, "legacy shared HOME is not migrated; preserve/export its volume and follow https://github.com/KeithCoreDumped/agentbox-releases/blob/main/migration/fresh-install.md")
 		}
 	}
 	if a.GrantApply {

@@ -132,7 +132,7 @@ func readStore() (*storeFile, error) {
 		return nil, fmt.Errorf("workspace registry schema is newer than this CLI; install a newer Agentbox CLI")
 	}
 	if s.SchemaVersion != storeSchemaVersion {
-		return nil, fmt.Errorf("unsupported workspace registry schema; see docs/install-fresh.md")
+		return nil, fmt.Errorf("unsupported workspace registry schema; see https://github.com/KeithCoreDumped/agentbox-releases/blob/main/migration/fresh-install.md")
 	}
 	if s.Workspaces == nil {
 		s.Workspaces = map[string]Entry{}
