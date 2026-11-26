@@ -195,17 +195,21 @@ func grantEdit(root, profile string, stdout, stderr io.Writer) int {
 		return code
 	}
 	fmt.Fprintf(stdout, "grant valid: %s\n", path)
-	need, err := grantApplyState(root, profile)
+	state, err := grantApplyState(root, profile)
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: cannot tell whether the container needs the change: %v\nhint: run `agentbox grant apply` to apply it\n", err)
 		return 1
 	}
-	switch need {
+	switch state.need {
 	case grantNotCreated:
 		fmt.Fprintln(stdout, "The container is not created; the grant will apply when the container is created.")
 	case grantInEffect:
 		fmt.Fprintln(stdout, "The container needs no change; session settings such as permission apply on the next session.")
 	case grantNeedsContainer:
+		if state.busy {
+			grantEditBusy(root, profile, state, stdout)
+			return 0
+		}
 		if !confirmVerb("Apply now? This creates a new container and keeps its writable layer.", stderr) {
 			fmt.Fprintln(stdout, "Not applied; run `agentbox grant apply` later.")
 			return 0
@@ -213,6 +217,24 @@ func grantEdit(root, profile string, stdout, stderr io.Writer) int {
 		return runApplyGrant(root, profile, maintenanceOptions(false, stderr), stdout, stderr)
 	}
 	return 0
+}
+
+// grantEditBusy reports a grant that needs a new container while sessions
+// hold the workspace: the edit is saved, applying waits for the sessions.
+func grantEditBusy(root, profile string, state grantApplyStatus, stdout io.Writer) {
+	if state.resume {
+		fmt.Fprintln(stdout, "An unfinished `agentbox grant apply` needs to be resumed.")
+	} else {
+		fmt.Fprintf(stdout, "The container needs replacing to apply the grant: %s.\n", strings.Join(state.changes, ", "))
+	}
+	fmt.Fprintln(stdout, "Not applied: the workspace has an active session.")
+	if sessions := workspaceSessions(root, profile); len(sessions) > 0 {
+		fmt.Fprintln(stdout, "Active sessions:")
+		for _, s := range sessions {
+			fmt.Fprintln(stdout, "  "+sessionLine(s))
+		}
+	}
+	fmt.Fprintln(stdout, "End the sessions, then run `agentbox grant apply`.")
 }
 
 // cmdGrantApply implements `agentbox grant apply [PATH|--all] [--yes]`.

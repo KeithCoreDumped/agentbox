@@ -501,6 +501,30 @@ func lockedMaintenance(root, profile string) (id string, unlock func(), err erro
 	return id, unlock, nil
 }
 
+// lockedPlanning takes the locks for a read-only plan. It prefers the
+// maintenance locks; when sessions hold the workspace it falls back to the
+// shared maintain lock plus the provisioning lock, which still keeps
+// maintenance out while planning, and reports busy. The state schema is
+// only migrated on the exclusive path; a busy plan reports an old schema
+// through envstate.Load instead.
+func lockedPlanning(root, profile string) (id string, unlock func(), busy bool, err error) {
+	id, unlock, err = lockedMaintenance(root, profile)
+	if !errors.Is(err, ErrActiveExec) {
+		return id, unlock, false, err
+	}
+	id = workspace.ID(root, profile)
+	unlockS, err := LockSession(id)
+	if err != nil {
+		return "", nil, false, err
+	}
+	unlockP, err := lockProvision(id)
+	if err != nil {
+		_ = unlockS()
+		return "", nil, false, err
+	}
+	return id, func() { _ = unlockP(); _ = unlockS() }, true, nil
+}
+
 // checkReplaceable refuses replacement of containers this CLI must not
 // write to.
 func checkReplaceable(c Info) error {

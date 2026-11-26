@@ -5,6 +5,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
+	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
 // Adapter between `grant apply` / `grant edit` and container.ApplyGrant
@@ -23,21 +24,43 @@ const (
 	grantNeedsContainer
 )
 
+// grantApplyStatus is what applying the grant of a workspace needs.
+type grantApplyStatus struct {
+	need grantApplyNeed
+	// changes says why the container must be replaced (grantNeedsContainer).
+	changes []string
+	// resume reports an unfinished grant apply that must be resumed.
+	resume bool
+	// busy reports sessions holding the workspace; applying waits for them.
+	busy bool
+}
+
 // grantApplyState reports what applying the grant of (root, profile) needs,
 // including host drift (CUDA, uv Python directory, conda prefix, device
-// gid, user uid). It does not change the container.
-var grantApplyState = func(root, profile string) (grantApplyNeed, error) {
+// gid, user uid). It does not change the container, and active sessions
+// do not prevent it.
+var grantApplyState = func(root, profile string) (grantApplyStatus, error) {
 	plan, err := planApplyGrant(root, profile)
 	if err != nil {
-		return 0, err
+		return grantApplyStatus{}, err
 	}
+	s := grantApplyStatus{need: grantInEffect, changes: plan.Actions, resume: plan.ResumeOnly(), busy: plan.Busy()}
 	switch {
 	case plan.NotCreated():
-		return grantNotCreated, nil
+		s.need = grantNotCreated
 	case plan.Pending():
-		return grantNeedsContainer, nil
+		s.need = grantNeedsContainer
 	}
-	return grantInEffect, nil
+	return s, nil
+}
+
+// workspaceSessions lists the sessions holding (root, profile).
+var workspaceSessions = func(root, profile string) []container.Session {
+	res, err := container.InspectWorkspace(workspace.ID(root, profile))
+	if err != nil {
+		return nil
+	}
+	return container.ActiveSessions(res)
 }
 
 var planApplyGrant = func(root, profile string) (*container.Plan, error) {

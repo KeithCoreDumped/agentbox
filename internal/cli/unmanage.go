@@ -273,17 +273,22 @@ func fileExists(p string) bool {
 func printSessions(w io.Writer, sessions []container.Session) {
 	fmt.Fprintln(w, "Active sessions:")
 	for _, s := range sessions {
-		cli := s.CLI
-		if cli == "" {
-			cli = "session"
-		}
-		started := ""
-		if !s.Started.IsZero() {
-			started = "  started " + s.Started.Local().Format("2006-01-02 15:04")
-		}
-		fmt.Fprintf(w, "  %-8s %s%s\n", cli, shortID(s.ExecID), started)
+		fmt.Fprintln(w, "  "+sessionLine(s))
 	}
 	fmt.Fprintln(w, "End these sessions and retry.")
+}
+
+// sessionLine describes one active session: CLI, exec ID and start time.
+func sessionLine(s container.Session) string {
+	cli := s.CLI
+	if cli == "" {
+		cli = "session"
+	}
+	started := ""
+	if !s.Started.IsZero() {
+		started = "  started " + s.Started.Local().Format("2006-01-02 15:04")
+	}
+	return fmt.Sprintf("%-8s %s%s", cli, shortID(s.ExecID), started)
 }
 
 // cmdUnmanage implements `agentbox unmanage [PATH|--id ID] [--yes]

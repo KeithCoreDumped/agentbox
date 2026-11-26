@@ -201,6 +201,12 @@ func maintainAll(command, verb string, yes bool, opts container.Options, stdout,
 			failed++
 			continue
 		}
+		if plan.Busy() {
+			// Planning tolerates sessions; applying does not.
+			fmt.Fprintf(stdout, "  cannot %s: %v\n", command, container.ErrActiveExec)
+			failed++
+			continue
+		}
 		plans[r] = plan
 		for _, a := range plan.Actions {
 			fmt.Fprintf(stdout, "  %s\n", a)

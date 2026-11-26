@@ -73,6 +73,7 @@ type Plan struct {
 	overwrite  bool
 	resumeOnly bool
 	notCreated bool
+	busy       bool         // planned while sessions held the workspace
 	replay     *replay.Plan // cross-epoch system changes to replay
 }
 
@@ -907,3 +908,10 @@ func (p *Plan) NotCreated() bool { return p.notCreated }
 // Pending reports that running the plan changes the container: there are
 // actions, or an interrupted replacement to resume.
 func (p *Plan) Pending() bool { return p.resumeOnly || len(p.Actions) > 0 }
+
+// Busy reports that the plan was computed while sessions held the
+// workspace; running it fails with ErrActiveExec until they end.
+func (p *Plan) Busy() bool { return p.busy }
+
+// ResumeOnly reports that the plan only resumes an unfinished operation.
+func (p *Plan) ResumeOnly() bool { return p.resumeOnly }

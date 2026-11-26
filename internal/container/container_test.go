@@ -1148,3 +1148,39 @@ func TestStartWorkspaceTagsOtherJournals(t *testing.T) {
 		t.Fatalf("StartWorkspace on an upgrade journal = %v", err)
 	}
 }
+
+func TestLockedPlanningToleratesSessions(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	stubContainerMode(t, false, nil)
+	root := t.TempDir()
+	id := workspace.ID(root, "default")
+
+	_, unlock, busy, err := lockedPlanning(root, "default")
+	if err != nil || busy {
+		t.Fatalf("idle planning = busy %v, %v", busy, err)
+	}
+	unlock()
+
+	session, err := LockSession(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, unlock, busy, err = lockedPlanning(root, "default")
+	if err != nil || !busy {
+		t.Fatalf("planning with a session = busy %v, %v", busy, err)
+	}
+	if _, err := LockExclusive(id); !errors.Is(err, ErrActiveExec) {
+		t.Fatalf("maintenance during busy planning = %v", err)
+	}
+	unlock()
+	session()
+
+	maint, err := LockExclusive(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer maint()
+	if _, _, _, err := lockedPlanning(root, "default"); !errors.Is(err, ErrMaintenance) {
+		t.Fatalf("planning during maintenance = %v", err)
+	}
+}

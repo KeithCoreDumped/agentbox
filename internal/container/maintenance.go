@@ -103,17 +103,21 @@ func ApplyGrant(root, profile, imageTag string, opts Options, progress io.Writer
 }
 
 // PlanApplyGrant computes what ApplyGrant would do without changing
-// anything.
+// anything. Active sessions do not prevent planning: the plan is then
+// marked Busy, since ApplyGrant needs the sessions to end.
 func PlanApplyGrant(root, profile, imageTag string) (*Plan, error) {
 	if profile == "" {
 		profile = workspace.DefaultProfile
 	}
-	id, unlock, err := lockedMaintenance(root, profile)
+	id, unlock, busy, err := lockedPlanning(root, profile)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
 	plan, _, err := planApplyLocked(root, profile, id, imageTag)
+	if plan != nil {
+		plan.busy = busy
+	}
 	return plan, err
 }
 

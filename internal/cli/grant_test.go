@@ -16,15 +16,29 @@ import (
 // fakeGrantApply replaces the container side of grant apply.
 type fakeGrantApply struct {
 	need    grantApplyNeed
+	busy    bool
 	applied int
 	states  int
 }
 
 func installFakeGrantApply(t *testing.T, f *fakeGrantApply) {
 	t.Helper()
-	oldS, oldA, oldF := grantApplyState, applyGrant, findContainer
-	t.Cleanup(func() { grantApplyState, applyGrant, findContainer = oldS, oldA, oldF })
-	grantApplyState = func(string, string) (grantApplyNeed, error) { f.states++; return f.need, nil }
+	oldS, oldA, oldF, oldW := grantApplyState, applyGrant, findContainer, workspaceSessions
+	t.Cleanup(func() { grantApplyState, applyGrant, findContainer, workspaceSessions = oldS, oldA, oldF, oldW })
+	grantApplyState = func(string, string) (grantApplyStatus, error) {
+		f.states++
+		s := grantApplyStatus{need: f.need, busy: f.busy}
+		if f.need == grantNeedsContainer {
+			s.changes = []string{"mounts changed"}
+		}
+		return s, nil
+	}
+	workspaceSessions = func(string, string) []container.Session {
+		if !f.busy {
+			return nil
+		}
+		return []container.Session{{CLI: "claude", ExecID: "0123456789abcdef"}}
+	}
 	applyGrant = func(root, profile string, _ container.Options, _ io.Writer) (*container.ApplyResult, error) {
 		f.applied++
 		switch f.need {
@@ -197,6 +211,24 @@ func TestGrantEdit(t *testing.T) {
 			}
 		})
 	}
+	t.Run("active session defers apply", func(t *testing.T) {
+		verbEnv(t)
+		f := &fakeGrantApply{need: grantNeedsContainer, busy: true}
+		installFakeGrantApply(t, f)
+		root, _ := managedWithGrant(t, "")
+		dir, _ := workspace.Canonicalize(t.TempDir())
+		fakeTerminal(t, "y\n", addMount(dir))
+		var out, errb bytes.Buffer
+		code := cmdGrant([]string{"edit", root}, &out, &errb)
+		for _, want := range []string{"needs replacing to apply the grant: mounts changed", "active session", "claude", "run `agentbox grant apply`"} {
+			if !strings.Contains(out.String(), want) {
+				t.Fatalf("missing %q: %q", want, out.String())
+			}
+		}
+		if code != 0 || strings.Contains(errb.String(), "Apply now?") || strings.Contains(errb.String(), "cannot tell") || f.applied != 0 {
+			t.Fatalf("edit = %d applied %d %q %q", code, f.applied, out.String(), errb.String())
+		}
+	})
 	t.Run("invalid content is reported without apply prompt", func(t *testing.T) {
 		verbEnv(t)
 		f := &fakeGrantApply{need: grantNeedsContainer}
