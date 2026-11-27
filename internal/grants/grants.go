@@ -84,6 +84,10 @@ func (e *FileError) Unwrap() error { return e.Err }
 type Mount struct {
 	Path string
 	Mode string
+	// File reports a regular-file source (otherwise a directory), as seen
+	// at validation. It selects the mount point type inside the HOME
+	// volume and is not part of the digest or the snapshot.
+	File bool
 }
 
 // Device is one [[device]] entry after validation. GID is the host
@@ -403,7 +407,7 @@ func validateMount(m mountTOML, workspaceRoot string, others []string) (Mount, e
 			return Mount{}, fmt.Errorf("grant mounts %q and %q overlap (one is an ancestor of the other)", other, m.Path)
 		}
 	}
-	return Mount{Path: m.Path, Mode: mode}, nil
+	return Mount{Path: m.Path, Mode: mode, File: fi.Mode().IsRegular()}, nil
 }
 
 func validateDevice(d deviceTOML) (Device, error) {

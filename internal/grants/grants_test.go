@@ -322,6 +322,51 @@ func TestDigestOrderIndependent(t *testing.T) {
 	}
 }
 
+func TestParseRecordsMountSourceType(t *testing.T) {
+	base := mountFixture(t)
+	dir := filepath.Join(base, "dir")
+	file := filepath.Join(base, "activation.txt")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc := "workspace = \"" + testWorkspace + "\"\n\n[[mount]]\npath = \"" + dir + "\"\n\n[[mount]]\npath = \"" + file + "\"\n"
+	g, err := Parse([]byte(doc), testWorkspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Mounts) != 2 || g.Mounts[0].File || !g.Mounts[1].File {
+		t.Fatalf("mounts = %+v", g.Mounts)
+	}
+}
+
+// The source type is host state: it must not change the digest recorded
+// by existing containers nor the grants.json snapshot.
+func TestMountSourceTypeKeepsDigestAndSnapshot(t *testing.T) {
+	const golden = "a03156569567f91f7cb9950968f1d4768118457c35f48c9086dc00e9332ac7c3"
+	g := Grant{Mounts: []Mount{{Path: "/data/b", Mode: "rw", File: true}, {Path: "/data/a", Mode: "ro"}}, Devices: []Device{{Path: "/dev/ttyUSB0", GID: 20}}}
+	if got := Digest(g); got != golden {
+		t.Fatalf("Digest with File = %s, want %s", got, golden)
+	}
+	file := filepath.Join(mountFixture(t), "f")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runDir := t.TempDir()
+	if err := WriteSnapshot(runDir, Grant{Mounts: []Mount{{Path: file, Mode: MountModeRO, File: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(runDir, SnapshotName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(string(data)), `"file`) {
+		t.Fatalf("snapshot records the source type:\n%s", data)
+	}
+}
+
 func TestSnapshotRoundTrip(t *testing.T) {
 	dir := mountFixture(t)
 	g := Grant{Workspace: testWorkspace, Mounts: []Mount{{Path: dir, Mode: MountModeRO}}}

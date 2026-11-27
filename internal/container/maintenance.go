@@ -81,6 +81,14 @@ func ApplyGrant(root, profile, imageTag string, opts Options, progress io.Writer
 			return nil, err
 		}
 	}
+	// A HOME mount point conflict would otherwise surface only at create,
+	// after the container changes were saved. A resumed apply that already
+	// saved them prepares the mount points at create.
+	if st == nil || st.Operation == nil || st.Operation.SnapshotImageID == "" {
+		if err := preflightHomeMountPoints(root, profile, id, plan.image, g); err != nil {
+			return nil, err
+		}
+	}
 	started := time.Now()
 	if !plan.resumeOnly {
 		fmt.Fprintf(progress, "agentbox: applying grant %s: %s\n", filepath.Base(grants.FilePath(root, profile)), strings.Join(plan.Actions, ", "))

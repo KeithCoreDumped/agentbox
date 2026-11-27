@@ -229,11 +229,108 @@ func TestGPUStartFailurePreservesExisting(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := Start(c.ID)
-	if err == nil || !strings.Contains(err.Error(), "NVIDIA hook unavailable") || !strings.Contains(err.Error(), "gpu = false") {
+	if err == nil || !strings.Contains(err.Error(), "runc create failed") || strings.Contains(err.Error(), "gpu = false") {
 		t.Fatalf("err %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "json", c.ID)); err != nil {
 		t.Fatal("existing container removed", err)
+	}
+}
+
+// Docker start errors are returned as docker reports them; a non-GPU
+// workspace container or the proxy never gets GPU guidance.
+func TestStartFailureHasNoGPUHint(t *testing.T) {
+	_, _, c := unifiedFixture(t)
+	dir := filepath.Dir(dockerBin)
+	if err := Stop(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{c.ID, proxyName} {
+		if err := os.WriteFile(filepath.Join(dir, "fail-start-"+target), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, err := range map[string]error{"workspace": Start(c.ID), "proxy": rawStart(proxyName)} {
+		if err == nil || !strings.Contains(err.Error(), "runc create failed") || strings.Contains(err.Error(), "NVIDIA") || strings.Contains(err.Error(), "gpu = false") {
+			t.Fatalf("%s err %v", name, err)
+		}
+	}
+}
+
+func TestGPUHostPreflight(t *testing.T) {
+	original, originalDXG := readGPUDriver, dxgDevice
+	t.Cleanup(func() { readGPUDriver, dxgDevice = original, originalDXG })
+	dxgDevice = filepath.Join(t.TempDir(), "dxg")
+	readGPUDriver = func() (string, error) { return "NVRM version: 580", nil }
+	if err := checkGPUHost(); err != nil {
+		t.Fatal(err)
+	}
+	missing := []func() (string, error){
+		func() (string, error) { return "", os.ErrNotExist },
+		func() (string, error) { return "", nil },
+	}
+	for _, m := range missing {
+		readGPUDriver = m
+		err := checkGPUHost()
+		if err == nil || !strings.Contains(err.Error(), "NVIDIA Container Toolkit") || !strings.Contains(err.Error(), "`gpu = false` and run `agentbox grant apply`") {
+			t.Fatalf("err %v", err)
+		}
+	}
+	// WSL2: no /proc/driver/nvidia, the Windows driver behind /dev/dxg.
+	if err := os.WriteFile(dxgDevice, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range missing {
+		readGPUDriver = m
+		if err := checkGPUHost(); err != nil {
+			t.Fatalf("WSL2 err %v", err)
+		}
+	}
+	if err := os.Remove(dxgDevice); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := createArgs(createOpts{Name: "x", Root: "/ws", Home: "/home/test", ImageTag: "img", Grant: grants.Grant{GPU: true}}); err == nil || !strings.Contains(err.Error(), "NVIDIA driver") {
+		t.Fatalf("create err %v", err)
+	}
+}
+
+// A grant requesting GPUs on a host without the NVIDIA driver fails before
+// the writable layer is saved, both on the first attempt and when the
+// unfinished grant apply is resumed; the old container keeps running.
+func TestGPUPreflightRunsBeforeCommit(t *testing.T) {
+	t.Cleanup(grants.SetMemInfoForTest("MemTotal: 16777216 kB\n"))
+	root, id, old := unifiedFixture(t)
+	dir := filepath.Dir(dockerBin)
+	setGPUGrant(t, root, true)
+	readGPUDriver = func() (string, error) { return "", os.ErrNotExist }
+	for _, attempt := range []string{"first", "resume"} {
+		if err := os.WriteFile(filepath.Join(dir, "calls"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		_, err := ApplyGrant(root, "default", "img:tag", Options{Yes: true}, &out)
+		if err == nil || !strings.Contains(err.Error(), "NVIDIA Container Toolkit") || !strings.Contains(err.Error(), "gpu = false") {
+			t.Fatalf("%s err %v", attempt, err)
+		}
+		if attempt == "resume" && !strings.Contains(out.String(), "resuming the unfinished grant apply") {
+			t.Fatalf("not resumed: %s", out.String())
+		}
+		calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+		if strings.Contains(string(calls), "commit ") || strings.Contains(string(calls), "create ") || strings.Contains(out.String(), "saving container changes") {
+			t.Fatalf("%s saved or created before the preflight:\n%s\n%s", attempt, calls, out.String())
+		}
+		current, err := Find(id)
+		if err != nil || current.ID != old.ID || !current.Running() {
+			t.Fatalf("old container not kept: %+v %v", current, err)
+		}
+	}
+	readGPUDriver = func() (string, error) { return "fixture driver", nil }
+	c, err := applyGrant(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ID == old.ID || c.GPUState() != GPUAll {
+		t.Fatalf("retry %+v", c)
 	}
 }
 
@@ -244,7 +341,7 @@ func TestGPUStartFailureRemovesCandidateAndRecovers(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "fail-start-cid2"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := applyGrant(root); err == nil || !strings.Contains(err.Error(), "NVIDIA Container Toolkit") {
+	if _, err := applyGrant(root); err == nil || !strings.Contains(err.Error(), "runc create failed") || strings.Contains(err.Error(), "NVIDIA") {
 		t.Fatalf("err %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "json", "cid2")); !os.IsNotExist(err) {

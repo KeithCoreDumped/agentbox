@@ -1319,6 +1319,9 @@ func createArgs(o createOpts) ([]string, error) {
 		args = append(args, fmt.Sprintf("--shm-size=%d", size))
 	}
 	if o.Grant.GPU {
+		if err := checkGPUHost(); err != nil {
+			return nil, err
+		}
 		args = append(args, "--gpus", "all")
 	}
 	if o.Grant.Network == "proxy" {
@@ -1756,10 +1759,7 @@ func checkBindSources(c Info) error {
 
 func rawStart(nameOrID string) error {
 	_, err := runDocker("start", nameOrID)
-	if err != nil {
-		return gpuStartError(err)
-	}
-	return nil
+	return err
 }
 
 // Stop stops a running container by name or ID.

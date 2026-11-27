@@ -3,6 +3,7 @@ package container
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -192,8 +193,29 @@ func cleanGPUPlaceholders(c Info, o createOpts, w io.Writer) {
 	}
 }
 
-func gpuStartError(err error) error {
-	return fmt.Errorf("%w; host must install and configure NVIDIA Container Toolkit; or set `gpu = false` and run `agentbox grant apply`", err)
+// dxgDevice is the GPU paravirtualization device of WSL2, which exposes
+// the Windows NVIDIA driver without /proc/driver/nvidia.
+var dxgDevice = "/dev/dxg"
+
+// checkGPUHost is the read-only host preflight for a grant that requests
+// GPUs. It checks only that a host NVIDIA driver is present: a native
+// Linux driver (/proc/driver/nvidia/version) or the WSL2 GPU device
+// (/dev/dxg). dockerd registers its nvidia device driver when it finds
+// nvidia-container-runtime-hook or nvidia-cdi-hook in its own PATH, and
+// `docker info` reports neither, so a Docker that cannot satisfy --gpus
+// surfaces docker's own start error.
+func checkGPUHost() error {
+	v, err := readGPUDriver()
+	if err == nil && v != "" {
+		return nil
+	}
+	if _, derr := os.Stat(dxgDevice); derr == nil {
+		return nil
+	}
+	if err == nil {
+		err = errors.New("/proc/driver/nvidia/version is empty")
+	}
+	return fmt.Errorf("gpu = true but no host NVIDIA driver was found (%v; no WSL2 %s); install the NVIDIA driver and install and configure NVIDIA Container Toolkit, or set `gpu = false` and run `agentbox grant apply`", err, dxgDevice)
 }
 
 func hasNewMounts(old []LiveMount, g grants.Grant, root, runDir, home string) bool {

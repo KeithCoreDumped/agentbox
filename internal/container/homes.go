@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 )
@@ -105,64 +106,137 @@ func prepareToolMountPoints(id, image string) error {
 	return nil
 }
 
-// homeMountPointScript creates, as the container user, the missing
-// directories leading to bind-mount targets inside the workspace HOME.
-// Without it rootful dockerd creates them as root, leaving directories
-// the user cannot write in and HOME deletion cannot remove. Existing paths
-// are never changed; a symlink, a non-directory or a directory the user
-// cannot write ends that target and leaves the rest to Docker.
+// homeMountPointScript prepares, as the container user, the bind-mount
+// targets inside the workspace HOME. Without it rootful dockerd creates
+// missing mount points as root, leaving directories the user cannot write
+// in and HOME deletion cannot remove. $1 is the HOME in the volume, $2 the
+// container HOME used in messages; each further argument is "d:REL" for a
+// directory target or "f:REL" for a regular-file target.
+//
+// Directory targets get each missing component created with mode 755.
+// File targets get their missing parent directories and, as the leaf, an
+// empty 0644 file. Existing paths are never changed or removed: even an
+// empty directory at a file target (left by versions that created every
+// component as a directory) may be a live mount point of the running
+// container, and removing it from this container would detach that
+// mount. A type conflict (a non-directory where a directory goes; a
+// symlink, a directory or a special file on a file target) is reported
+// on stderr once per path, and the script exits 1 after checking every
+// target. A symlink on a directory target or a directory the user cannot
+// write ends that target and leaves the rest to Docker.
 const homeMountPointScript = `set -f
 cd "$1" || exit 1
-shift
+home=$2
+shift 2
+rc=0
+nl='
+'
+reported=$nl
+conflict() {
+  rc=1
+  case $reported in *"$nl$1$nl"*) return ;; esac
+  reported=$reported$1$nl
+  printf 'HOME path %s %s; remove or rename it (for example from a session with this [[mount]] temporarily removed), then retry\n' "$home/$1" "$2" >&2
+}
 IFS=/
-for rel do
+for arg do
+  kind=${arg%%:*}
+  rel=${arg#*:}
+  dirs=$rel
+  if [ "$kind" = f ]; then
+    case $rel in */*) dirs=${rel%/*} ;; *) dirs= ;; esac
+  fi
   p=
-  for part in $rel; do
+  ok=1
+  for part in $dirs; do
     [ -n "$part" ] || continue
     p=${p:+$p/}$part
-    [ -L "$p" ] && break
+    if [ -L "$p" ]; then
+      [ "$kind" = f ] && conflict "$p" "is a symlink, expected a directory"
+      ok=
+      break
+    fi
     [ -d "$p" ] && continue
-    [ -e "$p" ] && break
-    mkdir -m 755 -- "$p" 2>/dev/null || break
+    if [ -e "$p" ]; then
+      conflict "$p" "is not a directory, expected a directory"
+      ok=
+      break
+    fi
+    mkdir -m 755 -- "$p" 2>/dev/null || { ok=; break; }
   done
+  [ "$kind" = f ] && [ -n "$ok" ] || continue
+  if [ -L "$rel" ]; then
+    conflict "$rel" "is a symlink, expected a regular file for the granted file"
+  elif [ -d "$rel" ]; then
+    conflict "$rel" "is a directory, expected a regular file for the granted file"
+  elif [ -e "$rel" ]; then
+    [ -f "$rel" ] || conflict "$rel" "is not a regular file, expected a regular file for the granted file"
+  else
+    (umask 022; set -C; : > "$rel") 2>/dev/null
+  fi
 done
-exit 0`
+exit $rc`
 
 // homeMountTargets lists bind-mount destinations that lie inside the
-// workspace HOME, relative to it. Tool update mounts are prepared
-// separately by prepareToolMountPoints.
+// workspace HOME as homeMountPointScript arguments, relative to it: "f:"
+// for a grant of a regular file, "d:" for the rest. The workspace root,
+// conda mounts and the uv Python directory are directories by
+// construction. Tool update mounts are prepared separately by
+// prepareToolMountPoints.
 func homeMountTargets(o createOpts) []string {
-	dests := []string{o.Root}
+	type target struct {
+		path string
+		file bool
+	}
+	dests := []target{{path: o.Root}}
 	for _, m := range o.Grant.Mounts {
-		dests = append(dests, m.Path)
+		dests = append(dests, target{m.Path, m.File})
 	}
 	if o.Conda != nil {
 		for _, m := range o.Conda.Mounts {
-			dests = append(dests, m.Path)
+			dests = append(dests, target{path: m.Path})
 		}
 	}
 	if o.Grant.UV && o.UVPython != "" {
-		dests = append(dests, o.UVPython)
+		dests = append(dests, target{path: o.UVPython})
 	}
 	home := path.Clean(o.Home)
 	seen := map[string]bool{}
-	var rels []string
-	for _, d := range dests {
-		d = path.Clean(d)
+	var args []string
+	for _, t := range dests {
+		d := path.Clean(t.path)
 		if !strings.HasPrefix(d, home+"/") || homes.CoversCLIState(d, home) {
 			continue
 		}
 		rel := strings.TrimPrefix(d, home+"/")
-		if !seen[rel] {
-			seen[rel] = true
-			rels = append(rels, rel)
+		if seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		if t.file {
+			args = append(args, "f:"+rel)
+		} else {
+			args = append(args, "d:"+rel)
 		}
 	}
-	return rels
+	return args
+}
+
+// preflightHomeMountPoints prepares the HOME mount points of the workspace
+// root and the grant mounts ahead of a replacement, so that a mount point
+// conflict fails before the container changes are saved instead of after.
+// Conda and uv Python targets are directories prepared at create.
+func preflightHomeMountPoints(root, profile, id, image string, g grants.Grant) error {
+	_, home, err := createHostUser(root)
+	if err != nil {
+		return err
+	}
+	return prepareHomeMountPoints(createOpts{Root: root, Profile: profile, ID: id, ImageTag: image, Home: home, Grant: g})
 }
 
 // prepareHomeMountPoints runs homeMountPointScript as the container user
-// with only the HOME volume mounted.
+// with only the HOME volume mounted. A mount point conflict fails with
+// the script's message naming the HOME path and the remedy.
 func prepareHomeMountPoints(o createOpts) error {
 	rels := homeMountTargets(o)
 	if len(rels) == 0 {
@@ -179,7 +253,7 @@ func prepareHomeMountPoints(o createOpts) error {
 	args = append(args,
 		"--mount", "type=volume,src="+homes.VolumeName+",dst="+homes.GuestRoot,
 		"--entrypoint", "sh", o.ImageTag, "-c", homeMountPointScript, "sh",
-		path.Join(homes.GuestRoot, homes.HomeRel(o.ID)))
+		path.Join(homes.GuestRoot, homes.HomeRel(o.ID)), path.Clean(o.Home))
 	if _, err := runDocker(append(args, rels...)...); err != nil {
 		return fmt.Errorf("preparing HOME mount points: %w", err)
 	}

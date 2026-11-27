@@ -39,6 +39,11 @@ func fakeDocker(t *testing.T, script string) {
 	// Inspect fixtures name host paths that do not exist here.
 	oldStat := statBindSource
 	statBindSource = func(string) (fs.FileInfo, error) { return nil, nil }
+	// Model a host with the NVIDIA driver so gpu = true passes the preflight.
+	oldGPUDriver := readGPUDriver
+	readGPUDriver = func() (string, error) { return "fixture driver", nil }
+	oldDXG := dxgDevice
+	dxgDevice = filepath.Join(t.TempDir(), "no-dxg")
 	// The docker save/load round trip of flattening is covered by
 	// internal/flatten and the local Docker validation; stubbed here.
 	oldFlatten := flattenImage
@@ -64,6 +69,8 @@ func fakeDocker(t *testing.T, script string) {
 		refreshRunTools = oldRefresh
 		prepareStartTools = oldPrepare
 		statBindSource = oldStat
+		readGPUDriver = oldGPUDriver
+		dxgDevice = oldDXG
 		flattenImage = oldFlatten
 	})
 	t.Helper()
@@ -352,7 +359,7 @@ PY
   stop|start)
     echo "$@" >> "$dir/calls"
     target="$2"
-    if [ "$1" = start ] && [ -f "$dir/fail-start-$target" ]; then echo "NVIDIA hook unavailable" >&2; exit 1; fi
+    if [ "$1" = start ] && [ -f "$dir/fail-start-$target" ]; then echo "start failed: runc create failed" >&2; exit 1; fi
     cid="$target"
     if [ ! -f "$dir/json/$target" ] && [ -f "$dir/names/$target" ]; then
       cid=$(cat "$dir/names/$target")
