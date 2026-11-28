@@ -276,7 +276,7 @@ case "$1" in
         "{{.Id}}") echo "sha256:deadbeef" ;;
         "{{json .RootFS.Layers}}")
           if [ "$5" = "sha256:deadbeef" ] || [ "$5" = "img:tag" ]; then echo '["sha256:l1"]'; else echo '["sha256:l1","sha256:l2","sha256:l3"]'; fi ;;
-        *) if [ -n "$5" ] && [ -f "$dir/image-labels/$5" ]; then cat "$dir/image-labels/$5"; elif [ -f "$dir/image-labels.json" ]; then cat "$dir/image-labels.json"; else echo '{"io.agentbox.helper-protocol":"5","io.agentbox.compat-epoch":"1"}'; fi ;;
+        *) if [ -n "$5" ] && [ -f "$dir/image-labels/$5" ]; then cat "$dir/image-labels/$5"; elif [ -f "$dir/image-labels.json" ]; then cat "$dir/image-labels.json"; else echo '{"io.agentbox.helper-protocol":"6","io.agentbox.compat-epoch":"1"}'; fi ;;
       esac
     fi ;;
   version)
@@ -419,7 +419,7 @@ func ensureInspectTemplate(id, root string) string {
 	if err != nil {
 		home = "/home/test"
 	}
-	return strings.ReplaceAll(fmt.Sprintf(`[{"Id":"__CID__","Name":"/__NAME__","State":{"Status":"__STATE__"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"5","agentbox.generation":"__GEN__","agentbox.compat-epoch":"1","agentbox.workspace-id":"%s","agentbox.workspace":"%s","agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]},"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Destination":%q}]}]`,
+	return strings.ReplaceAll(fmt.Sprintf(`[{"Id":"__CID__","Name":"/__NAME__","State":{"Status":"__STATE__"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"6","agentbox.generation":"__GEN__","agentbox.compat-epoch":"1","agentbox.workspace-id":"%s","agentbox.workspace":"%s","agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]},"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Destination":%q}]}]`,
 		id, root, id, home, homes.HomeRel(id), home), "agentbox-homes-v1", homes.VolumeName)
 }
 
@@ -440,7 +440,7 @@ const testPublishedImage = "ghcr.io/keithcoredumped/agentbox-base:dev"
 
 func setImageVersion(t *testing.T, revision int) {
 	t.Helper()
-	data := fmt.Sprintf(`{"io.agentbox.helper-protocol":"5","io.agentbox.compat-epoch":"1","io.agentbox.revision":"%d"}`, revision)
+	data := fmt.Sprintf(`{"io.agentbox.helper-protocol":"6","io.agentbox.compat-epoch":"1","io.agentbox.revision":"%d"}`, revision)
 	if err := os.WriteFile(filepath.Join(filepath.Dir(dockerBin), "image-labels.json"), []byte(data), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -534,13 +534,13 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 func TestImageAuxProtocol(t *testing.T) {
 	fakeDocker(t, `#!/bin/sh
 if [ "$1" = "image" ]; then
-  echo '{"io.agentbox.helper-protocol":"5"}'
+  echo '{"io.agentbox.helper-protocol":"6"}'
   exit 0
 fi
 exit 0
 `)
 	v, err := ImageAuxProtocol("img:tag")
-	if err != nil || v != 5 {
+	if err != nil || v != 6 {
 		t.Fatalf("ImageAuxProtocol = %d, %v", v, err)
 	}
 }
@@ -564,13 +564,13 @@ exit 0
 func TestExecAuxProtocol(t *testing.T) {
 	fakeDocker(t, `#!/bin/sh
 if [ "$1" = "inspect" ] && [ "$2" = "c1" ]; then
-  echo '[{"Id":"c1","Config":{"Labels":{"io.agentbox.helper-protocol":"5"}}}]'
+  echo '[{"Id":"c1","Config":{"Labels":{"io.agentbox.helper-protocol":"6"}}}]'
   exit 0
 fi
 exit 1
 `)
 	v, err := ExecAuxProtocol("c1")
-	if err != nil || v != 5 {
+	if err != nil || v != 6 {
 		t.Fatalf("ExecAuxProtocol = %d, %v", v, err)
 	}
 }

@@ -16,10 +16,10 @@ agentbox config apply    # 应用代理配置变更，见下文
 
 ## 工具层
 
-容器内的 Claude、Codex、Grok、ccstatusline、uv/uvx、gh 由统一工具层提供，不随镜像固定：
+容器内的 Claude、Codex、Grok、Antigravity（`agy`）、ccstatusline、uv/uvx、gh 由统一工具层提供，不随镜像固定：
 
-* Linux 优先硬链接当前宿主 CLI，跨文件系统或属主限制时本地复制。Linux 宿主与镜像架构必须一致。
-* macOS 下载同版本的 Linux 产物；宿主已有 uv/gh 时下载 release manifest 固定版本的 Linux 产物。
+* Linux 优先硬链接当前宿主 CLI（含 `agy` ELF），跨文件系统或属主限制时本地复制。Linux 宿主与镜像架构必须一致。
+* macOS 下载同版本的 Linux 产物（`agy` 按宿主 `agy --version` 从 GitHub release 下载对应架构的 glibc 压缩包并校验 SHA-256，与 `codex` 共用 `[tools.mirrors] github`）；宿主已有 uv/gh 时下载 release manifest 固定版本的 Linux 产物。
 * ccstatusline 与平台无关，Linux 与 macOS 都复用宿主安装，只支持依赖已打包进 `dist/ccstatusline.js` 的版本（旧版本会提示升级宿主 ccstatusline）。
 * 宿主没有的工具在容器内也没有，不下载；agent 需要时可在容器内自行安装。请求的 CLI 不可用时 managed 调用立即报错并给出恢复方式。
 
@@ -46,6 +46,29 @@ npm = "https://mirror.example/npm"
 ```
 
 下载只使用这些显式镜像和标准代理环境变量，不读取宿主 npm registry 或 uv index，并校验官方或 release manifest 的完整性信息。
+
+## Antigravity CLI（`agy`）
+
+### 认证模式
+
+`agy` 支持两种显式互斥的认证模式，不混用、不静默回退：
+
+* **OAuth（默认，未设置 `GEMINI_API_KEY`）**：先在宿主完成个人 Google 账号的 `agy` 登录。每次 managed 会话启动前，Agentbox 读取宿主凭证（macOS 经 Keychain、Linux 经 Secret Service `secret-tool`，不可用或条目不存在时回落到 `~/.gemini/antigravity-cli/antigravity-oauth-token`），以会话期临时文件投递进容器，并在会话结束后尽力删除，不回传宿主。
+  * **账号限制**：仅支持 refresh token 不轮换的**个人账号**（`consumer`）。**不支持**企业账号 / Workforce Identity Federation、Application Default Credentials（`AGY_ADC_AUTH`）、企业模型网关（`AGY_LLM_GATEWAY_*`）或会轮换 refresh token 的账号。
+  * Linux 宿主如使用 Secret Service 存储凭证，需要安装 `secret-tool`（libsecret 工具）且会话总线可用，否则改用文件存储。
+* **API Key**：调用环境设置了非空 `GEMINI_API_KEY`（及可选 `GOOGLE_GEMINI_BASE_URL`；`agy` 不接受 `GOOGLE_API_KEY`）时走 API Key 模式，不读取宿主 OAuth 凭证，并在启动前清理容器内残留的 OAuth 文件（同一容器仍有 OAuth 模式的 `agy` 会话在运行时保留）。
+
+`agy` 暂不接入 `[proxy.gateway]` 凭据网关（OAuth 与 API Key 模式均不接入）。网关开启时 `GEMINI_API_KEY` 不会转发进 `network = "proxy"` 的容器，此时 API Key 模式以退出码 95 失败；请取消 `GEMINI_API_KEY` 改用宿主 OAuth 登录，或关闭网关。
+
+### 配置投影、路由与审批
+
+* **配置投影 `[session.agy_settings]`**：从宿主 `~/.gemini/antigravity-cli/settings.json` 按白名单投影顶层键，默认 `keys = ["model"]`。`modelProvider`、`toolPermission`、`permissions`、`sandbox`、`hooks`、`mcp`、`plugins` 等保留键不可列入白名单。调用者自带 `--settings` 时 Agentbox 整份让位（不写入宿主投影、审批默认与 `api-key` 模式的 `modelProvider`），并记录提示 `agy-settings-skipped`。
+* **宿主白名单 `routing.host_commands.agy`**：默认在宿主直接执行 `update`、`install`、`changelog`、`help`、`--help`、`-h`、`--version`。
+* **审批默认**：在 workspace 文件（`agentbox grant edit .`）所有表之前设置顶层 `permission`：
+  * `permission = "full"`（默认）：写入 `toolPermission = "always-proceed"`；
+  * `permission = "ask"`：不写审批键。
+  * 原生 `--mode`、`--dangerously-skip-permissions` 等 flag 可在单次调用中覆盖上述默认。
+* 容器内固定禁用 `agy` 自更新，请在宿主更新 `agy`。`agy acp` 照常在容器内运行；`remote-control`、`mic-serve`、`--remote-control`、`--remote-agent` 在容器内不可用，命中时记提示 `agy-arg-unsupported`。
 
 ## statusline 显示 hostname
 

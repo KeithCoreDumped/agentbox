@@ -38,6 +38,9 @@ func TestSetupLinksShimsAndKeepsConfig(t *testing.T) {
 			t.Fatalf("%s -> %q (%v), want %q", name, got, err, self)
 		}
 	}
+	if got, err := os.Readlink(filepath.Join(paths.ShimDir(), "agy")); err != nil || got != self {
+		t.Fatalf("agy shim -> %q (%v), want %q", got, err, self)
+	}
 	if !strings.Contains(out.String(), "already exists") || !strings.Contains(out.String(), "PATH") {
 		t.Fatalf("second setup output = %q", out.String())
 	}

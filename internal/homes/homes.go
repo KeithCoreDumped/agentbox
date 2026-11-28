@@ -183,7 +183,7 @@ func CheckVolumeLabels(labels map[string]string) error {
 // CLIStateNames are HOME-relative paths that must not be covered by a
 // workspace bind mount or grant (the volume subpath is the source of
 // CLI state).
-var CLIStateNames = []string{".claude", ".claude.json", ".codex", ".grok"}
+var CLIStateNames = []string{".claude", ".claude.json", ".codex", ".grok", ".gemini/antigravity-cli"}
 
 // ToolUpdateDirs are HOME-relative CLI self-update targets covered by
 // read-only empty mounts.

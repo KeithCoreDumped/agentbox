@@ -215,6 +215,35 @@ func download(name, ver string, o Options) (e Entry, err error) {
 				}
 			}
 
+		case "agy":
+			a := "x64"
+			if o.Arch == "arm64" {
+				a = "arm64"
+			}
+			// GitHub's release API exposes the uploader's SHA256 digest per asset.
+			// Use the glibc build (not _musl) for the Debian trixie image.
+			b, err := get(ctx, "https://api.github.com/repos/google-antigravity/antigravity-cli/releases/tags/"+ver, 8<<20, p, "release metadata")
+			if err != nil {
+				return e, err
+			}
+			var m struct {
+				Assets []struct {
+					Name, Digest string
+					URL          string `json:"browser_download_url"`
+				} `json:"assets"`
+			}
+			if err = json.Unmarshal(b, &m); err != nil {
+				return e, err
+			}
+			wanted := "agy_cli_linux_" + a + ".tar.gz"
+			for _, asset := range m.Assets {
+				if asset.Name == wanted {
+					location = asset.URL
+					checksum = strings.TrimPrefix(asset.Digest, "sha256:")
+					break
+				}
+			}
+
 		case "grok":
 			a := "x64"
 			if o.Arch == "arm64" {
@@ -278,6 +307,9 @@ func download(name, ver string, o Options) (e Entry, err error) {
 			return e, err
 		}
 	}
+	if name == "agy" {
+		exes["agy"] = "antigravity"
+	}
 	if name == "uv" {
 		exes["uvx"] = "uvx"
 	}
@@ -286,8 +318,8 @@ func download(name, ver string, o Options) (e Entry, err error) {
 		return e, err
 	}
 	defer r.Close()
-	for command := range exes {
-		p, err := findExecutable(tmp, command)
+	for command, binName := range exes {
+		p, err := findExecutable(tmp, binName)
 		if err != nil {
 			return e, err
 		}

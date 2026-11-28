@@ -12,7 +12,7 @@ Behind a proxy, pass it to both curl and the script: `curl -fsSL -x http://127.0
 
 ## 简介
 
-Agentbox 让 Claude、Codex、Grok 等 coding agent CLI 在按 workspace 隔离的 Docker 容器中运行。在宿主照常调用 `claude`、`codex`、`grok`，已登记（managed）的 workspace 内的调用会被转到该 workspace 的容器中执行；未登记的目录仍运行宿主 CLI。每个 workspace 有独立的容器、CLI HOME（会话历史）与授权文件（grant）。
+Agentbox 让 Claude、Codex、Grok、Antigravity（`agy`）等 coding agent CLI 在按 workspace 隔离的 Docker 容器中运行。在宿主照常调用 `claude`、`codex`、`grok`、`agy`，已登记（managed）的 workspace 内的调用会被转到该 workspace 的容器中执行；未登记的目录仍运行宿主 CLI。每个 workspace 有独立的容器、CLI HOME（会话历史）与授权文件（grant）。
 
 ## 安装
 
@@ -32,7 +32,7 @@ claude                # 在容器中运行
 agentbox status       # 查看状态与下一步命令
 ```
 
-容器在首次 claude/codex/grok 调用或 `agentbox exec` 时创建。需要额外挂载、设备或 GPU 时，先 `agentbox grant edit .` 编辑 grant。
+容器在首次 claude/codex/grok/agy 调用或 `agentbox exec` 时创建。需要额外挂载、设备或 GPU 时，先 `agentbox grant edit .` 编辑 grant。
 
 ## 文档
 

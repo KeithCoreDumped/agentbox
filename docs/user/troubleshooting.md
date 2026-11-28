@@ -17,7 +17,7 @@
 | 92 | 容器准备或 Docker 错误（含代理准备失败） |
 | 93 | 宿主状态文件错误（如 `workspaces.json`） |
 | 94 | 显式要求 managed，但当前目录不在 managed workspace 内 |
-| 95 | 配置错误：`config.toml`、workspace grant、宿主 Claude settings 不可读或无效，或必需的附属文件缺失 |
+| 95 | 配置错误：`config.toml`、workspace grant、宿主 CLI settings（Claude / Agy）不可读或无效、`agy` 宿主 OAuth 凭证缺失或不受支持，或必需的附属文件缺失 |
 
 * 退出码 95 时按提示运行 `agentbox config check`、`agentbox grant check .` 或 `agentbox status --details`，修正后重试。
 * 在 CLI 启动前中断（如 macOS 上工具下载时按 Ctrl-C）不算错误，按 shell 惯例返回 130。
@@ -30,7 +30,11 @@
 | GUI 首个会话超时 | 首次创建容器时在拉取镜像。先运行 `agentbox pull`，或运行 `agentbox exec . -- true` |
 | 会话提示容器不存在 | 容器在 Agentbox 之外被删除，运行 `agentbox reset` |
 | 维护命令（grant apply、upgrade、reset）中途失败 | 旧容器保留；`agentbox status` 显示阶段、原因和恢复命令，重试同一维护命令即可续做 |
-| managed 调用因 helper 版本被阻断 | 运行 `agentbox upgrade` |
+| managed 调用因 helper / 附属文件协议版本被阻断（退出码 92，如升级至支持 `agy` 的协议 6） | 运行 `agentbox pull` 后执行 `agentbox upgrade` 更新容器 helper |
+| `agy` 以退出码 95 失败（未登录 / 凭证不可用 / 不支持的账号类型） | 在宿主完成个人 Google 账号的 `agy` 登录，或改用 `GEMINI_API_KEY`；企业/WIF/ADC/轮换 refresh token 账号不支持 OAuth 透传；Linux 使用 Secret Service 时确认已安装 `secret-tool`（或改用文件存储），可运行 `agentbox doctor` 核查 |
+| `agy` 以退出码 95 失败并提示 `GEMINI_API_KEY is withheld by the credential gateway` | 凭据网关不接入 `agy`，开启时不转发 `GEMINI_API_KEY`；取消该变量改用宿主 OAuth 登录，或关闭 `[proxy.gateway]` |
+| 会话提示 `agy-settings-skipped` | 调用命令自带 `--settings`，Agentbox 整份让位，未注入宿主投影、审批默认与 `api-key` 模式的 `modelProvider` |
+| 会话提示 `agy-arg-unsupported` | 调用含容器内不可用的 `agy` 模式（`remote-control`、`mic-serve`、`--remote-control`、`--remote-agent`），仅提示不拦截；`agy acp` 可正常在容器内使用 |
 | 宿主 CUDA Toolkit、uv 托管 Python 目录或 conda prefix 变化 | 按 status/doctor 提示运行 `agentbox grant apply` |
 | 登录 shell（`bash -lc`）找不到工具 | 旧容器缺少镜像文件，见 [GPU](gpu.md#旧容器缺少镜像文件) |
 | Codex 恢复的旧会话找不到工具 | 开启新会话；仍不行时删除 `~/.codex/shell_snapshots/` 下的旧快照 |

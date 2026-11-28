@@ -134,7 +134,7 @@ rootless 的 `network = "proxy"` 在创建、维护与 `agentbox proxy` 子命�
 
 ## 7. 文件系统模型
 
-默认只 bind mount workspace root 与 `/run/agentbox`。容器 `$HOME` 的路径与宿主 HOME 相同,但内容来自共享 named volume `agentbox-homes-v1` 的子路径 `homes/<workspace-id>/home`,**不**自动挂载宿主 HOME、SSH 目录、cloud credentials、browser profile、keychain,也**不**把卷根或 `homes/` 挂给普通 workspace 容器。workspace root 不得等于宿主 HOME 或为其祖先,也不得覆盖该 workspace 的 CLI 状态路径(`~/.claude`、`~/.claude.json`、`~/.codex`、`~/.grok`)。容器自身的 Linux root filesystem 正常可见。
+默认只 bind mount workspace root 与 `/run/agentbox`。容器 `$HOME` 的路径与宿主 HOME 相同,但内容来自共享 named volume `agentbox-homes-v1` 的子路径 `homes/<workspace-id>/home`,**不**自动挂载宿主 HOME、SSH 目录、cloud credentials、browser profile、keychain,也**不**把卷根或 `homes/` 挂给普通 workspace 容器。workspace root 不得等于宿主 HOME 或为其祖先,也不得覆盖该 workspace 的 CLI 状态路径(`~/.claude`、`~/.claude.json`、`~/.codex`、`~/.grok`、`~/.gemini/antigravity-cli`)。容器自身的 Linux root filesystem 正常可见。
 
 卷由 Agentbox 打标签(`agentbox.managed`、`agentbox.home-layout=shared-volume-subpath-v1`、`agentbox.created-by=agentbox`);已存在的同名卷若缺这些标签则拒绝接管。创建 workspace 容器前,短命 root 辅助操作初始化卷顶层 `homes/` 的属主,随后宿主 UID/GID 的辅助容器把整卷挂在 `/agentbox-homes`,创建并校验 `homes/<id>/home` 与 `identity.json`(不含凭据或对话)。`volume-subpath` 要求该子目录预先存在;当前 Docker Engine 不支持此参数时创建前失败,不回退到共享 HOME 或宿主 bind mount。缺 `agentbox.home-layout` 的旧容器显示 `legacy-shared-home`,继续使用旧的 `agentbox-home-<profile>` 卷。`upgrade` 后改用新 HOME,旧历史不会随之转移;确认不再使用后按计划文档第 5 节显式清理旧卷。
 
@@ -148,17 +148,17 @@ workspace 或 grant 挂载位于宿主 HOME 内时,挂载点嵌套在本 workspa
 
 ## 8. Agent config 与凭据
 
-* 容器内 `$HOME` 与宿主 HOME 路径相同,由 **共享 named volume** `agentbox-homes-v1` 中 `homes/<workspace-id>/home` 承载,内容不同于宿主 HOME。Claude 的 `~/.claude`、Codex 的 `~/.codex`、Grok 的 `~/.grok` 都落在该 workspace 自己的 HOME 里,重建容器后仍可用,其他 workspace 看不到。宿主配置仍按白名单每次 exec 投影进去;
-* 不 bind mount 宿主 `~/.claude`、`~/.codex`、`~/.grok`、`~/.config`,也不整份复制宿主配置文件;
+* 容器内 `$HOME` 与宿主 HOME 路径相同,由 **共享 named volume** `agentbox-homes-v1` 中 `homes/<workspace-id>/home` 承载,内容不同于宿主 HOME。Claude 的 `~/.claude`、Codex 的 `~/.codex`、Grok 的 `~/.grok`、Agy 的 `~/.gemini/antigravity-cli` 都落在该 workspace 自己的 HOME 里,重建容器后仍可用,其他 workspace 看不到。宿主配置仍按白名单每次 exec 投影进去;
+* 不 bind mount 宿主 `~/.claude`、`~/.codex`、`~/.grok`、`~/.gemini`、`~/.config`,也不整份复制宿主配置文件;
 * 宿主 agent 配置按三类**透传项目**进入容器,均由 Agentbox `config.toml` 的白名单控制,每次 `docker exec` 重新计算:
-  1. **环境变量**:`[session.env_passthrough]`,规则与默认白名单见 `03` 第 2 节。Claude 凭据只走这一类,变量值不写进容器 env、label、Docker argv 或日志;
-  2. **CLI 配置键**:Claude 从宿主 settings 投影白名单键(8.3 节);Codex 由受限配置桥生成有效配置(8.1 节);Grok 由受限配置桥生成 `$HOME/.grok/config.toml`(8.5 节);
+  1. **环境变量**:`[session.env_passthrough]`,规则与默认白名单见 `03` 第 2 节。Claude 凭据、Grok 凭据与 Agy 的 API key(`GEMINI_API_KEY`)均走这一类,变量值不写进容器 env、label、Docker argv 或日志;
+  2. **CLI 配置键**:Claude 从宿主 settings 投影白名单键(8.3 节);Codex 由受限配置桥生成有效配置(8.1 节);Grok 由受限配置桥生成 `$HOME/.grok/config.toml`(8.5 节);Agy 从宿主 `settings.json` 投影白名单键(8.7 节);
   3. **附属配置文件**:`[[session.files]]` 列出的宿主文件以宿主为准快照进容器 `$HOME`(8.4 节),例如 statusLine 命令 `ccstatusline` 的配置;
-* 凭据不经配置键或附属文件透传:Claude 的 `env`、`apiKeyHelper` 等键在硬拒绝表中,Codex 凭据只来自 8.1 节的凭据来源解析,Grok 凭据只经 env passthrough(8.5 节);
+* API key 边界保持不变,不经配置键或用户附属文件透传:Claude 的 `env`、`apiKeyHelper` 等键在硬拒绝表中,Codex 凭据只来自 8.1 节的凭据来源解析,Grok 凭据与 Agy API key 只经 env passthrough(8.5、8.7 节);
 * 审批起始默认与 Codex 内层沙箱由 Agentbox 写入各 CLI 配置通道(8.6 节),不从宿主投影对应保留键;
-* MVP 不支持容器内 OAuth 登录、ChatGPT access token、grok.com 浏览器登录或宿主 Keychain 凭据。订阅额度在容器内不可用。
+* 不支持容器内浏览器 OAuth 登录、ChatGPT access token 或 grok.com 浏览器登录。针对受支持的 CLI(目前为 `agy` 个人账号),允许经通用 OAuth 凭证透传层(`internal/oauthbridge`,8.7 节)读取宿主 Keychain / Secret Service / 文件中的 OAuth 凭证并按会话期投递进容器,会话结束尽力清理,不改变上述 API key 边界。
 
-启用代理的 API 凭据网关时,以下桥解析的真实 key/endpoint 保留在宿主,exec 环境和 Codex base_url 投影替换为本次会话 token/网关地址。会话取消、容器停止、keeper 退出均撤销 token;见 [06 第 5 节](06-network-proxy.md#5-凭据网关)。
+启用代理的 API 凭据网关时,以下桥解析的真实 key/endpoint 保留在宿主,exec 环境和 Codex base_url 投影替换为本次会话 token/网关地址。会话取消、容器停止、keeper 退出均撤销 token;见 [06 第 5 节](06-network-proxy.md#5-凭据网关)。`agy`(OAuth 与 API key 模式)暂不接入凭据网关:网关开启时 `GEMINI_API_KEY` 按网关规则被扣留不转发,`api-key` 模式因此在启动前以退出码 95 失败并提示取消 `GEMINI_API_KEY` 改用宿主 OAuth 或关闭网关,不静默回退到 OAuth。
 
 ### 8.1 Codex 配置桥边界
 
@@ -186,7 +186,7 @@ endpoint 与 key 作为**一组**整体解析,不逐字段回退,避免把一处
 * 两种来源的 endpoint 做同一校验:绝对 http(s) URL、不得内嵌 userinfo;
 * 同一 workspace 从不同启动环境进入 managed 会话,可能得到不同来源(例如只在 AionUI 中定义了覆盖)。这是定义内的行为;本次生效的来源记入执行日志 `codexCredentialSource`(`04` 第 4 节),`doctor` 报告当前环境下的来源。两处只记来源名,不记 endpoint 或 key。
 
-`auth.json` 是密码级文件。读取时必须拒绝 symlink,校验为当前用户所有的 regular file,限制文件大小,并严格解析支持的 JSON 形状。权限宽于 `0600` 时警告但不阻断。不得在日志、错误、argv 或容器持久文件中写入 key。`host` 来源下,如果 `auth.json` 不存在、只含 OAuth token、使用 keyring/内存凭据或出现未知 schema,则在启动 Codex 前给出可操作错误,不做猜测或回退到其他来源。
+`auth.json` 是密码级文件。读取时必须拒绝 symlink,校验为当前用户所有的 regular file,限制文件大小,并严格解析支持的 JSON 形状。权限宽于 `0600` 时警告但不阻断。不得在日志、错误、argv 或容器持久文件中写入 API key。通用 OAuth 凭证透传(8.7 节)是明确划定的会话期例外:OAuth 凭证经 aux 清单投递到容器 `$HOME` 供本次会话使用,会话结束以及 reaper/容器启动时尽力删除,不回传宿主,且仅面向 refresh token 不轮换的个人账号。`host` 来源下,如果 `auth.json` 不存在、只含 OAuth token、使用 keyring/内存凭据或出现未知 schema,则在启动 Codex 前给出可操作错误,不做猜测或回退到其他来源。
 
 #### 配置键投影
 
@@ -264,7 +264,12 @@ optional = true                                  # 默认 false
 * `optional = true`:宿主文件不存在按设计不投递,不提示;存在但不可读仍失败;
 * 内置默认条目(ccstatusline)为 `optional = true`,多数用户没有该文件。
 
-宿主每次 exec 前把文件快照到 `run/<container>/files/snapshots/<exec-id>/`,并写版本化清单 `exec/<exec-id>.files.json`(`version` 与 `agentbox-exec --aux-protocol` 对齐;当前协议为 2)。容器内 `agentbox-exec` 在启动 CLI 前原子复制到 `$HOME/<guest>`。会话结束后清理该次快照,shim 意外退出时由 reaper 清理。`guest` 必须是相对路径且不得用 `..` 逃逸;若 `$HOME` 内的父目录是符号链接,复制与删除会按正常文件系统语义跟随它。
+宿主每次 exec 前把文件快照到 `run/<container>/files/snapshots/<exec-id>/`,并写版本化清单 `exec/<exec-id>.files.json`(`version` 与 `agentbox-exec --aux-protocol` 对齐;当前协议为 6)。容器内 `agentbox-exec` 在启动 CLI 前原子复制到 `$HOME/<guest>`。会话结束后清理该次快照,shim 意外退出时由 reaper 清理。`guest` 必须是相对路径且不得用 `..` 逃逸;若 `$HOME` 内的父目录是符号链接,复制与删除会按正常文件系统语义跟随它。
+
+清单除普通 `install`/`remove`(best-effort,失败只告警继续启动)外,协议 6 支持两类会话期控制字段:
+
+* **必需条目(`required`)**:每项为 `{ "source": "<exec-dir 单文件名>", "guest": "<相对 $HOME 路径>" }`,从 `/run/agentbox/exec/<source>` 原子写入 `$HOME/<guest>`(`0600`)。任意校验或安装失败都会在启动 CLI 前直接中止会话,不降级为告警后继续启动;协议版本不一致则以退出码 92 失败。用于 OAuth 凭证等缺失即不可继续的会话期文件;
+* **会话期文件条件清理(`cleanupCli`、`cleanupPaths`)**:`cleanupPaths` 声明该 CLI 的会话期 `$HOME` 相对路径,`agentbox-exec` 在两个时点尽力删除:启动 CLI 前删除本清单未作为 `required` 安装的路径(上一会话的残留,本会话不得看到);CLI 退出后删除全部路径。两个时点都先判断 `/run/agentbox/exec/` 中是否仍有同一 `cleanupCli` 的其他存活会话(按同 CLI 的 `.lock` 与存活进程组 `.pid` 判定),有则保留文件,由最后一个退出的会话删除。SIGKILL 等异常退出后的残留由下一次 exec 启动、容器启动及 reaper 兜底清理。语义与具体 CLI 无关:后续 CLI 只要凭证是宿主转换后投递、容器内写回即丢弃的普通文件,即可复用,不需要再升协议;凭证需回传宿主、清理目录或非 `0600` 权限时需另行扩展协议。
 
 宿主为准的范围:
 
@@ -354,26 +359,66 @@ managed 的 `cliArgv` 是工具层内 Grok ELF 的绝对路径 + 调用者 argv,
 
 ### 8.6 审批起始默认与内层沙箱
 
-这一层是方便的 **配置默认**,只决定 managed 会话的 **起始** 审批模式。专用 CLI flag、会话内切模式(Claude Shift+Tab 等)盖过它。Agentbox 不在 argv 插入 `--dangerously-skip-permissions`、`--permission-mode`、`--always-approve`、`--sandbox`、`--ask-for-approval` 等模式 flag,以免挡住用户启用 `auto` 等模式。
+这一层是方便的 **配置默认**,只决定 managed 会话的 **起始** 审批模式。专用 CLI flag、会话内切模式(Claude Shift+Tab 等)盖过它。Agentbox 不在 argv 插入 `--dangerously-skip-permissions`、`--permission-mode`、`--always-approve`、`--mode`、`--sandbox`、`--ask-for-approval` 等模式 flag,以免挡住用户启用 `auto` 等模式。
 
 容器即隔离边界,内层沙箱(bwrap)在默认 seccomp 下不可用(`00` 第 10 节)。Codex 的 `sandbox_mode` 属于基础设施,与审批默认分开写入。
 
-每次 exec 读取 workspace 文件的顶层 `permission`(`15` 节),省略或文件不存在视为 `full`。合法值只有 `full` 与 `ask`;其它值是配置错误,会话以退出码 95 失败。该键每次 exec 生效,不进 grant digest,不用 `grant apply`。不扫描调用者 argv 再决定写不写:配置永远作为默认写入,flag 自己盖。调用者自带 `--settings` 时 Claude 通道整份让位(8.3 节),是唯一不写入审批默认的情况。
+每次 exec 读取 workspace 文件的顶层 `permission`(`15` 节),省略或文件不存在视为 `full`。合法值只有 `full` 与 `ask`;其它值是配置错误,会话以退出码 95 失败。该键每次 exec 生效,不进 grant digest,不用 `grant apply`。不扫描调用者 argv 再决定写不写:配置永远作为默认写入,flag 自己盖。调用者自带 `--settings` 时 Claude(8.3 节)与 Agy(8.7 节)通道整份让位,是不写入审批默认的情况。
 
 优先级(高到低):本次 argv 上的原生模式 flag → Agentbox 写入的配置 → 各 CLI 内置默认(近期 Claude 交互会话常常是 `auto`)。
 
-| `permission` | Claude `--settings` | Codex 前置 `-c` | Grok 生成块 |
-|---|---|---|---|
-| 缺省 / `full` | `permissions.defaultMode = "bypassPermissions"`,顶层 `skipDangerousModePermissionPrompt = true` | `sandbox_mode=danger-full-access` 与 `approval_policy=never` | 宿主投影之后 `ui.permission_mode = "always-approve"` |
-| `ask` | 两键都不写 | 只写 `sandbox_mode=danger-full-access` | 不写 `permission_mode` |
+| `permission` | Claude `--settings` | Codex 前置 `-c` | Grok 生成块 | Agy `--settings` |
+|---|---|---|---|---|
+| 缺省 / `full` | `permissions.defaultMode = "bypassPermissions"`,顶层 `skipDangerousModePermissionPrompt = true` | `sandbox_mode=danger-full-access` 与 `approval_policy=never` | 宿主投影之后 `ui.permission_mode = "always-approve"` | `toolPermission = "always-proceed"` |
+| `ask` | 两键都不写 | 只写 `sandbox_mode=danger-full-access` | 不写 `permission_mode` | 不写审批键 |
 
 写入细节:
 
 * **Claude:** 并入 8.3 节同一 ephemeral `--settings` 文件,只含上述两个键;`permissions` 对象只有 `defaultMode`,深度合并后项目/user 的 allow/deny 仍在。`skipDangerousModePermissionPrompt` 是顶层键,不在 `permissions` 下(2.1.289 按 user/local/flag/policy 各层的顶层键判断)。不写 `disableAutoMode`、`disableBypassPermissionsMode`,也不从宿主拷贝 `permissions`。`--permission-mode auto`(及 `plan` / `acceptEdits` 等)与 `--dangerously-skip-permissions` 盖过 `defaultMode`。`auto` / `bypassPermissions` 写在 `--settings` 才能生效:项目目录 `.claude/settings.json` 里的这两值会被 Claude 忽略。`skipDangerousModePermissionPrompt` 避免首次 bypass 弹确认框(管道/AionUI 下会卡住)。AionCore 固定传的 `--allow-dangerously-skip-permissions` 原样透传,与 `defaultMode` 兼容。
 * **Codex:** 生成块追加上述 `-c`,与 provider / `shell_environment_policy.exclude` 一同前置。调用者后置的 `-c`、`--sandbox`、`--ask-for-approval`、`--dangerously-bypass-approvals-and-sandbox`、`--approve-for-me` 盖过它们。`sandbox_mode` 与 `approval_policy` 不列入 `CheckUserArgs` 拒绝表。
 * **Grok:** 生成的 `$HOME/.grok/config.toml` 是 user 配置层,`ui.permission_mode` 在这一层生效(1.0.41 时项目 `.grok/config.toml` 设不了该键;1.0.46 内置文档示例已在项目配置里写它,不影响本方案)。`--permission-mode auto` 与 `--always-approve` 盖过生成块。沙箱默认已是 off,不写 `[sandbox]`。
+* **Agy:** 并入 8.7 节同一 ephemeral `--settings` 文件,写入 `toolPermission = "always-proceed"`;`ask` 不写审批键。调用者的 `--mode`、`--dangerously-skip-permissions` 等原生 flag 盖过;不插入模式或沙箱 flag,不写 sandbox 相关设置。调用者自带 `--settings` 时整份让位(8.7 节)。
 
 host passthrough、版本探测、host-management 子命令不走这一层。
+
+### 8.7 `agy` 配置桥与通用 OAuth 凭证透传
+
+#### 通用 OAuth 凭证透传层(`internal/oauthbridge`)
+
+`internal/oauthbridge` 提供可复用的“宿主凭证读取 → 校验 → 会话期投递 → 清理”能力,层本身不理解具体 CLI 的凭证语义,条目与格式由各 CLI 桥声明:
+
+* **macOS Keychain**:调用 `/usr/bin/security find-generic-password -s <service> -a <account> -w` 读取,按 CLI 声明解码(如 `go-keyring-base64:` 前缀的 base64);不引入 CGO 或 Security framework;
+* **Linux Secret Service**:调用 `secret-tool lookup service <service> username <account>`(不引入 D-Bus 依赖);未安装 `secret-tool` 或无会话总线时回落到受检文件,两者均不可用时给出可操作错误;
+* **受检文件回落**:沿用 8.1 节 `auth.json` 同等级校验——拒绝 symlink、当前用户所有的 regular file、限制大小,权限宽于 `0600` 告警不阻断;
+* **内存与隐私**:读取结果只在内存中组装,不缓存到宿主其他位置;所有错误均脱敏,不含 token 或载荷;`doctor` 只做条目存在性探测(macOS 不带 `-w`),不读取值;
+* **会话期投递与清理**:生成的凭证文件以 `0600` 原子写入宿主 `run/<container>/exec/<exec-id>.*`,经 8.4 节 aux 清单的 `required` 条目安装到容器 `$HOME`(安装失败即中止 CLI 启动,协议不一致以退出码 92 失败)。每次 exec 以宿主为准整文件覆盖;容器内续期写回的新 token 不回传宿主。CLI 退出后由 `agentbox-exec` 经 `cleanupCli`/`cleanupPaths` 尽力删除,并发同 CLI 会话存活时不误删;不投递凭证的会话(如 `agy` 的 `api-key` 模式)也声明同一路径,只在启动前清理残留,同样不删除存活会话正在使用的文件;容器启动与 reaper 兜底清理残留。
+
+#### `agy` 配置桥(`internal/agybridge`)
+
+**认证来源(显式互斥,不混用、不静默回退):**
+
+| 来源 | 触发条件 | 凭证与端点 | 宿主 OAuth |
+|---|---|---|---|
+| `api-key` | 调用环境存在非空 `GEMINI_API_KEY`(不接受 `GOOGLE_API_KEY`) | env passthrough 转发 `GEMINI_API_KEY` 与可选 `GOOGLE_GEMINI_BASE_URL`;`--settings` 写入 `modelProvider = "gemini"` | 不读取;启动前清理容器内残留的 OAuth 凭证文件(同容器仍有存活的 `agy` 会话时保留) |
+| `oauth` | 未设置 `GEMINI_API_KEY`(默认) | `oauthbridge` 读取宿主凭证 JSON,校验后经 `required` 条目投递为容器 `.gemini/antigravity-cli/antigravity-oauth-token` | 依次尝试密钥环(service `gemini`、account `antigravity`)与宿主文件 `~/.gemini/antigravity-cli/antigravity-oauth-token` |
+
+* `oauth` 模式下,密钥环值去掉 `go-keyring-base64:` 前缀后 base64 解码,与文件模式得到同一 JSON,原样字节投递以保持未知字段前向兼容;
+* 结构校验要求顶层为 JSON 对象、`token.access_token` 与 `token.refresh_token` 为非空字符串、且 `auth_method == "consumer"`(仅支持 refresh token 不轮换的个人账号;企业账号、WIF、ADC 或其他类型以退出码 95 失败,错误只报字段名)。宿主未登录、密钥环与文件均不可读或格式非法时均在启动前以退出码 95 失败;
+* 只投递 token 文件,不投递 project / user tier / 引导缓存(`agy` 在各 workspace HOME 首次使用时自行生成);
+* 每次 `agy` managed exec 由 Agentbox 固定注入 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`(强制使用投递的文件存储)与 `AGY_CLI_DISABLE_AUTO_UPDATE=true`(禁用自更新,版本由工具层独立管理,不新增 `ToolUpdateDirs`);调用环境中的同名变量被 `envNever` 拦截(`03` 第 2 节)。
+
+**`settings.json` 白名单投影与保留键:**
+
+* 输入:宿主 `~/.gemini/antigravity-cli/settings.json`;缺失即空投影;存在但不可读或 JSON 损坏以退出码 95 失败,错误只含路径与行列;
+* 白名单:`config.toml` 的 `[session.agy_settings] keys`,默认 `["model"]`;
+* 保留键(含点分子路径,列入白名单即配置错误):`modelProvider`、`agentMode`、`toolPermission`、`permissions`、`permissionPreset`、`permissionPresetLocked`、`sandbox`、`hooks`、`mcp`、`plugins`、`customEndpoints`、`gcp`、`allowedDomains`、`adcAuthMode`、`authProviderType`;
+* 投递:生成 `run/<container>/exec/<exec-id>.agy-settings.json`(`0600`),前置 `--settings /run/agentbox/exec/<exec-id>.agy-settings.json`,会话结束清理;`permission = "full"` 或 `api-key` 模式下即使投影为空也生成;
+* 让位:调用者 argv 已含 `--settings`(扫描到 `--`)时整份让位,不读宿主 settings、不写审批默认与 `modelProvider`,记提示 `agy-settings-skipped`(含被跳过键名)与日志 `configSkipped`。
+
+**Grant、HOME 与不支持参数:**
+
+* `~/.gemini` 列入 grant 拒绝源(15.2 节,其下同时含 `agy` 状态与 gemini-cli 的 `oauth_creds.json`);`.gemini/antigravity-cli` 列入 HOME 保留 CLI 状态路径(7、15.2 节),workspace root 与 grant 不得覆盖;
+* `agy remote-control`、`agy mic-serve`、`--remote-control`、`--remote-agent` 在容器内不可用或无意义,对字面 token 做尽力匹配(扫描到 `--`),命中只记提示 `agy-arg-unsupported`(`03` 第 6 节),不拦截;`agy acp`(stdio)照常在容器内运行。
 
 ## 9. Provisioning 流程
 
@@ -551,8 +596,8 @@ edit it before first use if the agent needs extra mounts or devices
 * `path` 不得含 `:`(`--device` 与旧容器的 `-v` 记录以 `:` 分隔参数),设备同样适用;
 * 源必须存在,且是目录或 regular file;socket、设备节点等其他类型拒绝(设备走 `[[device]]`);
 * macOS 上源须位于 Docker 可共享目录,与 workspace 同一检查;
-* **拒绝的源**:`/`;`$HOME` 本身;`~/.ssh`、`~/.claude`、`~/.codex`、`~/.grok`、`~/.config`、`~/.aws`、`~/.gnupg`、`~/.docker`、`~/.kube` 及其子路径;`/etc`、`/proc`、`/sys`、`/dev`、`/run`、`/var/run`、`/boot` 及其子路径;任意 `docker.sock`;深度不足 2 的路径(`/opt`、`/usr` 等整个顶层目录)。`$HOME` 下的其他子目录允许;
-* **拒绝的目标关系**:与 workspace root 相同、是其祖先或位于其内;等于宿主 HOME 或为其祖先(位于 HOME 内允许,嵌套在 home volume 之上);与 HOME 内的保留路径相同、是其祖先或位于其内:CLI 状态 `~/.claude`、`~/.claude.json`、`~/.codex`、`~/.grok` 与工具更新屏蔽目录 `~/.local/share/claude`、`~/.codex/packages`、`~/.grok/downloads`,因此 `~/.local`、`~/.local/share` 同样拒绝,`config check` 即可报告;与 `/run/agentbox` 互为祖先;与同一文件中其他 `[[mount]]` 互为祖先;
+* **拒绝的源**:`/`;`$HOME` 本身;`~/.ssh`、`~/.claude`、`~/.codex`、`~/.grok`、`~/.gemini`、`~/.config`、`~/.aws`、`~/.gnupg`、`~/.docker`、`~/.kube` 及其子路径;`/etc`、`/proc`、`/sys`、`/dev`、`/run`、`/var/run`、`/boot` 及其子路径;任意 `docker.sock`;深度不足 2 的路径(`/opt`、`/usr` 等整个顶层目录)。`$HOME` 下的其他子目录允许;
+* **拒绝的目标关系**:与 workspace root 相同、是其祖先或位于其内;等于宿主 HOME 或为其祖先(位于 HOME 内允许,嵌套在 home volume 之上);与 HOME 内的保留路径相同、是其祖先或位于其内:CLI 状态 `~/.claude`、`~/.claude.json`、`~/.codex`、`~/.grok`、`~/.gemini/antigravity-cli` 与工具更新屏蔽目录 `~/.local/share/claude`、`~/.codex/packages`、`~/.grok/downloads`,因此 `~/.local`、`~/.local/share` 同样拒绝,`config check` 即可报告;与 `/run/agentbox` 互为祖先;与同一文件中其他 `[[mount]]` 互为祖先;
 * 覆盖镜像中已存在的路径(例如 `/usr/local/lib/foo`)不拒绝,由 `doctor` 警告;
 * 默认 `ro`。容器内 root(第 6 节)仍无法写 `ro` 挂载;`rw` 挂载在 Linux rootful Docker 下会被 root 写入 root 属主文件,与 workspace 相同。
 

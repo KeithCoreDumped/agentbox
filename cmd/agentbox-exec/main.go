@@ -75,6 +75,8 @@ func main() {
 		os.Exit(0)
 	case len(args) == 2 && args[0] == "--kill":
 		os.Exit(killSession(args[1]))
+	case len(args) >= 3 && args[0] == "--cleanup-residual":
+		os.Exit(cleanupResidual(args[1], args[2:]))
 	case len(args) == 3 && args[0] == "--ensure-user":
 		os.Exit(ensureUserMain(args[1], args[2]))
 	case len(args) >= 1 && strings.HasPrefix(args[0], "--home-"):
@@ -82,7 +84,7 @@ func main() {
 	case len(args) >= 1 && args[0] == "--":
 		os.Exit(runWrapped(args[1:]))
 	default:
-		fmt.Fprintln(os.Stderr, "agentbox-exec: usage: agentbox-exec -- CMD [ARGS...] | agentbox-exec --kill EXEC-ID | agentbox-exec --aux-protocol | agentbox-exec --ensure-user UID GID | agentbox-exec --home-ensure ROOT ID WORKSPACE PROFILE LAYOUT")
+		fmt.Fprintln(os.Stderr, "agentbox-exec: usage: agentbox-exec -- CMD [ARGS...] | agentbox-exec --kill EXEC-ID | agentbox-exec --cleanup-residual CLI PATH... | agentbox-exec --aux-protocol | agentbox-exec --ensure-user UID GID | agentbox-exec --home-ensure ROOT ID WORKSPACE PROFILE LAYOUT")
 		os.Exit(90)
 	}
 }
@@ -103,6 +105,14 @@ func runWrapped(argv []string) int {
 	// Publish intent BEFORE spawning: the file exists but stays empty
 	// until the child's pid lands in it, so --kill waits for the pid
 	// instead of reading "no pid file" as "session already ended".
+	home := os.Getenv("HOME")
+	var cleanupSpec auxfiles.CleanupSpec
+	defer func() {
+		if len(cleanupSpec.Paths) > 0 {
+			auxfiles.CleanupResidual(pidDir, execID, cleanupSpec.CLI, home, cleanupSpec.Paths)
+		}
+	}()
+
 	var pidPath string
 	if tracked {
 		p, err := createPIDFile(execID)
@@ -111,16 +121,30 @@ func runWrapped(argv []string) int {
 			return 90
 		}
 		pidPath = p
+		defer func() { _ = os.Remove(pidPath) }()
 	}
 
-	// Install auxiliary config files staged by the host before spawning,
-	// so the CLI sees them on first read (design 02 §8.4). Best-effort:
-	// a bad manifest or missing snapshot warns but never fails a session.
+	// Install auxiliary and required files staged by the host before spawning,
+	// so the CLI sees them on first read (design 02 §8.4). Required file
+	// failures abort before starting the CLI; auxiliary config warns only.
 	if tracked {
-		auxfiles.Install(filepath.Join(pidDir, auxfiles.ManifestName(execID)), filepath.Join(filesDir, auxfiles.SnapshotSubdirName, execID),
-			os.Getenv("HOME"), func(w string) {
+		var err error
+		cleanupSpec, err = auxfiles.Install(
+			filepath.Join(pidDir, auxfiles.ManifestName(execID)),
+			pidDir,
+			filepath.Join(filesDir, auxfiles.SnapshotSubdirName, execID),
+			home,
+			func(w string) {
 				fmt.Fprintf(os.Stderr, "agentbox-exec: warning: %s\n", w)
-			})
+			},
+		)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agentbox-exec: %v\n", err)
+			return 90
+		}
+		if len(cleanupSpec.PreStart) > 0 {
+			auxfiles.CleanupResidual(pidDir, execID, cleanupSpec.CLI, home, cleanupSpec.PreStart)
+		}
 	}
 
 	cmd := exec.Command(argv[0], argv[1:]...)
@@ -224,6 +248,14 @@ func validExecID(id string) bool {
 		}
 	}
 	return true
+}
+
+// cleanupResidual implements `--cleanup-residual <cli> <guest-path>...`:
+// removes residual ephemeral files from $HOME if no live session of cli
+// remains in pidDir.
+func cleanupResidual(cli string, guestPaths []string) int {
+	auxfiles.CleanupResidual(pidDir, "", cli, os.Getenv("HOME"), guestPaths)
+	return 0
 }
 
 // killSession implements `--kill <exec-id>` (design 03 §4): wait out the

@@ -13,11 +13,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
+	"github.com/KeithCoreDumped/agentbox/internal/oauthbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
+	"github.com/KeithCoreDumped/agentbox/internal/session"
 	"github.com/KeithCoreDumped/agentbox/internal/testutil"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
@@ -47,6 +50,25 @@ func TestHelperProcess(t *testing.T) {
 			out[name] = tools.Entry{Source: tools.Source{Name: name, Version: "1.0.0", Executables: map[string]string{name: name}}, Directory: "fixture"}
 		}
 		return out, pkgcfg.Report{}, nil
+	}
+	switch os.Getenv("AGENTBOX_TEST_AGY_OAUTH") {
+	case "missing":
+		agyLoadOAuth = func(_ string) (oauthbridge.Result, error) {
+			return oauthbridge.Result{}, fmt.Errorf("cannot load agy OAuth credential (%w); sign in on the host with `agy` or set GEMINI_API_KEY", oauthbridge.ErrNotFound)
+		}
+	case "valid":
+		agyLoadOAuth = func(_ string) (oauthbridge.Result, error) {
+			return oauthbridge.Result{
+				Source:   oauthbridge.SourceKeychain,
+				Location: "oauth-keychain (gemini/antigravity)",
+				Raw:      []byte(`{"auth_method":"consumer","token":{"access_token":"tok-secret","refresh_token":"ref-secret"}}`),
+			}, nil
+		}
+	}
+	if os.Getenv("AGENTBOX_TEST_GATEWAY_WITHHOLD") != "" {
+		prepareGateway = func(container.Info, string, string, []string, config.EnvPassthrough, *session.CodexCredential) (session.Gateway, error) {
+			return session.Gateway{Enabled: true, Revoke: func() {}, Withheld: strings.Split(os.Getenv("AGENTBOX_TEST_GATEWAY_WITHHOLD"), ",")}, nil
+		}
 	}
 	os.Exit(Run(Role(os.Getenv("AGENTBOX_TEST_ROLE")), argv))
 }
@@ -79,12 +101,16 @@ func setupHelper(t *testing.T, script string) helperEnv {
 		t.Fatal(err)
 	}
 	for _, dir := range []string{shimDir, rogue} {
-		if err := os.Symlink(self, filepath.Join(dir, "claude")); err != nil {
-			t.Fatal(err)
+		for _, cli := range []string{"claude", "agy"} {
+			if err := os.Symlink(self, filepath.Join(dir, cli)); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	if err := os.WriteFile(filepath.Join(real, "claude"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
+	for _, cli := range []string{"claude", "agy"} {
+		if err := os.WriteFile(filepath.Join(real, cli), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return helperEnv{
 		home:    home,
@@ -342,7 +368,7 @@ if [ "$1" = info ] && [ "$3" = '{{json .SecurityOptions}}' ]; then echo '[]'; ex
 if [ "$1" = image ] && [ "$4" = '{{.Architecture}}' ]; then echo ` + runtime.GOARCH + `; exit 0; fi
 case "$1" in
   ps) [ -f "$dir/created" ] && echo "cid123" ;;
-  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; else echo '{"io.agentbox.helper-protocol":"5"}'; fi ;;
+  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; else echo '{"io.agentbox.helper-protocol":"6"}'; fi ;;
   version) echo "27.1.0" ;;
   volume)
     printf '%s\n' '[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]' ;;
@@ -375,7 +401,7 @@ PY
     if [ "$4" = "--aux-protocol" ]; then
       echo probe >> "$dir/auxprobes"
       [ -f "$dir/auxold" ] && { echo "agentbox-exec: usage: ..." >&2; exit 90; }
-      echo 5; exit 0
+      echo 6; exit 0
     fi
     echo "$@" > "$dir/execargs"
     echo "key:${AGENTBOX_CODEX_API_KEY:-unset}" > "$dir/execkey"
@@ -1168,4 +1194,260 @@ exit 0
 	if perms["defaultMode"] != "bypassPermissions" || len(perms) != 1 || got["skipDangerousModePermissionPrompt"] != true {
 		t.Fatalf("settings = %s", data)
 	}
+}
+
+// TestAgyHostCommandRouting verifies that agy's host-whitelisted commands and
+// version probe passthrough to the host CLI even inside a managed workspace.
+func TestAgyHostCommandRouting(t *testing.T) {
+	for _, arg := range []string{"update", "install", "changelog", "help", "--help", "-h", "--version"} {
+		t.Run(arg, func(t *testing.T) {
+			h := setupHelper(t, fakeCLI)
+			ws, _, _, _, stubDir := setupManaged(t, &h)
+			stdout, stderr, code := h.runCwd(t, ws, []string{"agy", arg}, "AGENTBOX_TEST_ROLE=agy")
+			if code != 42 || !strings.Contains(stdout, "argv:"+arg) {
+				t.Fatalf("agy %s should passthrough to host: code=%d stdout=%q stderr=%q", arg, code, stdout, stderr)
+			}
+			if _, err := os.Stat(filepath.Join(stubDir, "created")); !os.IsNotExist(err) {
+				t.Fatalf("agy %s provisioned a container instead of passing through", arg)
+			}
+		})
+	}
+}
+
+// TestManagedAgyOAuthMissingFailsBeforeStart verifies that missing host OAuth
+// credentials fail with exit 95 before any container is provisioned.
+func TestManagedAgyOAuthMissingFailsBeforeStart(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, _, stubDir := setupManaged(t, &h)
+	stdout, stderr, code := h.runCwd(t, ws, []string{"agy", "chat"},
+		"AGENTBOX_TEST_ROLE=agy", "AGENTBOX_TEST_AGY_OAUTH=missing")
+	if code != exitConfig || stdout != "" {
+		t.Fatalf("exit = %d (want %d), stdout = %q, stderr = %s", code, exitConfig, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "GEMINI_API_KEY") {
+		t.Errorf("stderr missing GEMINI_API_KEY hint: %s", stderr)
+	}
+	if _, err := os.Stat(filepath.Join(stubDir, "created")); !os.IsNotExist(err) {
+		t.Fatal("container was provisioned despite missing agy OAuth credential")
+	}
+	data, err := os.ReadFile(h.logFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"event":"reject"`) || !strings.Contains(string(data), `"errorCategory":"config"`) {
+		t.Errorf("want reject/config log record: %s", data)
+	}
+}
+
+// TestManagedAgyAPIKeyWithheldByGatewayFails verifies that API key mode
+// fails with 95 instead of starting agy without a key, and does not fall
+// back to host OAuth.
+func TestManagedAgyAPIKeyWithheldByGatewayFails(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, _, stubDir := setupManaged(t, &h)
+	stdout, stderr, code := h.runCwd(t, ws, []string{"agy", "chat"},
+		"AGENTBOX_TEST_ROLE=agy", "AGENTBOX_TEST_AGY_OAUTH=valid",
+		"AGENTBOX_TEST_GATEWAY_WITHHOLD=GEMINI_API_KEY", "GEMINI_API_KEY=gm-secret")
+	if code != exitConfig || strings.Contains(stdout, "in-container") {
+		t.Fatalf("exit = %d (want %d), stdout = %q, stderr = %s", code, exitConfig, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "withheld by the credential gateway") || !strings.Contains(stderr, "[proxy.gateway]") {
+		t.Errorf("stderr missing gateway hint: %s", stderr)
+	}
+	// Helper execs (residual cleanup on container start) may run; the CLI must not.
+	if execArgs, _ := os.ReadFile(filepath.Join(stubDir, "execargs")); strings.Contains(string(execArgs), "/bin/agy") {
+		t.Fatalf("agy was started although its API key was withheld: %s", execArgs)
+	}
+	data, err := os.ReadFile(h.logFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"event":"reject"`) || !strings.Contains(string(data), `"errorCategory":"config"`) {
+		t.Errorf("want reject/config log record: %s", data)
+	}
+	if strings.Contains(string(data), "gm-secret") || strings.Contains(stderr, "gm-secret") {
+		t.Error("API key value leaked")
+	}
+}
+
+// TestManagedAgyOAuthOldAuxProtocolFails verifies that an existing container
+// with an older helper protocol fails with exit 92 when staging a required
+// agy OAuth token.
+func TestManagedAgyOAuthOldAuxProtocolFails(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, _, id, _, stubDir := setupManaged(t, &h)
+	// First create the container via a valid session.
+	if _, stderr, code := h.runCwd(t, ws, []string{"agy", "chat"},
+		"AGENTBOX_TEST_ROLE=agy", "AGENTBOX_TEST_AGY_OAUTH=valid"); code != 0 {
+		t.Fatalf("initial session: exit %d, stderr %s", code, stderr)
+	}
+	_ = os.Remove(filepath.Join(stubDir, "execargs"))
+
+	// Downgrade recorded helper protocol to 5 (older than ProtocolVersion 6).
+	t.Setenv("XDG_STATE_HOME", filepath.Join(h.home, "state"))
+	st, err := envstate.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.HelperProtocol = 5
+	if err := envstate.Save(id, st); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, code := h.runCwd(t, ws, []string{"agy", "chat"},
+		"AGENTBOX_TEST_ROLE=agy", "AGENTBOX_TEST_AGY_OAUTH=valid")
+	if code != exitProvisioning || stdout != "" {
+		t.Fatalf("exit = %d (want %d), stdout = %q, stderr = %s", code, exitProvisioning, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "agentbox upgrade") {
+		t.Errorf("stderr missing upgrade hint: %s", stderr)
+	}
+	if _, err := os.Stat(filepath.Join(stubDir, "execargs")); err == nil {
+		t.Fatal("docker exec ran despite old helper protocol")
+	}
+}
+
+// TestManagedAgyOAuthAndAPIKeySession exercises both agy OAuth mode and
+// API-key mode (including --settings yield and unsupported arg notices).
+func TestManagedAgyOAuthAndAPIKeySession(t *testing.T) {
+	t.Run("oauth", func(t *testing.T) {
+		h := setupHelper(t, fakeCLI)
+		ws, _, _, name, stubDir := setupManaged(t, &h)
+		runExecDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "exec")
+		stub, err := os.ReadFile(filepath.Join(stubDir, "docker"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		capture := `    "$cat" "` + runExecDir + `"/*.files.json > "$dir/manifest"` + "\n" + `    echo "$@" > "$dir/execargs"`
+		patched := strings.Replace(string(stub), `    echo "$@" > "$dir/execargs"`, capture, 1)
+		if err := os.WriteFile(filepath.Join(stubDir, "docker"), []byte(patched), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		stdout, stderr, code := h.runCwd(t, ws, []string{"agy", "remote-control"},
+			"AGENTBOX_TEST_ROLE=agy", "AGENTBOX_TEST_AGY_OAUTH=valid")
+		if code != 0 || !strings.Contains(stdout, "in-container") {
+			t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+		}
+		execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(execArgs)
+		for _, want := range []string{
+			"-e AGY_CLI_FORCE_FILE_TOKEN_STORAGE ",
+			"-e AGY_CLI_DISABLE_AUTO_UPDATE ",
+			"-- /opt/agentbox/tools/agy/fixture/bin/agy --settings /run/agentbox/exec/",
+			".agy-settings.json remote-control",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("docker exec args missing %q:\n%s", want, got)
+			}
+		}
+		manifestData, err := os.ReadFile(filepath.Join(stubDir, "manifest"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			`"version":6`,
+			`"required":[`,
+			`.agy-oauth-token"`,
+			`"guest":".gemini/antigravity-cli/antigravity-oauth-token"`,
+			`"cleanupCli":"agy"`,
+			`"cleanupPaths":[".gemini/antigravity-cli/antigravity-oauth-token"]`,
+		} {
+			if !strings.Contains(string(manifestData), want) {
+				t.Errorf("manifest missing %q:\n%s", want, manifestData)
+			}
+		}
+		// Staged OAuth token and settings files must be cleaned up after session.
+		if matches, _ := filepath.Glob(filepath.Join(runExecDir, "*.agy-*")); len(matches) != 0 {
+			t.Errorf("staged agy exec files not cleaned up: %v", matches)
+		}
+		logData, err := os.ReadFile(h.logFile())
+		if err != nil {
+			t.Fatal(err)
+		}
+		logStr := string(logData)
+		if !strings.Contains(logStr, `"agyCredentialSource":"oauth-keychain"`) {
+			t.Errorf("log missing agyCredentialSource: %s", logStr)
+		}
+		if !strings.Contains(logStr, `"code":"agy-arg-unsupported"`) {
+			t.Errorf("log missing agy-arg-unsupported notice: %s", logStr)
+		}
+		if strings.Contains(logStr, "tok-secret") || strings.Contains(logStr, "ref-secret") {
+			t.Errorf("log leaked OAuth token value: %s", logStr)
+		}
+	})
+
+	t.Run("api-key with caller settings yield", func(t *testing.T) {
+		h := setupHelper(t, fakeCLI)
+		ws, _, _, name, stubDir := setupManaged(t, &h)
+		runExecDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "exec")
+		stub, err := os.ReadFile(filepath.Join(stubDir, "docker"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		capture := `    "$cat" "` + runExecDir + `"/*.files.json > "$dir/manifest"` + "\n" + `    echo "$@" > "$dir/execargs"`
+		patched := strings.Replace(string(stub), `    echo "$@" > "$dir/execargs"`, capture, 1)
+		if err := os.WriteFile(filepath.Join(stubDir, "docker"), []byte(patched), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		// Even with AGENTBOX_TEST_AGY_OAUTH=missing, API key mode must not read OAuth.
+		stdout, stderr, code := h.runCwd(t, ws, []string{"agy", "--settings", "/caller/agy.json", "chat"},
+			"AGENTBOX_TEST_ROLE=agy", "AGENTBOX_TEST_AGY_OAUTH=missing", "GEMINI_API_KEY=gm-secret")
+		if code != 0 || !strings.Contains(stdout, "in-container") {
+			t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+		}
+		execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(execArgs)
+		if strings.Contains(got, ".agy-settings.json") {
+			t.Errorf("caller --settings should yield; unexpected injected settings:\n%s", got)
+		}
+		if !strings.Contains(got, "-e GEMINI_API_KEY ") {
+			t.Errorf("expected GEMINI_API_KEY passthrough:\n%s", got)
+		}
+		manifestData, err := os.ReadFile(filepath.Join(stubDir, "manifest"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The token is declared ephemeral but not installed, so agentbox-exec
+		// drops residue before start only when no other agy session lives.
+		for _, want := range []string{
+			`"cleanupCli":"agy"`,
+			`"cleanupPaths":[".gemini/antigravity-cli/antigravity-oauth-token"]`,
+		} {
+			if !strings.Contains(string(manifestData), want) {
+				t.Errorf("manifest missing %q:\n%s", want, manifestData)
+			}
+		}
+		for _, unwanted := range []string{`"remove":`, `"required":`} {
+			if strings.Contains(string(manifestData), unwanted) {
+				t.Errorf("api-key manifest must not carry %s:\n%s", unwanted, manifestData)
+			}
+		}
+		logData, err := os.ReadFile(h.logFile())
+		if err != nil {
+			t.Fatal(err)
+		}
+		logStr := string(logData)
+		for _, want := range []string{
+			`"agyCredentialSource":"api-key"`,
+			`"code":"agy-settings-skipped"`,
+			`"configSkipped":[`,
+			`"modelProvider"`,
+			`"toolPermission"`,
+		} {
+			if !strings.Contains(logStr, want) {
+				t.Errorf("log missing %s:\n%s", want, logStr)
+			}
+		}
+		if strings.Contains(logStr, "gm-secret") {
+			t.Errorf("log leaked GEMINI_API_KEY:\n%s", logStr)
+		}
+	})
 }

@@ -34,7 +34,7 @@
 agentbox manage .
 ```
 
-输出 `Managed <path> (id <12 位 ID>)` 与 grant 路径。容器在首次 claude/codex/grok 或 `agentbox exec` 调用时创建；在终端中 `manage` 会询问 `Create the container now? [y/N]`（默认 N，非交互时不询问）。
+输出 `Managed <path> (id <12 位 ID>)` 与 grant 路径。容器在首次 claude/codex/grok/agy 或 `agentbox exec` 调用时创建；在终端中 `manage` 会询问 `Create the container now? [y/N]`（默认 N，非交互时不询问）。
 
 首次创建时若 base 镜像不在本地会自动拉取，进度写到 stderr，GUI（如 AionUI）首个会话可能因此超时。建议先运行 `agentbox pull`，或在终端回答 y、运行 `agentbox exec . -- true`。
 
@@ -51,7 +51,7 @@ agentbox grant check .    # 校验
 agentbox grant show .     # 显示内容
 ```
 
-`gpu`、`shm_size`、`cuda`、`uv`、`conda`、`network` 等顶层键须写在所有 TOML 表之前。已有容器的 grant 或宿主派生资源（CUDA Toolkit、uv 托管 Python 目录、conda prefix 等）变化后运行 `agentbox grant apply`：保存当前可写层后换容器。新挂载遮蔽容器中已有文件时，会列出路径并询问 `Continue? [y/N]`。
+`permission`、`gpu`、`shm_size`、`cuda`、`uv`、`conda`、`network` 等顶层键须写在所有 TOML 表之前。其中 `permission = "full"`（默认）或 `"ask"` 控制 Claude、Codex、Grok、Agy 的起始审批默认，每次会话直接读取，无需 `grant apply`。已有容器的 grant 或宿主派生资源（CUDA Toolkit、uv 托管 Python 目录、conda prefix 等）变化后运行 `agentbox grant apply`：保存当前可写层后换容器。新挂载遮蔽容器中已有文件时，会列出路径并询问 `Continue? [y/N]`。
 
 ## 状态与列表
 
@@ -98,7 +98,7 @@ agentbox grant show .     # 显示内容
 
 ## HOME 与会话历史
 
-每个 managed workspace 的 Claude / Codex / Grok 历史写在 Docker volume `agentbox-homes-v1` 的独立子目录里，`status --details` 显示卷名与子路径。HOME 中会留下空的挂载点目录，由 Agentbox 以你的用户预先建立，下次创建容器时还会重建，不影响使用。
+每个 managed workspace 的 Claude / Codex / Grok / Agy 历史写在 Docker volume `agentbox-homes-v1` 的独立子目录里，`status --details` 显示卷名与子路径。HOME 中会留下空的挂载点目录，由 Agentbox 以你的用户预先建立，下次创建容器时还会重建，不影响使用。`agy` 使用 OAuth 登录时，凭证只在会话期间临时投递进容器并在退出后尽力清理，不持久化在 HOME 中；详见 [配置](configuration.md#antigravity-cliagy)。
 
 最后一个容器删除后，`docker volume prune --all` 仍可能删掉全部历史。
 

@@ -238,24 +238,42 @@ func execSession(c container.Info, execID, cwd string, argv, environ []string, w
 // (design 02 §8.5) — despite the GROK_ prefix. Grok keys and endpoints
 // (XAI_API_KEY, GROK_XAI_API_BASE_URL, ...) are forwarded like Claude's.
 var envNever = map[string]bool{
-	"PATH":                       true,
-	"HOME":                       true,
-	"USER":                       true,
-	"LOGNAME":                    true,
-	"NODE_OPTIONS":               true,
-	"SHELL":                      true,
-	"CODEX_HOME":                 true,
-	"CODEX_API_KEY":              true,
-	"CODEX_ACCESS_TOKEN":         true,
-	"CLAUDE_CONFIG_DIR":          true,
-	"GROK_HOME":                  true,
-	"GROK_CONFIG":                true,
-	"GROK_CONFIG_PATH":           true,
-	"GROK_AUTH_PROVIDER_COMMAND": true,
-	"GROK_LOG_FILE":              true,
+	"PATH":                             true,
+	"HOME":                             true,
+	"USER":                             true,
+	"LOGNAME":                          true,
+	"NODE_OPTIONS":                     true,
+	"SHELL":                            true,
+	"CODEX_HOME":                       true,
+	"CODEX_API_KEY":                    true,
+	"CODEX_ACCESS_TOKEN":               true,
+	"CLAUDE_CONFIG_DIR":                true,
+	"GROK_HOME":                        true,
+	"GROK_CONFIG":                      true,
+	"GROK_CONFIG_PATH":                 true,
+	"GROK_AUTH_PROVIDER_COMMAND":       true,
+	"GROK_LOG_FILE":                    true,
+	"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": true,
+	"AGY_CLI_DISABLE_AUTO_UPDATE":      true,
+	"AGY_ACCOUNT":                      true,
+	"AGY_ADC_AUTH":                     true,
+	"GOOGLE_APPLICATION_CREDENTIALS":   true,
+	"GOOGLE_GENAI_USE_VERTEXAI":        true,
 }
 
-const envNeverPrefix = "AGENTBOX_"
+var envNeverPrefixes = []string{"AGENTBOX_", "ANTIGRAVITY_", "AGY_LLM_GATEWAY_"}
+
+func isEnvNever(key string) bool {
+	if envNever[key] {
+		return true
+	}
+	for _, p := range envNeverPrefixes {
+		if strings.HasPrefix(key, p) {
+			return true
+		}
+	}
+	return false
+}
 
 // passthroughEnv selects K=V strings from environ per the whitelist —
 // exact keys plus prefix matches, minus the never-forward list and any
@@ -269,7 +287,7 @@ func passthroughEnv(environ []string, wl config.EnvPassthrough) []string {
 		if !ok {
 			continue
 		}
-		if envNever[key] || strings.HasPrefix(key, envNeverPrefix) {
+		if isEnvNever(key) {
 			continue
 		}
 		if envAllowed(key, wl) && !loopbackProxy(kv) {
@@ -289,7 +307,7 @@ func DroppedLoopbackProxies(environ []string, wl config.EnvPassthrough) []string
 	var names []string
 	for _, kv := range environ {
 		key, _, ok := strings.Cut(kv, "=")
-		if !ok || envNever[key] || strings.HasPrefix(key, envNeverPrefix) {
+		if !ok || isEnvNever(key) {
 			continue
 		}
 		if envAllowed(key, wl) && loopbackProxy(kv) {

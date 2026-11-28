@@ -241,3 +241,54 @@ exit 0
 		t.Fatalf("reaper never killed the orphan:\n%s", calls)
 	}
 }
+
+func TestCleanupResidualExecArgs(t *testing.T) {
+	dir := t.TempDir()
+	fakeDocker(t, "#!/bin/sh\necho \"$@\" > \""+dir+"/args\"\n")
+	if err := CleanupResidualExec("cid123", "agy", []string{".gemini/antigravity-cli/antigravity-oauth-token"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "args"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "exec cid123 /usr/local/bin/agentbox-exec --cleanup-residual agy .gemini/antigravity-cli/antigravity-oauth-token"
+	if strings.TrimSpace(string(got)) != want {
+		t.Fatalf("docker args = %q, want %q", got, want)
+	}
+}
+
+func TestReapExecCallsCleanupResidual(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	fakeDocker(t, killRecordingDocker)
+	execDir := execDir(paths.RunDir("c"))
+	if err := os.MkdirAll(execDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(execDir, "id9.lock"), []byte("agy\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(execDir, "id9.pid"), []byte("4321"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"version":6,"cleanupCli":"agy","cleanupPaths":[".gemini/antigravity-cli/antigravity-oauth-token"]}`
+	if err := os.WriteFile(filepath.Join(execDir, "id9.files.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reapExec("c", execDir, "id9")
+
+	calls, err := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "execcalls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(calls), "exec c /usr/local/bin/agentbox-exec --kill id9") {
+		t.Fatalf("no --kill call recorded:\n%s", calls)
+	}
+	if !strings.Contains(string(calls), "exec c /usr/local/bin/agentbox-exec --cleanup-residual agy .gemini/antigravity-cli/antigravity-oauth-token") {
+		t.Fatalf("no --cleanup-residual call recorded:\n%s", calls)
+	}
+	if _, err := os.Stat(filepath.Join(execDir, "id9.files.json")); !os.IsNotExist(err) {
+		t.Fatal("id9.files.json still present after reap")
+	}
+}

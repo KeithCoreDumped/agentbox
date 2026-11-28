@@ -6,7 +6,7 @@
 curl -fsSL https://github.com/KeithCoreDumped/agentbox-releases/releases/latest/download/install.sh | sh
 ```
 
-安装脚本下载 `agentbox_<os>_<arch>.tar.gz` 与同一版本的 `SHA256SUMS`，校验 SHA-256 后安装二进制，最后运行 `agentbox setup`。`setup` 在 shim 目录建立 `claude`、`codex`、`grok` 等链接，并在首次安装时生成注释形式的全局配置模板；再次安装不会覆盖已编辑的配置。
+安装脚本下载 `agentbox_<os>_<arch>.tar.gz` 与同一版本的 `SHA256SUMS`，校验 SHA-256 后安装二进制，最后运行 `agentbox setup`。`setup` 在 shim 目录建立 `claude`、`codex`、`grok`、`agy` 等链接，并在首次安装时生成注释形式的全局配置模板；再次安装不会覆盖已编辑的配置。
 
 ## 选项
 

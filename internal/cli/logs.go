@@ -298,6 +298,21 @@ func logAdvice(e logging.Event) string {
 			if strings.Contains(e.Error, "Grok") || strings.Contains(e.Error, "/.grok/") {
 				return "run `agentbox doctor` and fix host Grok config"
 			}
+			if strings.Contains(e.Error, "agy") || strings.Contains(e.Error, "Agy") || strings.Contains(e.Error, "/.gemini/antigravity-cli/") {
+				if strings.Contains(e.Error, "credential gateway") {
+					return "unset GEMINI_API_KEY to use the host agy OAuth sign-in, or turn off [proxy.gateway]"
+				}
+				if strings.Contains(e.Error, "auth_method") {
+					return "sign in on the host with a personal consumer account using `agy` or set GEMINI_API_KEY"
+				}
+				if strings.Contains(e.Error, "secret-tool") {
+					return "install libsecret-tools, use file-based token storage on the host, or set GEMINI_API_KEY"
+				}
+				if strings.Contains(e.Error, "settings.json") {
+					return "run `agentbox doctor` and fix host Agy settings.json"
+				}
+				return "run `agentbox doctor`, sign in on the host with `agy`, or set GEMINI_API_KEY"
+			}
 			return "run `agentbox config check`"
 		case "docker", "provisioning":
 			return "run `agentbox doctor`"
@@ -329,6 +344,10 @@ func logAdvice(e logging.Event) string {
 		case "grok-overlay-dropped":
 			return "move the overlay settings into host Grok config and [session.grok_config] keys"
 		case "grok-arg-unsupported":
+			return "run the invocation outside the managed workspace"
+		case "agy-settings-skipped":
+			return "omit --settings to let Agentbox project Agy settings and defaults, or include them in your --settings file"
+		case "agy-arg-unsupported":
 			return "run the invocation outside the managed workspace"
 		case "dropped-proxy":
 			return "use a proxy reachable from the container"

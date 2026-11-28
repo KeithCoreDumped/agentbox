@@ -17,12 +17,13 @@ const (
 	RoleClaude   Role = "claude"
 	RoleCodex    Role = "codex"
 	RoleGrok     Role = "grok"
+	RoleAgy      Role = "agy"
 )
 
 // Known returns true if r is a recognized role.
 func (r Role) Known() bool {
 	switch r {
-	case RoleAgentbox, RoleClaude, RoleCodex, RoleGrok:
+	case RoleAgentbox, RoleClaude, RoleCodex, RoleGrok, RoleAgy:
 		return true
 	}
 	return false

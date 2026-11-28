@@ -50,3 +50,23 @@ func Grok(key string) bool {
 	}
 	return false
 }
+
+var agy = map[string]bool{
+	"modelProvider": true, "agentMode": true, "toolPermission": true,
+	"permissions": true, "permissionPreset": true, "permissionPresetLocked": true,
+	"sandbox": true, "hooks": true, "mcp": true, "plugins": true,
+	"customEndpoints": true, "gcp": true, "allowedDomains": true,
+	"adcAuthMode": true, "authProviderType": true,
+}
+
+func Agy(key string) bool {
+	if agy[key] {
+		return true
+	}
+	for k := range agy {
+		if strings.HasPrefix(key, k+".") {
+			return true
+		}
+	}
+	return false
+}

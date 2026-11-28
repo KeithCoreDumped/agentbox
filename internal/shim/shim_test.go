@@ -155,7 +155,7 @@ func TestCollectNoticesKeepsFallbackWarnings(t *testing.T) {
 	}
 	want := []string{"package-config-fallback", "package-config-fallback", "tool-fallback"}
 	var got []string
-	for _, n := range collectNotices(container.Info{}, config.Config{}, nil, false, warnings) {
+	for _, n := range collectNotices(container.Info{}, config.Config{}, nil, false, nil, warnings) {
 		if n.Code != "upgrade" {
 			got = append(got, n.Code)
 		}
@@ -167,7 +167,7 @@ func TestCollectNoticesKeepsFallbackWarnings(t *testing.T) {
 
 func TestUVNoticeTakesPrecedenceOverEmbeddedHostError(t *testing.T) {
 	warnings := []string{"uv-cache-unavailable: host cache unsupported; previously generated status_line", "uv-link-unavailable: previously generated status_line"}
-	notices := collectNotices(container.Info{}, config.Config{}, nil, false, warnings)
+	notices := collectNotices(container.Info{}, config.Config{}, nil, false, nil, warnings)
 	found := false
 	linkFound := false
 	for _, n := range notices {
@@ -183,5 +183,38 @@ func TestUVNoticeTakesPrecedenceOverEmbeddedHostError(t *testing.T) {
 	}
 	if !found || !linkFound {
 		t.Fatal("missing uv notice")
+	}
+}
+
+func TestCollectNoticesAgy(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+	warnings := []string{
+		"agy remote-control is not supported in managed sessions and may fail",
+		"agy --remote-agent is not supported in managed sessions and may fail",
+	}
+	notices := collectNotices(container.Info{}, config.Config{}, nil, false, []string{"model", "toolPermission"}, warnings)
+	var skippedFound bool
+	var argUnsupported int
+	for _, n := range notices {
+		switch n.Code {
+		case "agy-settings-skipped":
+			skippedFound = true
+			if !strings.Contains(n.Message, "model") || !strings.Contains(n.Message, "toolPermission") {
+				t.Errorf("agy-settings-skipped message missing keys: %q", n.Message)
+			}
+		case "agy-arg-unsupported":
+			argUnsupported++
+		case "codex-key-unsupported":
+			t.Errorf("agy arg warning misclassified as codex-key-unsupported: %+v", n)
+		}
+	}
+	if !skippedFound {
+		t.Errorf("missing agy-settings-skipped notice in %+v", notices)
+	}
+	if argUnsupported != 2 {
+		t.Errorf("want 2 agy-arg-unsupported notices, got %d (%+v)", argUnsupported, notices)
 	}
 }

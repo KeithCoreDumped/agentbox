@@ -7,7 +7,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/sha512"
+	"debug/elf"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -229,5 +231,199 @@ func TestCodexDownloadPrefersFullPackageAndPreservesResources(t *testing.T) {
 		if e != nil || !os.SameFile(target, info) {
 			t.Fatalf("package %s link lost: %v", name, e)
 		}
+	}
+}
+
+func minimalLinuxELF(arch string) []byte {
+	b := make([]byte, 64)
+	copy(b, "\x7fELF")
+	b[4] = byte(elf.ELFCLASS64)
+	b[5] = byte(elf.ELFDATA2LSB)
+	b[6] = byte(elf.EV_CURRENT)
+	b[7] = byte(elf.ELFOSABI_NONE)
+	binary.LittleEndian.PutUint16(b[16:], uint16(elf.ET_EXEC))
+	machine := elf.EM_X86_64
+	if arch == "arm64" {
+		machine = elf.EM_AARCH64
+	}
+	binary.LittleEndian.PutUint16(b[18:], uint16(machine))
+	binary.LittleEndian.PutUint32(b[20:], uint32(elf.EV_CURRENT))
+	binary.LittleEndian.PutUint16(b[52:], 64)
+	return b
+}
+
+func TestAgyDownloadSelectsGlibcAssetAndInstallsAsAgy(t *testing.T) {
+	for _, tc := range []struct {
+		arch      string
+		assetName string
+	}{
+		{arch: "amd64", assetName: "agy_cli_linux_x64.tar.gz"},
+		{arch: "arm64", assetName: "agy_cli_linux_arm64.tar.gz"},
+	} {
+		t.Run(tc.arch, func(t *testing.T) {
+			t.Setenv("XDG_DATA_HOME", t.TempDir())
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			elfData := minimalLinuxELF(tc.arch)
+			archive := archiveFixture(t, []*tar.Header{
+				{Name: "antigravity", Mode: 0644, Size: int64(len(elfData)), Typeflag: tar.TypeReg},
+			}, [][]byte{elfData})
+			digest := sha256.Sum256(archive)
+			hexDigest := hex.EncodeToString(digest[:])
+			downloadURL := "https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.19/" + tc.assetName
+
+			var gotMetaURL, gotAssetURL string
+			fakeHTTP(t, func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host == "api.github.com" {
+					gotMetaURL = r.URL.String()
+					body := fmt.Sprintf(`{"assets":[`+
+						`{"name":"agy_cli_linux_x64_musl.tar.gz","digest":"sha256:%s","browser_download_url":"https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.19/agy_cli_linux_x64_musl.tar.gz"},`+
+						`{"name":"agy_cli_linux_arm64_musl.tar.gz","digest":"sha256:%s","browser_download_url":"https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.19/agy_cli_linux_arm64_musl.tar.gz"},`+
+						`{"name":"agy_cli_linux_x64.tar.gz","digest":"sha256:%s","browser_download_url":"https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.19/agy_cli_linux_x64.tar.gz"},`+
+						`{"name":"agy_cli_linux_arm64.tar.gz","digest":"sha256:%s","browser_download_url":"https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.19/agy_cli_linux_arm64.tar.gz"}`+
+						`]}`, hexDigest, hexDigest, hexDigest, hexDigest)
+					return response([]byte(body), 200), nil
+				}
+				gotAssetURL = r.URL.String()
+				if gotAssetURL != downloadURL {
+					t.Fatalf("unexpected asset URL %s, want %s", gotAssetURL, downloadURL)
+				}
+				return response(archive, 200), nil
+			})
+
+			entry, err := download("agy", "1.5.19", Options{Arch: tc.arch})
+			if err != nil {
+				t.Fatalf("download(agy, %s): %v", tc.arch, err)
+			}
+			wantMeta := "https://api.github.com/repos/google-antigravity/antigravity-cli/releases/tags/1.5.19"
+			if gotMetaURL != wantMeta {
+				t.Fatalf("metadata URL = %q, want %q", gotMetaURL, wantMeta)
+			}
+			if gotAssetURL != downloadURL {
+				t.Fatalf("asset URL = %q, want %q", gotAssetURL, downloadURL)
+			}
+			if entry.Version != "1.5.19" || entry.Method != "download" {
+				t.Fatalf("unexpected entry: %+v", entry)
+			}
+			if entry.Executables["agy"] != "antigravity" {
+				t.Fatalf("entry.Executables = %+v, want agy->antigravity", entry.Executables)
+			}
+			dir := filepath.Join(paths.ToolsDir(), "agy", entry.Directory)
+			link, err := os.Readlink(filepath.Join(dir, "bin", "agy"))
+			if err != nil || link != filepath.Join("..", "antigravity") {
+				t.Fatalf("bin/agy symlink = %q (%v), want ../antigravity", link, err)
+			}
+			fi, err := os.Stat(filepath.Join(dir, "bin", "agy"))
+			if err != nil {
+				t.Fatalf("stat bin/agy: %v", err)
+			}
+			if fi.Mode().Perm()&0111 == 0 {
+				t.Fatalf("bin/agy target not executable: %o", fi.Mode().Perm())
+			}
+			if cur, ok := CurrentEntry(paths.ToolsDir(), "agy"); !ok || cur.Directory != entry.Directory {
+				t.Fatalf("CurrentEntry(agy) = %+v, %v", cur, ok)
+			}
+		})
+	}
+}
+
+func TestAgyDownloadMirrorAndDigestMismatch(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	elfData := minimalLinuxELF("arm64")
+	archive := archiveFixture(t, []*tar.Header{
+		{Name: "antigravity", Mode: 0755, Size: int64(len(elfData)), Typeflag: tar.TypeReg},
+	}, [][]byte{elfData})
+	digest := sha256.Sum256(archive)
+	goodDigest := hex.EncodeToString(digest[:])
+
+	var assetURL string
+	fakeHTTP(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "api.github.com" {
+			if strings.HasSuffix(r.URL.Path, "/1.5.19") {
+				return response([]byte(fmt.Sprintf(`{"assets":[{"name":"agy_cli_linux_arm64.tar.gz","digest":"sha256:%s","browser_download_url":"https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.19/agy_cli_linux_arm64.tar.gz"}]}`, goodDigest)), 200), nil
+			}
+			return response([]byte(`{"assets":[{"name":"agy_cli_linux_arm64.tar.gz","digest":"sha256:`+strings.Repeat("0", 64)+`","browser_download_url":"https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.20/agy_cli_linux_arm64.tar.gz"}]}`), 200), nil
+		}
+		assetURL = r.URL.String()
+		return response(archive, 200), nil
+	})
+
+	opts := Options{
+		Arch:    "arm64",
+		Mirrors: map[string]string{"github": "https://mirror.invalid/gh"},
+	}
+	if _, err := download("agy", "1.5.19", opts); err != nil {
+		t.Fatalf("mirrored download failed: %v", err)
+	}
+	wantMirrored := "https://mirror.invalid/gh/google-antigravity/antigravity-cli/releases/download/1.5.19/agy_cli_linux_arm64.tar.gz"
+	if assetURL != wantMirrored {
+		t.Fatalf("asset URL = %q, want %q", assetURL, wantMirrored)
+	}
+
+	if _, err := download("agy", "1.5.20", opts); err == nil || !strings.Contains(err.Error(), "SHA256") {
+		t.Fatalf("digest mismatch accepted: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(paths.ToolsDir(), "agy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range entries {
+		if strings.HasPrefix(f.Name(), ".tmp-") || strings.HasPrefix(f.Name(), "1.5.20-") {
+			t.Fatalf("failed download left debris: %s", f.Name())
+		}
+	}
+}
+
+func TestRefreshCreatesAndRemovesAgySymlink(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	hostAgy := filepath.Join(t.TempDir(), "agy")
+	if err := os.WriteFile(hostAgy, []byte("#!/bin/sh\necho 1.5.19\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	elfData := minimalLinuxELF("arm64")
+	archive := archiveFixture(t, []*tar.Header{
+		{Name: "antigravity", Mode: 0755, Size: int64(len(elfData)), Typeflag: tar.TypeReg},
+	}, [][]byte{elfData})
+	digest := sha256.Sum256(archive)
+	fakeHTTP(t, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "api.github.com" {
+			return response([]byte(fmt.Sprintf(`{"assets":[{"name":"agy_cli_linux_arm64.tar.gz","digest":"sha256:%s","browser_download_url":"https://github.com/google-antigravity/antigravity-cli/releases/download/1.5.19/agy_cli_linux_arm64.tar.gz"}]}`, hex.EncodeToString(digest[:]))), 200), nil
+		}
+		return response(archive, 200), nil
+	})
+
+	run := t.TempDir()
+	opts := Options{
+		GOOS: "darwin",
+		Arch: "arm64",
+		Resolve: func(name string) string {
+			if name == "agy" {
+				return hostAgy
+			}
+			return ""
+		},
+	}
+	entries, err := Refresh(run, opts)
+	if err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if entries["agy"].Version != "1.5.19" || entries["agy"].Directory == "" {
+		t.Fatalf("unexpected agy entry: %+v", entries["agy"])
+	}
+	link := filepath.Join(run, "tools", "bin", "agy")
+	target, err := os.Readlink(link)
+	if err != nil || target != Link("agy", "agy") {
+		t.Fatalf("tools/bin/agy = %q (%v), want %q", target, err, Link("agy", "agy"))
+	}
+
+	opts.Resolve = func(string) string { return "" }
+	if _, err = Refresh(run, opts); err != nil {
+		t.Fatalf("Refresh without agy: %v", err)
+	}
+	if _, err = os.Lstat(link); !os.IsNotExist(err) {
+		t.Fatalf("tools/bin/agy not removed when host agy missing: %v", err)
 	}
 }

@@ -55,6 +55,11 @@ func TestLogAdviceConfigSources(t *testing.T) {
 		{"workspace grant: /tmp/workspaces/project.toml: unknown key mounts", "agentbox grant check"},
 		{"/tmp/codex/config.toml selects a profile; profile-based provider switching is not supported", "agentbox doctor"},
 		{"cannot parse /home/alice/.grok/config.toml:1:1 as TOML", "agentbox doctor"},
+		{"cannot load agy OAuth credential (oauth-keychain (gemini/antigravity): oauth credential not found); sign in on the host with `agy` or set GEMINI_API_KEY", "GEMINI_API_KEY"},
+		{`agy OAuth credential from oauth-keychain (gemini/antigravity) is invalid: unsupported agy OAuth account type in field "auth_method"`, "personal consumer account"},
+		{"cannot load agy OAuth credential (oauth-secret-service (gemini/antigravity): secret-tool not found)", "libsecret-tools"},
+		{"cannot parse /home/alice/.gemini/antigravity-cli/settings.json:1:5 as JSON", "host Agy settings.json"},
+		{"GEMINI_API_KEY is withheld by the credential gateway; agy API key mode cannot start", "[proxy.gateway]"},
 		{"/tmp/agentbox/config.toml:2: unknown key image.tagg", "agentbox config check"},
 	} {
 		got := logAdvice(logging.Event{ErrorCategory: &cat, Error: tc.message})
@@ -79,6 +84,8 @@ func TestLogAdviceConfigSources(t *testing.T) {
 		{"grok-key-unsupported", "Grok config"},
 		{"grok-overlay-dropped", "Grok config"},
 		{"grok-arg-unsupported", "outside the managed workspace"},
+		{"agy-settings-skipped", "--settings"},
+		{"agy-arg-unsupported", "outside the managed workspace"},
 	} {
 		got := logAdvice(logging.Event{Notices: []logging.Notice{{Code: tc.code}}})
 		if !strings.Contains(got, tc.want) {

@@ -16,8 +16,10 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/oauthbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/proxy"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -41,10 +43,15 @@ func setupDoctor(t *testing.T, cliVersion, imageReply string, imageMissing bool)
 	t.Setenv("XAI_API_KEY", "")
 	t.Setenv("GROK_CONFIG", "")
 	t.Setenv("GROK_CONFIG_PATH", "")
+	t.Setenv("GEMINI_API_KEY", "")
 	t.Setenv("HTTP_PROXY", "")
 	t.Setenv("HTTPS_PROXY", "")
 	t.Setenv("http_proxy", "")
 	t.Setenv("https_proxy", "")
+
+	oldProbe := doctorProbeAgyOAuth
+	doctorProbeAgyOAuth = func(string) oauthbridge.ProbeResult { return oauthbridge.ProbeResult{} }
+	t.Cleanup(func() { doctorProbeAgyOAuth = oldProbe })
 
 	shimDir := filepath.Join(home, ".local", "lib", "agentbox", "bin")
 	binDir := t.TempDir()
@@ -52,7 +59,7 @@ func setupDoctor(t *testing.T, cliVersion, imageReply string, imageMissing bool)
 		t.Fatal(err)
 	}
 
-	imageCase := fmt.Sprintf(`echo '{"io.agentbox.helper-protocol":"5","io.agentbox.claude-code.version":%q,"io.agentbox.codex.version":%q,"io.agentbox.grok.version":%q}'`, imageReply, imageReply, imageReply)
+	imageCase := fmt.Sprintf(`echo '{"io.agentbox.helper-protocol":"6","io.agentbox.claude-code.version":%q,"io.agentbox.codex.version":%q,"io.agentbox.grok.version":%q}'`, imageReply, imageReply, imageReply)
 	if imageMissing {
 		imageCase = `echo "Error: No such image: x" >&2; exit 1`
 	}
@@ -67,7 +74,7 @@ case "$1" in
     ;;
   run)
     for a in "$@"; do
-      [ "$a" = "--aux-protocol" ] && { echo 5; exit 0; }
+      [ "$a" = "--aux-protocol" ] && { echo 6; exit 0; }
       [ "$a" = "--home-list" ] && { echo '[]'; exit 0; }
     done
     echo "%s"
@@ -84,7 +91,7 @@ exit 0
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("compile native CLI fixture: %v: %s", err, out)
 	}
-	for _, name := range []string{"claude", "codex", "grok"} {
+	for _, name := range []string{"claude", "codex", "grok", "agy"} {
 		if err := os.Link(fixture, filepath.Join(binDir, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -99,6 +106,7 @@ func TestDoctorHealthy(t *testing.T) {
 	t.Setenv("AGENTBOX_CODEX_BASE_URL", "https://gw.example/v1")
 	t.Setenv("AGENTBOX_CODEX_API_KEY", "sk-test-codex")
 	t.Setenv("XAI_API_KEY", "sk-test-grok")
+	t.Setenv("GEMINI_API_KEY", "sk-test-agy")
 	aux := filepath.Join(os.Getenv("HOME"), ".config", "ccstatusline", "settings.json")
 	if err := os.MkdirAll(filepath.Dir(aux), 0o755); err != nil {
 		t.Fatal(err)
@@ -132,6 +140,9 @@ func TestDoctorHealthy(t *testing.T) {
 		"[ok]   credential source: env",
 		"Grok\n  [ok]   host " + hostCLI("grok"),
 
+		"Agy\n  [ok]   host " + hostCLI("agy"),
+		"[ok]   credential source: api-key",
+
 		"Files\n",
 		"[ok]   image helper compatible",
 	} {
@@ -142,7 +153,7 @@ func TestDoctorHealthy(t *testing.T) {
 	if strings.Contains(got, "[fail]") {
 		t.Errorf("unexpected failure:\n%s", got)
 	}
-	if strings.Contains(got, "sk-test-token") || strings.Contains(got, "sk-test-codex") || strings.Contains(got, "sk-test-grok") || strings.Contains(got, "gw.example") {
+	if strings.Contains(got, "sk-test-token") || strings.Contains(got, "sk-test-codex") || strings.Contains(got, "sk-test-grok") || strings.Contains(got, "sk-test-agy") || strings.Contains(got, "gw.example") {
 		t.Errorf("doctor leaked a credential value:\n%s", got)
 	}
 	// Summary is last, after a blank line, and lists counts without the
@@ -475,6 +486,133 @@ func TestDoctorGrokConfigParseFails(t *testing.T) {
 	}
 }
 
+func TestDoctorAgyBridge(t *testing.T) {
+	const key = "sk-agy-SECRET"
+	for _, tc := range []struct {
+		name     string
+		env      map[string]string
+		probe    oauthbridge.ProbeResult
+		settings string
+		want     []string
+		code     int
+	}{
+		{
+			name: "api-key",
+			env:  map[string]string{"GEMINI_API_KEY": key},
+			want: []string{
+				"Agy\n",
+				`[ok]   credential source: api-key (GEMINI_API_KEY set; modelProvider = "gemini" injected via --settings)`,
+				"absent (empty projection)",
+				`[info] approval default: permission = "full" writes toolPermission = "always-proceed" via --settings (verified with agy 1.5.19`,
+			},
+		},
+		{
+			name: "oauth keychain present",
+			probe: oauthbridge.ProbeResult{
+				Found:    true,
+				Source:   oauthbridge.SourceKeychain,
+				Location: "oauth-keychain (gemini/antigravity)",
+			},
+			settings: `{"model":"gemini-2.5-pro","other":"secret-setting-value"}`,
+			want: []string{
+				"[ok]   credential source: oauth-keychain (gemini/antigravity) (entry present)",
+				"[ok]   host Agy settings projects model",
+			},
+		},
+		{
+			name: "oauth file with loose perms warning",
+			probe: oauthbridge.ProbeResult{
+				Found:    true,
+				Source:   oauthbridge.SourceFile,
+				Location: "oauth-file (/home/user/.gemini/antigravity-cli/antigravity-oauth-token)",
+				Warnings: []string{"/home/user/.gemini/antigravity-cli/antigravity-oauth-token has mode 0644; restrict it with `chmod 600`"},
+			},
+			want: []string{
+				"[warn] /home/user/.gemini/antigravity-cli/antigravity-oauth-token has mode 0644; restrict it with `chmod 600`",
+				"[ok]   credential source: oauth-file (/home/user/.gemini/antigravity-cli/antigravity-oauth-token) (entry present)",
+			},
+		},
+		{
+			name: "oauth missing warns",
+			want: []string{
+				"[warn] credential source: oauth (no credential entry found)",
+			},
+		},
+		{
+			name: "oauth file error fails",
+			probe: oauthbridge.ProbeResult{
+				FileError: "oauth-file (/tmp/tok): /tmp/tok is a symlink; refusing to read credentials through it",
+			},
+			want: []string{
+				"[fail] agy auth: oauth-file (/tmp/tok): /tmp/tok is a symlink",
+			},
+			code: 1,
+		},
+		{
+			name:     "bad settings json fails without leaking",
+			env:      map[string]string{"GEMINI_API_KEY": key},
+			settings: `{"model": "secret-setting-value"`,
+			want: []string{
+				"[fail] agy settings: cannot parse",
+			},
+			code: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupDoctor(t, "2.0.5", "2.0.5", false)
+			doctorProbeAgyOAuth = func(string) oauthbridge.ProbeResult { return tc.probe }
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			if tc.settings != "" {
+				dir := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(tc.settings), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var out bytes.Buffer
+			if code := Run([]string{"doctor"}, &out, &out); code != tc.code {
+				t.Fatalf("doctor exit = %d, want %d:\n%s", code, tc.code, out.String())
+			}
+			got := out.String()
+			for _, want := range tc.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("doctor output missing %q:\n%s", want, got)
+				}
+			}
+			if strings.Contains(got, key) || strings.Contains(got, "secret-setting-value") {
+				t.Errorf("doctor leaked a secret value:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestDoctorAgyAPIKeyWithGatewayWarns(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GEMINI_API_KEY", "sk-agy-SECRET")
+	cfg := config.Default()
+	px := proxy.Default()
+	cfg.Proxy = &px
+	for _, enable := range []bool{false, true} {
+		cfg.Proxy.Gateway.Enable = enable
+		var out bytes.Buffer
+		d := &doctor{out: &out}
+		d.agyBridge(cfg)
+		got := out.String()
+		warned := strings.Contains(got, "[warn] GEMINI_API_KEY is withheld by the credential gateway")
+		if warned != enable {
+			t.Errorf("gateway enable = %v: warned = %v:\n%s", enable, warned, got)
+		}
+		if strings.Contains(got, "sk-agy-SECRET") {
+			t.Errorf("doctor leaked GEMINI_API_KEY:\n%s", got)
+		}
+	}
+}
+
 func TestDoctorCodexBridgeAbsentOnlyWarns(t *testing.T) {
 	setupDoctor(t, "2.0.5", "2.0.5", false)
 	var out bytes.Buffer
@@ -586,7 +724,7 @@ func TestInspectShowsContainer(t *testing.T) {
 	name := workspace.ContainerName(canonical, workspace.DefaultProfile)
 
 	dockerDir := t.TempDir()
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"5","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.image":"ghcr.io/keithcoredumped/agentbox-base:dev"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"6","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.image":"ghcr.io/keithcoredumped/agentbox-base:dev"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
 		name, id, id, canonical, cliHostHome(t), "homes/"+id+"/home")
 	stub := fmt.Sprintf(`#!/bin/sh
 if [ "$1" = info ] && [ "$3" = '{{json .SecurityOptions}}' ]; then echo '[]'; exit 0; fi

@@ -47,6 +47,8 @@ func TestLoadRejectsUnknownAndReserved(t *testing.T) {
 		{"[image]\ntagg = \"x\"\n", "unknown key image.tagg"},
 		{"[session.claude_settings]\nkeys = [\"env\"]\n", "reserved"},
 		{"[session.grok_config]\nkeys = [\"auth\"]\n", "reserved"},
+		{"[session.agy_settings]\nkeys = [\"sandbox\"]\n", "reserved"},
+		{"[session.agy_settings]\nkeys = [\"mcp.servers\"]\n", "reserved"},
 		{"[[session.files]]\nhost = \"relative\"\nguest = \"../escape\"\n", "must be absolute"},
 	} {
 		if err := os.WriteFile(path, []byte(tc.text), 0o600); err != nil {
@@ -120,5 +122,41 @@ func TestLoadDefersProxyValidation(t *testing.T) {
 	cfg, err := Load()
 	if err != nil || cfg.Proxy == nil || cfg.Proxy.Mode != "standalone" {
 		t.Fatalf("Load = %+v, %v", cfg.Proxy, err)
+	}
+}
+
+func TestAgyDefaults(t *testing.T) {
+	cfg := Default()
+	wantCmds := []string{"update", "install", "changelog", "help", "--help", "-h", "--version"}
+	if !reflect.DeepEqual(cfg.Routing.HostCommands["agy"], wantCmds) {
+		t.Fatalf("routing.host_commands.agy = %v, want %v", cfg.Routing.HostCommands["agy"], wantCmds)
+	}
+	wantSettings := []string{"model"}
+	if !reflect.DeepEqual(cfg.Session.AgySettings.Keys, wantSettings) {
+		t.Fatalf("session.agy_settings.keys = %v, want %v", cfg.Session.AgySettings.Keys, wantSettings)
+	}
+	has := func(list []string, target string) bool {
+		for _, v := range list {
+			if v == target {
+				return true
+			}
+		}
+		return false
+	}
+	for _, k := range []string{"GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"} {
+		if !has(cfg.Session.EnvPassthrough.Keys, k) {
+			t.Errorf("env_passthrough.keys missing %q", k)
+		}
+	}
+	if has(cfg.Session.EnvPassthrough.Keys, "GOOGLE_API_KEY") {
+		t.Error("env_passthrough.keys must not include GOOGLE_API_KEY")
+	}
+	if !has(cfg.Session.EnvPassthrough.Prefixes, "AGY_CLI_") {
+		t.Error("env_passthrough.prefixes missing AGY_CLI_")
+	}
+	for _, forbidden := range []string{"GOOGLE_", "AGY_"} {
+		if has(cfg.Session.EnvPassthrough.Prefixes, forbidden) {
+			t.Errorf("env_passthrough.prefixes must not include %q", forbidden)
+		}
 	}
 }

@@ -31,6 +31,8 @@
         exec/<exec-id>.pid
         exec/<exec-id>.claude-settings.json   Claude settings 投影(02 §8.3),会话结束删除
         exec/<exec-id>.grok-config.toml       Grok config 投影(02 §8.5),会话结束删除
+        exec/<exec-id>.agy-settings.json      Agy settings 投影(02 §8.7),会话结束删除
+        exec/<exec-id>.agy-oauth-token        Agy 会话期 OAuth 凭证(02 §8.7),会话结束删除
         exec/<exec-id>.files.json             附属配置文件清单(02 §8.4)
         files/                                附属配置文件快照
     proxy/                     仅宿主可见,不挂进 workspace
@@ -109,13 +111,13 @@ agentbox setup | uninstall | doctor | version | help
 
 配置无效时(第 3.2 节),`exec`、`grant apply`、`upgrade`、`reset`、`export`、`import` 以退出码 95 失败;`list`、`status`、`status --details`、`doctor`、`config`、`logs`、`stop`、`manage`、`unmanage` 报告错误但照常运行,保证用户能在配置损坏时排查与修复。
 
-`doctor` 至少检查:`config check` 的全部项目(proxy 的运行时检查见 Proxy 节)、每个已登记 workspace 的 `grant check` 项目、docker 可用、镜像存在、各容器工具层来源/退回警告/glibc 要求/影子安装(影子安装为 fail,不阻止会话)与包管理器配置来源、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需凭据环境变量是否存在(`ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`)、当前环境下的 Codex 凭据来源(`02` 第 8.1 节:报告 `env` 或 `host`;`host` 为 warning,因为 managed 会话会共用宿主 Codex 登录;只设置 `AGENTBOX_CODEX_BASE_URL` / `AGENTBOX_CODEX_API_KEY` 其中之一时 fail 并指出缺失的变量名;`host` 来源下检查所选 provider 可解析出合法 endpoint、`auth.json` 为可安全读取且受支持的 API-key schema;`env` 来源下不因 `auth.json` 缺失或不受支持而 fail)、Grok 所需凭据环境变量是否存在(`02` 第 8.5 节:当前 shell 无 `XAI_API_KEY` 时 warning,Claude-only 机器不因此 fail;设置了 `GROK_CONFIG` / `GROK_CONFIG_PATH` 时 warning,只列变量名;宿主 `~/.grok/config.toml` 可解析并列出投影键名,不含值;宿主 status line 配置可解析)、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被丢弃的键(只列键名)、宿主 `statusLine` 配置可解析、`[[session.files]]` 的必需宿主文件存在且可读、镜像 label 中 helper 协议与 CLI 要求一致（不启动容器探测）、workspace grant 各项(`02` 第 15.6 节,含生效审批默认 `full` / `ask`)、HOME 卷标签与 layout、旧容器 `legacy-shared-home`、active 容器 hostname 与推导值不一致(`stale-hostname`,warning,随下一次必要的换容器应用)、HOME 孤立目录(`list` 中的 `home only`)，以及 `docker volume prune --all` 风险(该警告只出现在 doctor 与 unmanage 确认中)。输出按节分组,节内为 `[ok]` / `[warn]` / `[fail]` 行,末尾给出计数摘要。检查不得输出 key、`auth.json` 原文、endpoint、对话内容或任何环境变量值。
+`doctor` 至少检查:`config check` 的全部项目(proxy 的运行时检查见 Proxy 节)、每个已登记 workspace 的 `grant check` 项目、docker 可用、镜像存在、各容器工具层来源/退回警告/glibc 要求/影子安装(影子安装为 fail,不阻止会话)与包管理器配置来源、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身、Claude 所需凭据环境变量是否存在(`ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`)、当前环境下的 Codex 凭据来源(`02` 第 8.1 节:报告 `env` 或 `host`;`host` 为 warning,因为 managed 会话会共用宿主 Codex 登录;只设置 `AGENTBOX_CODEX_BASE_URL` / `AGENTBOX_CODEX_API_KEY` 其中之一时 fail 并指出缺失的变量名;`host` 来源下检查所选 provider 可解析出合法 endpoint、`auth.json` 为可安全读取且受支持的 API-key schema;`env` 来源下不因 `auth.json` 缺失或不受支持而 fail)、Grok 所需凭据环境变量是否存在(`02` 第 8.5 节:当前 shell 无 `XAI_API_KEY` 时 warning,Claude-only 机器不因此 fail;设置了 `GROK_CONFIG` / `GROK_CONFIG_PATH` 时 warning,只列变量名;宿主 `~/.grok/config.toml` 可解析并列出投影键名,不含值;宿主 status line 配置可解析)、Agy 段落(`02` 第 8.7 节:宿主安装与版本、工具层可用性、认证来源 `api-key` 或 `oauth` 与宿主凭证条目是否存在——只做存在性探测、不读取值也不触发钥匙串弹框、宿主 `~/.gemini/antigravity-cli/settings.json` 可解析性与投影键名、审批设置键 `toolPermission` 是否受支持)、是否存在因指向 loopback 而不会转发的代理变量(`03` 第 2.2 节,warning,只列变量名)、宿主 Claude settings 可解析且列出被丢弃的键(只列键名)、宿主 `statusLine` 配置可解析、`[[session.files]]` 的必需宿主文件存在且可读、镜像 label 中 helper 协议与 CLI 要求一致（不启动容器探测）、workspace grant 各项(`02` 第 15.6 节,含生效审批默认 `full` / `ask`)、HOME 卷标签与 layout、旧容器 `legacy-shared-home`、active 容器 hostname 与推导值不一致(`stale-hostname`,warning,随下一次必要的换容器应用)、HOME 孤立目录(`list` 中的 `home only`)，以及 `docker volume prune --all` 风险(该警告只出现在 doctor 与 unmanage 确认中)。输出按节分组,节内为 `[ok]` / `[warn]` / `[fail]` 行,末尾给出计数摘要。检查不得输出 key、OAuth 凭证值、`auth.json` 原文、endpoint、对话内容或任何环境变量值。
 
 第一阶段只实现实际需要的子集。未来可增加 `profile`。grant 文件(`02` 第 15 节)用与 config 相同的动词 `grant path|show|edit|check|apply` 维护(第 3.2.1 节);`status --details` 显示 grant 文件路径与生效摘要、文件中的 `permission` 与生效审批默认(`02` 第 8.6 节),以及 HOME 卷名、子路径与布局;`list` 的 NOTE 与 status 的待处理原因包含 image、grant 与 HOME(`stale-grant` / `grant-error` / `legacy-shared-home` / `home-error`)。改 `permission` 不会变成 `stale-grant`。旧的 `agentbox-home-<profile>` 数据不迁移;旧容器换新后旧历史不会出现在新容器,旧卷由 `uninstall` 单独确认后删除,或按计划文档第 5 节显式清理。`export [PATH|--id ID]` 输出单个 workspace 的 tar(HOME、grant 与原路径和 ID),要求容器已停止;`export --all` 输出整个 HOME 卷及全部 grant。`import` 只导入到原路径,归档路径与本机规范化路径不符时拒绝;目标未登记时一并登记;已有 HOME 时拒绝,`--replace` 经 y/N 确认后整份替换,要求容器已停止且没有活动会话,不合并;多条目归档(来自 `export --all`)遇到 ID 冲突时拒绝。孤立 HOME 用 `unmanage --id ID` 删除。
 
 ### 3.1 manage
 
-`manage` 只登记 workspace 并生成 grant 模板,不创建容器;模板内容、已存在文件的警告与摘要见 `02` 第 15.1 节。容器在首次 claude/codex/grok 或 `agentbox exec` 调用时创建;在终端中 `manage` 会询问 `Create the container now? [y/N]`(默认 N,非交互时不询问)。首次创建时自动拉取缺失的 base 镜像,进度写到 stderr(`agentbox: creating container ...`、`agentbox: pulling ... (not present locally)`、`agentbox: applying grant ...`、`agentbox: container ready (Ns)`);启动已停止的容器时只输出 `agentbox: starting container NAME`。
+`manage` 只登记 workspace 并生成 grant 模板,不创建容器;模板内容、已存在文件的警告与摘要见 `02` 第 15.1 节。容器在首次 claude/codex/grok/agy 或 `agentbox exec` 调用时创建;在终端中 `manage` 会询问 `Create the container now? [y/N]`(默认 N,非交互时不询问)。首次创建时自动拉取缺失的 base 镜像,进度写到 stderr(`agentbox: creating container ...`、`agentbox: pulling ... (not present locally)`、`agentbox: applying grant ...`、`agentbox: container ready (Ns)`);启动已停止的容器时只输出 `agentbox: starting container NAME`。
 
 ### 3.2 config
 
@@ -141,7 +143,7 @@ agentbox setup | uninstall | doctor | version | help
 * 文件存在但不可读或 TOML 语法错误;
 * 未知键(`MetaData.Undecoded()` 非空),报告键路径与行号;
 * 值类型错误;
-* `[session.claude_settings] keys`、`[session.codex_config] keys`、`[session.grok_config] keys` 含保留键(`02` 第 8.1、8.3、8.5 节;Grok 含精确键 `ui.permission_mode`);
+* `[session.claude_settings] keys`、`[session.codex_config] keys`、`[session.grok_config] keys`、`[session.agy_settings] keys` 含保留键(`02` 第 8.1、8.3、8.5、8.7 节;Grok 含精确键 `ui.permission_mode`);
 * `[session.env_passthrough]` 的 `keys` 或 `prefixes` 为空字符串;
 * `[[session.files]]`:`host` 非绝对且非 `~` 开头、`guest` 非相对路径或含 `..` 逃逸、同一 `guest` 重复;
 * `[image] tag` 为空。
@@ -175,7 +177,7 @@ agentbox logs --proxy [-f]       proxy sidecar 与 keeper 日志,不与上述选
 ```
 
 * 读取包括轮转出的旧文件;
-* 修复建议由 `errorCategory`、错误类型与提示 code 映射得出,不做自由推断。例如:配置错误 → 指出文件与 `agentbox config check`;grant 错误 → 指出 grant 文件与 `agentbox grant check`;docker/provisioning → `agentbox doctor`;`stale-grant` → `agentbox grant apply`;
+* 修复建议由 `errorCategory`、错误类型与提示 code 映射得出,不做自由推断。例如:配置错误 → 指出文件与 `agentbox config check`;grant 错误 → 指出 grant 文件与 `agentbox grant check`;`agy` OAuth 凭据/配置错误 → 提示宿主登录、`GEMINI_API_KEY` 或 `agentbox doctor`;docker/provisioning → `agentbox doctor`;`stale-grant` → `agentbox grant apply`;`aux-protocol` → `agentbox upgrade`;
 * passthrough 记录显示 `reason` 与 cwd,回答"为什么这次没进容器"(例如 AionUI 的 cwd 不在 managed root 内)。完全没有记录说明 shim 未被调用,由 `doctor` 检查 PATH;
 * 输出遵循第 5 节隐私规则,不展示日志未记录的内容。
 
@@ -216,16 +218,17 @@ agentbox logs --proxy [-f]       proxy sidecar 与 keeper 日志,不与上述选
 * `gatewayEnv`(可选)只列出网关替换的凭据/endpoint 名字,不记真实值、token 或 URL;详见 [06](06-network-proxy.md);
 * `droppedEnv`(可选,managed session)列出因指向 loopback 或 workspace 已走 TUN 而未转发的代理变量名(`03` 第 2.2 节),只记名字,不记值;为空时省略;
 * `codexCredentialSource`(managed Codex session)记录本次生效的 Codex 凭据来源 `env` 或 `host`(`02` 第 8.1 节),只记来源名,不记 endpoint 或 key;凭据来源解析失败而拒绝的会话(`event: "reject"`)不写该字段;
-* `configSkipped`(可选)列出因调用者自带 `--settings` 而未应用的 Claude 投影键名,不含值;为空时省略。此时 8.6 节的 `permissions` 也不写入。Grok 不让位,被丢弃的 overlay 变量只以提示记录;
+* `agyCredentialSource`(managed Agy session)记录本次生效的 Agy 凭据来源 `api-key`、`oauth-keychain`、`oauth-secret-service` 或 `oauth-file`(`02` 第 8.7 节),只记来源名,不含 token 或载荷;凭据解析失败而拒绝的会话不写该字段;
+* `configSkipped`(可选)列出因调用者自带 `--settings` 而未应用的 Claude 或 Agy 投影键名,不含值;为空时省略。此时 8.6 节的审批默认(及 Agy `api-key` 模式的 `modelProvider`)也不写入。Grok 不让位,被丢弃的 overlay 变量只以提示记录;
 * `permission`(managed session)为本次写入的审批默认 `full` 或 `ask`;`permissionSource` 为 `default`(文件省略或缺失)或 `workspace`(文件显式给出)。二者都不是秘密,可以直接记;为空时省略;
 * `execId` 在所有事件中都存在,包括 `reject` 与 `passthrough`,使终端输出的 id 可在日志中查到;
-* `error`(可选)为失败原因的脱敏文本,截断至整行不超过 4 KB;为空时省略。宿主文件(Agentbox `config.toml`、grant、Claude settings、Codex config)的解析错误只记路径与行列位置,不记解析库给出的原文片段;
-* `notices`(可选)为提示列表,每项 `{"code": "...", "message": "..."}`(`03` 第 6 节),只含名字与路径,不含值;为空时省略。取代原 `configWarnings` 字段:保留键已改为配置错误,其余原 `configWarnings` 条目改记为提示;
+* `error`(可选)为失败原因的脱敏文本,截断至整行不超过 4 KB;为空时省略。宿主文件(Agentbox `config.toml`、grant、Claude settings、Codex config、Grok config、Agy settings)的解析错误只记路径与行列位置,不记解析库给出的原文片段;
+* `notices`(可选)为提示列表,每项 `{"code": "...", "message": "..."}`(`03` 第 6 节,含 `agy-settings-skipped`、`agy-arg-unsupported` 等),只含名字与路径,不含值;为空时省略。取代原 `configWarnings` 字段:保留键已改为配置错误,其余原 `configWarnings` 条目改记为提示;
 * `optionalMissing`(可选)列出按设计未投递的 `optional` 附属文件条目的 `guest` 路径,便于排查"为什么某个配置没进容器";为空时省略。
 
 ## 5. 隐私
 
-默认绝不记录:prompt、模型输出、stdout、stderr、源码、API key、任意环境变量、完整 argv 值。
+默认绝不记录:prompt、模型输出、stdout、stderr、源码、API key、OAuth 凭证值(access token、refresh token 及完整载荷)、任意环境变量、完整 argv 值。OAuth 凭证值绝不出现在日志、错误信息、提示或 `doctor` 输出中。
 
 `claude -p "<prompt>"` 的 prompt 直接出现在 argv 中,因此 argv 记录采用 **白名单制**:只有白名单中 flag 的值被保留(如 `--output-format`、`--input-format`、`--model`),其他 flag 的值一律记为 `<redacted>`,位置参数记为 `<arg>`。可选记录 argv 的 sha256。
 

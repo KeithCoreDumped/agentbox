@@ -91,6 +91,75 @@ func TestIdentityEnvNeverForwardedEvenWhenWhitelisted(t *testing.T) {
 	}
 }
 
+func TestAgyEnvPassthroughAndNever(t *testing.T) {
+	// Default config forwards GEMINI_API_KEY, GOOGLE_GEMINI_BASE_URL, and AGY_CLI_*,
+	// while blocking AGY_CLI_FORCE_FILE_TOKEN_STORAGE and AGY_CLI_DISABLE_AUTO_UPDATE
+	// from caller env (only extraEnv injected by Agentbox sets them).
+	env := []string{
+		"GEMINI_API_KEY=gm-secret",
+		"GOOGLE_GEMINI_BASE_URL=https://gemini.example",
+		"AGY_CLI_THEME=dark",
+		"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=0",
+		"AGY_CLI_DISABLE_AUTO_UPDATE=0",
+		"AGY_ACCOUNT=alice@example.com",
+		"AGY_ADC_AUTH=1",
+		"GOOGLE_APPLICATION_CREDENTIALS=/tmp/adc.json",
+		"GOOGLE_GENAI_USE_VERTEXAI=true",
+		"GOOGLE_API_KEY=should-not-pass",
+		"AGY_OTHER=should-not-pass",
+		"ANTIGRAVITY_TOKEN=secret",
+		"AGY_LLM_GATEWAY_URL=https://gw.example",
+	}
+	got := passthroughEnv(env, testWhitelist())
+	want := []string{
+		"AGY_CLI_THEME=dark",
+		"GEMINI_API_KEY=gm-secret",
+		"GOOGLE_GEMINI_BASE_URL=https://gemini.example",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("passthroughEnv(default) = %v, want %v", got, want)
+	}
+
+	// Even when explicitly whitelisted via keys and prefixes, all new envNever keys
+	// and ANTIGRAVITY_* / AGY_LLM_GATEWAY_* prefixes remain blocked.
+	explicitWL := config.EnvPassthrough{
+		Keys: []string{
+			"AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+			"AGY_CLI_DISABLE_AUTO_UPDATE",
+			"AGY_ACCOUNT",
+			"AGY_ADC_AUTH",
+			"GOOGLE_APPLICATION_CREDENTIALS",
+			"GOOGLE_GENAI_USE_VERTEXAI",
+			"TERM",
+		},
+		Prefixes: []string{
+			"ANTIGRAVITY_",
+			"AGY_LLM_GATEWAY_",
+			"AGENTBOX_",
+		},
+	}
+	blockedEnv := []string{
+		"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1",
+		"AGY_CLI_DISABLE_AUTO_UPDATE=1",
+		"AGY_ACCOUNT=alice",
+		"AGY_ADC_AUTH=1",
+		"GOOGLE_APPLICATION_CREDENTIALS=/etc/creds.json",
+		"GOOGLE_GENAI_USE_VERTEXAI=1",
+		"ANTIGRAVITY_SESSION=abc",
+		"ANTIGRAVITY_HTTP_PROXY=http://127.0.0.1:8080",
+		"AGY_LLM_GATEWAY_KEY=k",
+		"AGY_LLM_GATEWAY_HTTP_PROXY=http://127.0.0.1:8080",
+		"AGENTBOX_HTTP_PROXY=http://127.0.0.1:8080",
+		"TERM=xterm",
+	}
+	if got := passthroughEnv(blockedEnv, explicitWL); strings.Join(got, ",") != "TERM=xterm" {
+		t.Fatalf("passthroughEnv(explicit) = %v, want only TERM=xterm", got)
+	}
+	if dropped := DroppedLoopbackProxies(blockedEnv, explicitWL); len(dropped) != 0 {
+		t.Fatalf("DroppedLoopbackProxies reported envNever vars: %v", dropped)
+	}
+}
+
 func TestLoopbackProxyWithheld(t *testing.T) {
 	env := []string{
 		"http_proxy=http://127.0.0.1:7890",

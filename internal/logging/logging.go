@@ -53,7 +53,8 @@ type Event struct {
 	ErrorCategory         *string  `json:"errorCategory"`                   // agentbox|docker|provisioning|cli|null
 	DroppedEnv            []string `json:"droppedEnv,omitempty"`            // names of loopback proxy vars withheld; never values
 	CodexCredentialSource string   `json:"codexCredentialSource,omitempty"` // env|host; never the endpoint or key
-	ConfigSkipped         []string `json:"configSkipped,omitempty"`         // Claude settings keys not applied (caller --settings won); names only
+	AgyCredentialSource   string   `json:"agyCredentialSource,omitempty"`   // api-key|oauth-keychain|oauth-secret-service|oauth-file; never secret values
+	ConfigSkipped         []string `json:"configSkipped,omitempty"`         // CLI settings keys not applied (caller --settings won); names only
 	Permission            string   `json:"permission,omitempty"`            // full|ask approval default for managed sessions
 	PermissionSource      string   `json:"permissionSource,omitempty"`      // default|workspace
 	Error                 string   `json:"error,omitempty"`

@@ -263,6 +263,10 @@ func reapExec(containerID, dir, execID string) {
 	if err != nil {
 		return
 	}
+	// Read manifest before removing <execID>.* so we know if ephemeral
+	// credentials need residual cleanup after the session is killed.
+	manifest, _ := auxfiles.ReadManifest(filepath.Join(dir, auxfiles.ManifestName(execID)))
+
 	// Proxy grants are keyed by the container name at session time.
 	if c, err := reaperTarget(containerID); err == nil {
 		proxy.NewStore(paths.ProxyDir()).Revoke(c.Name, execID)
@@ -280,6 +284,30 @@ func reapExec(containerID, dir, execID string) {
 		}
 	}
 	auxfiles.CleanupSnapshot(filepath.Dir(dir), execID)
+	if len(manifest.CleanupPaths) > 0 && manifest.CleanupCLI != "" {
+		_ = CleanupResidualExec(containerID, manifest.CleanupCLI, manifest.CleanupPaths)
+	}
+}
+
+// CleanupResidualExec asks the in-container agentbox-exec wrapper to remove
+// ephemeral guestPaths under $HOME if no live session of cli remains.
+// Best-effort, bounded by killExecTimeout.
+func CleanupResidualExec(nameOrID, cli string, guestPaths []string) error {
+	if cli == "" || len(guestPaths) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), killExecTimeout)
+	defer cancel()
+	args := make([]string, 0, 5+len(guestPaths))
+	args = append(args, "exec", nameOrID, GuestExecBin, "--cleanup-residual", cli)
+	args = append(args, guestPaths...)
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, dockerBin, args...)
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return dockerError(err, stderr.String())
+	}
+	return nil
 }
 
 // KillExec asks the in-container agentbox-exec wrapper to terminate the

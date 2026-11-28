@@ -48,18 +48,19 @@ docker exec
 ```toml
 [session.env_passthrough]
 keys = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
+        "GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL",
         "NO_COLOR", "TERM", "LANG", "LC_ALL", "http_proxy", "https_proxy", "no_proxy",
         "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]
-prefixes = ["ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_", "GROK_", "XAI_"]
+prefixes = ["ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_", "GROK_", "XAI_", "AGY_CLI_"]
 ```
 
-Grok 的 key 与 endpoint(`XAI_API_KEY`、`GROK_XAI_API_BASE_URL` 等)与 Claude 的 `ANTHROPIC_*` 一样经前缀转发(`02` 第 8.5 节)。
+Grok 的 key 与 endpoint(`XAI_API_KEY`、`GROK_XAI_API_BASE_URL` 等)与 Claude 的 `ANTHROPIC_*` 一样经前缀转发(`02` 第 8.5 节)。Agy 的 API key 与可选端点(`GEMINI_API_KEY`、`GOOGLE_GEMINI_BASE_URL`)经显式 `keys` 转发,界面类开关经 `AGY_CLI_` 前缀转发(`02` 第 8.7 节),不放行 `GOOGLE_` 或 `AGY_` 前缀。
 
 环境变量只是三类透传项目之一,CLI 配置键与附属配置文件见 `02` 第 8 节。
 
-不转发:`PATH`、`HOME`、`USER`、`LOGNAME`、`AGENTBOX_*`、`NODE_OPTIONS`、`SHELL`、指向 loopback 的代理变量(见 2.2)、其他未列出的变量。`HOME`、`USER` 在容器 create 时已固化,不可由会话环境覆盖。转发的值不进日志。
+不转发(`envNever` / `envNeverPrefixes`):`PATH`、`HOME`、`USER`、`LOGNAME`、`NODE_OPTIONS`、`SHELL`、指向 loopback 的代理变量(见 2.2)、前缀 `AGENTBOX_` / `ANTIGRAVITY_` / `AGY_LLM_GATEWAY_`、其他未列出的变量。`HOME`、`USER` 在容器 create 时已固化,不可由会话环境覆盖。转发的值不进日志。
 
-`CODEX_HOME`、`CODEX_API_KEY`、`CODEX_ACCESS_TOKEN` 即使被 `CODEX_` 前缀命中也必须拒绝转发;`CLAUDE_CONFIG_DIR` 即使被 `CLAUDE_` 前缀命中也必须拒绝转发。`GROK_HOME`、`GROK_CONFIG`、`GROK_CONFIG_PATH`、`GROK_AUTH_PROVIDER_COMMAND`、`GROK_LOG_FILE` 即使被 `GROK_` 前缀命中也必须拒绝转发。`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 与 `GROK_HOME` / `GROK_CONFIG_PATH` / `GROK_LOG_FILE` / `GROK_AUTH_PROVIDER_COMMAND` 会把宿主路径或宿主命令错误带入 Linux 容器(宿主 Claude settings 由 `02` 第 8.3 节投影,宿主 Grok config 由 `02` 第 8.5 节投影,不靠这些变量);`GROK_CONFIG` 是调用者 overlay,managed 会话不支持;`CODEX_API_KEY` / `CODEX_ACCESS_TOKEN` 会绕过单一凭据桥。`AGENTBOX_CODEX_BASE_URL` 与 `AGENTBOX_CODEX_API_KEY` 是 Codex 配置桥的可选输入(`02` 第 8.1 节凭据来源),由 shim 消费,不作为普通 passthrough 变量进入容器。
+`CODEX_HOME`、`CODEX_API_KEY`、`CODEX_ACCESS_TOKEN` 即使被 `CODEX_` 前缀命中也必须拒绝转发;`CLAUDE_CONFIG_DIR` 即使被 `CLAUDE_` 前缀命中也必须拒绝转发;`GROK_HOME`、`GROK_CONFIG`、`GROK_CONFIG_PATH`、`GROK_AUTH_PROVIDER_COMMAND`、`GROK_LOG_FILE` 即使被 `GROK_` 前缀命中也必须拒绝转发;`AGY_CLI_FORCE_FILE_TOKEN_STORAGE`、`AGY_CLI_DISABLE_AUTO_UPDATE`、`AGY_ACCOUNT`、`AGY_ADC_AUTH`、`GOOGLE_APPLICATION_CREDENTIALS`、`GOOGLE_GENAI_USE_VERTEXAI`,以及前缀 `ANTIGRAVITY_`(宿主路径与控制通道)和 `AGY_LLM_GATEWAY_`(企业模型网关)即使被前缀或手工白名单命中也必须拒绝转发。其中 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 与 `AGY_CLI_DISABLE_AUTO_UPDATE=true` 由 Agentbox 在 `agy` 会话中固定注入,不转发调用者值。`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 与 `GROK_HOME` / `GROK_CONFIG_PATH` / `GROK_LOG_FILE` / `GROK_AUTH_PROVIDER_COMMAND` 会把宿主路径或宿主命令错误带入 Linux 容器(宿主 Claude settings 由 `02` 第 8.3 节投影,宿主 Grok config 由 `02` 第 8.5 节投影,不靠这些变量);`GROK_CONFIG` 是调用者 overlay,managed 会话不支持;`CODEX_API_KEY` / `CODEX_ACCESS_TOKEN` 会绕过单一凭据桥。`AGENTBOX_CODEX_BASE_URL` 与 `AGENTBOX_CODEX_API_KEY` 是 Codex 配置桥的可选输入(`02` 第 8.1 节凭据来源),由 shim 消费,不作为普通 passthrough 变量进入容器。
 
 代理 workspace 不转发任何 `*_proxy` 变量(大小写不敏感,包括 NO_PROXY)。active gateway 开启时,已知 API key 与 endpoint 经宿主登记替换为会话 token/网关地址,`gatewayEnv` 只记录被替换的名字。详见 [06](06-network-proxy.md)。
 
@@ -195,6 +196,8 @@ details: agentbox logs a1b2c3d4
 | `grok-key-unsupported` | 宿主 Grok 白名单键的值类型不受支持(`02` 第 8.5 节) |
 | `grok-arg-unsupported` | 调用者 argv 含 managed 会话不支持的 Grok 模式(`--leader` / `--leader-socket`、`agent serve` / `headless` / `leader`);只提示,不拦截(`02` 第 8.5 节) |
 | `grok-overlay-dropped` | 调用者设置了 `GROK_CONFIG` / `GROK_CONFIG_PATH`;managed 会话不支持 overlay,未转发,投影照常安装(`02` 第 8.5 节) |
+| `agy-settings-skipped` | 调用者自带 `--settings`,Agy 投影整份让位,不写入审批默认与 `api-key` 模式的 `modelProvider`(`02` 第 8.6、8.7 节) |
+| `agy-arg-unsupported` | 调用者 argv 含容器内不支持的 Agy 模式(`remote-control`、`mic-serve`、`--remote-control`、`--remote-agent`);只提示,不拦截(`02` 第 8.7 节) |
 | `package-config-fallback` | 宿主 uv/pip/conda 配置源无法读取或解析,保留上一次生成的文件或忽略宿主设置;doctor 对该源报 error |
 | `uv-cache-unavailable` | 已授权 uv 共享缓存不可用，附失败原因；运行 doctor，恢复依赖或宿主缓存后下次 managed 调用重挂。旧视图卸载后会话继续，uv 访问缓存报错；若无法卸载或无法取得锁且旧挂载仍在，拒绝本次 managed 调用，避免沿用旧视图 |
 | `uv-link-unavailable` | 已授权 uv 的宿主代办或容器 listener 不可用，附失败原因并建议 doctor；非 uv 会话继续，uv 拒绝执行。下一次 managed 调用尝试恢复代办并重新检查 listener |
