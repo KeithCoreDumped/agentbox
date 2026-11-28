@@ -31,7 +31,7 @@ import (
 const GuestRoot = "/opt/agentbox/tools"
 const GuestBin = "/run/agentbox/tools/bin"
 
-var Names = []string{"claude", "codex", "grok", "ccstatusline", "uv", "gh"}
+var Names = []string{"claude", "codex", "grok", "agy", "ccstatusline", "uv", "gh"}
 
 type Source struct {
 	Name        string            `json:"name"`
@@ -599,7 +599,7 @@ func Refresh(runDir string, o Options) (map[string]Entry, error) {
 	}
 	defer lock()
 	// Preserve conda, which is managed by pkgcfg in the same RunDir.
-	for _, command := range []string{"claude", "codex", "grok", "ccstatusline", "uv", "uvx", "gh"} {
+	for _, command := range []string{"claude", "codex", "grok", "agy", "ccstatusline", "uv", "uvx", "gh"} {
 		dst := filepath.Join("tools", "bin", command)
 		target := commands[command]
 		if target == "" {

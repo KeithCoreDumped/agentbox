@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
+	"github.com/KeithCoreDumped/agentbox/internal/agybridge"
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/claudebridge"
 	"github.com/KeithCoreDumped/agentbox/internal/codexbridge"
@@ -45,7 +46,11 @@ const (
 )
 
 // managedCLIs are the CLIs agentbox can shim (design 00 §1).
-var managedCLIs = []string{"claude", "codex", "grok"}
+var managedCLIs = []string{"claude", "codex", "grok", "agy"}
+
+// doctorProbeAgyOAuth probes host agy OAuth credential presence without
+// reading secret values; tests replace it.
+var doctorProbeAgyOAuth = agybridge.ProbeOAuth
 
 // doctor accumulates check results; any failure sets the exit code.
 // Output is grouped under section headings; empty sections are omitted.
@@ -251,6 +256,10 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	d.begin("Grok")
 	d.hostCLI("grok", hostPath["grok"], imagePresent, cfg.Image.Ref())
 	d.grokBridge(cfg)
+
+	d.begin("Agy")
+	d.hostCLI("agy", hostPath["agy"], imagePresent, cfg.Image.Ref())
+	d.agyBridge(cfg)
 
 	d.toolLayer(cfg)
 
@@ -485,6 +494,69 @@ func (d *doctor) grokBridge(cfg config.Config) {
 	} else {
 		d.ok("host Grok config projects %s", strings.Join(projected, ", "))
 	}
+}
+
+// agyBridge checks the Antigravity CLI (agy) auth mode, host OAuth presence
+// (without reading secret values), host settings.json projection, and approval
+// default support. Values are never printed.
+func (d *doctor) agyBridge(cfg config.Config) {
+	home, _ := os.UserHomeDir()
+	switch agybridge.AuthMode(os.Getenv) {
+	case agybridge.AuthAPIKey:
+		d.ok("credential source: %s (%s set; %s = %q injected via --settings)",
+			agybridge.AuthAPIKey, agybridge.APIKeyEnv, agybridge.ModelProviderKey, agybridge.ModelProviderGemini)
+		if cfg.Proxy != nil && cfg.Proxy.Gateway.Enable {
+			d.warn("%s is withheld by the credential gateway: agy in workspaces with network = \"proxy\" fails with exit 95; unset %s to use the host OAuth sign-in there",
+				agybridge.APIKeyEnv, agybridge.APIKeyEnv)
+		}
+	default:
+		res := doctorProbeAgyOAuth(home)
+		if res.KeyringError != "" {
+			d.warn("agy keyring: %s", res.KeyringError)
+		}
+		if res.Found {
+			for _, w := range res.Warnings {
+				d.warn("%s", w)
+			}
+			loc := res.Location
+			if loc == "" {
+				loc = res.Source
+			}
+			d.ok("credential source: %s (entry present)", loc)
+		} else if res.FileError != "" {
+			d.fail("agy auth: %s", res.FileError)
+		} else {
+			d.warn("credential source: %s (no credential entry found); sign in on the host with `agy` or set GEMINI_API_KEY", agybridge.AuthOAuth)
+		}
+	}
+
+	settingsPath := agybridge.HostSettingsPath(home)
+	if _, err := os.Stat(settingsPath); errors.Is(err, fs.ErrNotExist) {
+		d.ok("host Agy settings %s absent (empty projection)", settingsPath)
+	} else {
+		proj, warnings, err := agybridge.Project(settingsPath, cfg.Session.AgySettings.Keys)
+		if err != nil {
+			d.fail("agy settings: %v", err)
+		} else {
+			for _, w := range warnings {
+				d.warn("%s", w)
+			}
+			if len(proj) == 0 {
+				d.ok("host Agy settings: no whitelisted keys present")
+			} else {
+				names := make([]string, 0, len(proj))
+				for k := range proj {
+					names = append(names, k)
+				}
+				sort.Strings(names)
+				d.ok("host Agy settings projects %s", strings.Join(names, ", "))
+			}
+		}
+	}
+
+	// Not probed: the key's effect was verified against agy 1.5.19 only.
+	d.info("approval default: permission = \"full\" writes %s = %q via --settings (verified with agy 1.5.19; \"ask\" omits it)",
+		agybridge.ApprovalKey, agybridge.ApprovalAlwaysProceed)
 }
 
 // auxProtocol compares the complete helper contract using image labels.

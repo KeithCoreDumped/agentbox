@@ -128,7 +128,9 @@ func TestSnapshotsStayIsolatedAcrossExecs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		Install(manifest, SnapshotDir(runDir, step.id), step.home, func(w string) { t.Error(w) })
+		if _, err := Install(manifest, filepath.Join(runDir, paths.GuestExecDirName), SnapshotDir(runDir, step.id), step.home, func(w string) { t.Error(w) }); err != nil {
+			t.Fatal(err)
+		}
 		got, err := os.ReadFile(filepath.Join(step.home, "config.json"))
 		if err != nil || string(got) != step.value {
 			t.Fatalf("%s installed %q, %v; want %q", step.id, got, err, step.value)
@@ -187,7 +189,9 @@ func TestInstallFollowsHomeDirectorySymlink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	Install(manifest, SnapshotDir(runDir, "e1"), home, func(w string) { t.Error(w) })
+	if _, err := Install(manifest, filepath.Join(runDir, paths.GuestExecDirName), SnapshotDir(runDir, "e1"), home, func(w string) { t.Error(w) }); err != nil {
+		t.Fatal(err)
+	}
 	if got, err := os.ReadFile(filepath.Join(outside, "config.json")); err != nil || string(got) != "expected" {
 		t.Fatalf("symlink target = %q, %v", got, err)
 	}
@@ -217,7 +221,9 @@ func TestManifestRoundTripAndInstall(t *testing.T) {
 
 	home := t.TempDir()
 	var warns []string
-	Install(manifest, srcDir, home, func(w string) { warns = append(warns, w) })
+	if _, err := Install(manifest, filepath.Join(runDir, paths.GuestExecDirName), srcDir, home, func(w string) { warns = append(warns, w) }); err != nil {
+		t.Fatal(err)
+	}
 	if len(warns) != 0 {
 		t.Fatalf("warnings = %v", warns)
 	}
@@ -236,8 +242,10 @@ func TestWriteManifestEmptyIsNoop(t *testing.T) {
 
 func TestInstallNoManifestIsNoop(t *testing.T) {
 	var warns []string
-	Install(filepath.Join(t.TempDir(), "none.files.json"), t.TempDir(), t.TempDir(),
-		func(w string) { warns = append(warns, w) })
+	if _, err := Install(filepath.Join(t.TempDir(), "none.files.json"), t.TempDir(), t.TempDir(), t.TempDir(),
+		func(w string) { warns = append(warns, w) }); err != nil {
+		t.Fatal(err)
+	}
 	if len(warns) != 0 {
 		t.Fatalf("warnings = %v", warns)
 	}
@@ -250,8 +258,10 @@ func TestInstallSkipsUnsafeGuest(t *testing.T) {
 		t.Fatal(err)
 	}
 	var warns []string
-	Install(manifest, filepath.Join(runDir, paths.GuestFilesDirName), t.TempDir(),
-		func(w string) { warns = append(warns, w) })
+	if _, err := Install(manifest, filepath.Join(runDir, paths.GuestExecDirName), filepath.Join(runDir, paths.GuestFilesDirName), t.TempDir(),
+		func(w string) { warns = append(warns, w) }); err != nil {
+		t.Fatal(err)
+	}
 	if len(warns) != 1 || !strings.Contains(warns[0], "unsafe") {
 		t.Fatalf("warnings = %v", warns)
 	}
@@ -269,8 +279,10 @@ func TestInstallRemovesDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	var warns []string
-	Install(manifest, filepath.Join(runDir, paths.GuestFilesDirName), home,
-		func(w string) { warns = append(warns, w) })
+	if _, err := Install(manifest, filepath.Join(runDir, paths.GuestExecDirName), filepath.Join(runDir, paths.GuestFilesDirName), home,
+		func(w string) { warns = append(warns, w) }); err != nil {
+		t.Fatal(err)
+	}
 	if len(warns) != 0 {
 		t.Fatalf("warnings = %v", warns)
 	}
@@ -286,7 +298,9 @@ func TestInstallRejectsUnknownVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	var warns []string
-	Install(p, dir, t.TempDir(), func(w string) { warns = append(warns, w) })
+	if _, err := Install(p, dir, dir, t.TempDir(), func(w string) { warns = append(warns, w) }); err != nil {
+		t.Fatal(err)
+	}
 	if len(warns) != 1 || !strings.Contains(warns[0], "protocol 99") {
 		t.Fatalf("warnings = %v", warns)
 	}
@@ -301,5 +315,239 @@ func TestProtocolCache(t *testing.T) {
 	v, ok := CachedProtocol(dir)
 	if !ok || v != ProtocolVersion {
 		t.Fatalf("CachedProtocol = %d, %v", v, ok)
+	}
+}
+
+func TestValidExecFileName(t *testing.T) {
+	for _, ok := range []string{"e1.agy-oauth-token", "foo", ".hidden"} {
+		if !ValidExecFileName(ok) {
+			t.Errorf("ValidExecFileName(%q) = false", ok)
+		}
+	}
+	for _, bad := range []string{"", ".", "..", "a/b", `a\b`, "../x", "/abs"} {
+		if ValidExecFileName(bad) {
+			t.Errorf("ValidExecFileName(%q) = true", bad)
+		}
+	}
+}
+
+func TestWriteManifestSpecAndReadManifest(t *testing.T) {
+	runDir := t.TempDir()
+	if p, err := WriteManifestSpec(runDir, "empty", Manifest{}); err != nil || p != "" {
+		t.Fatalf("empty WriteManifestSpec = %q, %v", p, err)
+	}
+	spec := Manifest{
+		Install:      []string{"b.json", "a.json"},
+		Remove:       []string{"z.json", "y.json"},
+		Required:     []RequiredFile{{Source: "e1.token", Guest: ".gemini/antigravity-cli/antigravity-oauth-token"}},
+		CleanupCLI:   "agy",
+		CleanupPaths: []string{"b", "a"},
+	}
+	p, err := WriteManifestSpec(runDir, "e1", spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadManifest(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Version != ProtocolVersion || got.CleanupCLI != "agy" {
+		t.Fatalf("ReadManifest = %+v", got)
+	}
+	if strings.Join(got.Install, ",") != "a.json,b.json" ||
+		strings.Join(got.Remove, ",") != "y.json,z.json" ||
+		strings.Join(got.CleanupPaths, ",") != "a,b" ||
+		len(got.Required) != 1 || got.Required[0].Source != "e1.token" {
+		t.Fatalf("ReadManifest mismatch: %+v", got)
+	}
+}
+
+func TestInstallRequiredSuccessAndCleanupSpec(t *testing.T) {
+	runDir := t.TempDir()
+	execDir := filepath.Join(runDir, paths.GuestExecDirName)
+	if err := os.MkdirAll(execDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secret := `{"token":"super-secret-value"}`
+	if err := os.WriteFile(filepath.Join(execDir, "e1.agy-oauth-token"), []byte(secret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	guest := ".gemini/antigravity-cli/antigravity-oauth-token"
+	manifest, err := WriteManifestSpec(runDir, "e1", Manifest{
+		Required:     []RequiredFile{{Source: "e1.agy-oauth-token", Guest: guest}},
+		CleanupCLI:   "agy",
+		CleanupPaths: []string{guest},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	cs, err := Install(manifest, execDir, SnapshotDir(runDir, "e1"), home, func(w string) { t.Errorf("unexpected warn: %s", w) })
+	if err != nil {
+		t.Fatalf("Install error: %v", err)
+	}
+	if cs.CLI != "agy" || len(cs.Paths) != 1 || cs.Paths[0] != guest || len(cs.PreStart) != 0 {
+		t.Fatalf("CleanupSpec = %+v (an installed path must not be pre-start cleaned)", cs)
+	}
+	got, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(guest)))
+	if err != nil || string(got) != secret {
+		t.Fatalf("installed required = %q, %v", got, err)
+	}
+}
+
+func TestInstallRequiredFailures(t *testing.T) {
+	t.Run("missing source", func(t *testing.T) {
+		runDir := t.TempDir()
+		manifest, err := WriteManifestSpec(runDir, "e1", Manifest{
+			Required: []RequiredFile{{Source: "e1.missing", Guest: ".gemini/tok"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Install(manifest, filepath.Join(runDir, paths.GuestExecDirName), t.TempDir(), t.TempDir(), func(string) {}); err == nil {
+			t.Fatal("expected error for missing required source")
+		}
+	})
+	t.Run("unsafe source name", func(t *testing.T) {
+		runDir := t.TempDir()
+		manifest, err := WriteManifestSpec(runDir, "e1", Manifest{
+			Required: []RequiredFile{{Source: "../escape", Guest: ".gemini/tok"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Install(manifest, filepath.Join(runDir, paths.GuestExecDirName), t.TempDir(), t.TempDir(), func(string) {}); err == nil {
+			t.Fatal("expected error for unsafe source name")
+		}
+	})
+	t.Run("unsafe guest path", func(t *testing.T) {
+		runDir := t.TempDir()
+		manifest, err := WriteManifestSpec(runDir, "e1", Manifest{
+			Required: []RequiredFile{{Source: "e1.tok", Guest: "../escape"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Install(manifest, filepath.Join(runDir, paths.GuestExecDirName), t.TempDir(), t.TempDir(), func(string) {}); err == nil {
+			t.Fatal("expected error for unsafe guest path")
+		}
+	})
+	t.Run("oversized source", func(t *testing.T) {
+		runDir := t.TempDir()
+		execDir := filepath.Join(runDir, paths.GuestExecDirName)
+		if err := os.MkdirAll(execDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(execDir, "e1.big"), make([]byte, MaxFileSize+1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		manifest, err := WriteManifestSpec(runDir, "e1", Manifest{
+			Required: []RequiredFile{{Source: "e1.big", Guest: ".gemini/tok"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Install(manifest, execDir, t.TempDir(), t.TempDir(), func(string) {}); err == nil {
+			t.Fatal("expected error for oversized required source")
+		}
+	})
+}
+
+func TestCleanupResidual(t *testing.T) {
+	origAlive := isGroupAlive
+	t.Cleanup(func() { isGroupAlive = origAlive })
+
+	const guest = ".gemini/antigravity-cli/antigravity-oauth-token"
+	setup := func(t *testing.T) (pidDir, home, target string) {
+		t.Helper()
+		pidDir = t.TempDir()
+		home = t.TempDir()
+		target = filepath.Join(home, filepath.FromSlash(guest))
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, []byte("tok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return pidDir, home, target
+	}
+
+	t.Run("removes when idle", func(t *testing.T) {
+		isGroupAlive = func(int) bool { return false }
+		pidDir, home, target := setup(t)
+		CleanupResidual(pidDir, "cur", "agy", home, []string{guest})
+		if _, err := os.Stat(target); !os.IsNotExist(err) {
+			t.Fatal("residual file not removed when idle")
+		}
+	})
+
+	t.Run("skips currentExecID", func(t *testing.T) {
+		isGroupAlive = func(pid int) bool { return pid == 100 }
+		pidDir, home, target := setup(t)
+		_ = os.WriteFile(filepath.Join(pidDir, "cur.pid"), []byte("100"), 0o600)
+		_ = os.WriteFile(filepath.Join(pidDir, "cur.lock"), []byte("agy\n"), 0o600)
+		CleanupResidual(pidDir, "cur", "agy", home, []string{guest})
+		if _, err := os.Stat(target); !os.IsNotExist(err) {
+			t.Fatal("residual file not removed when only currentExecID is present")
+		}
+	})
+
+	t.Run("preserves when same CLI sibling alive", func(t *testing.T) {
+		isGroupAlive = func(pid int) bool { return pid == 200 }
+		pidDir, home, target := setup(t)
+		_ = os.WriteFile(filepath.Join(pidDir, "other.pid"), []byte("200"), 0o600)
+		_ = os.WriteFile(filepath.Join(pidDir, "other.lock"), []byte("agy\n"), 0o600)
+		CleanupResidual(pidDir, "cur", "agy", home, []string{guest})
+		if _, err := os.Stat(target); err != nil {
+			t.Fatalf("residual file deleted despite live sibling: %v", err)
+		}
+	})
+
+	t.Run("preserves when same CLI sibling initializing", func(t *testing.T) {
+		isGroupAlive = func(int) bool { return false }
+		pidDir, home, target := setup(t)
+		_ = os.WriteFile(filepath.Join(pidDir, "other.pid"), nil, 0o600)
+		_ = os.WriteFile(filepath.Join(pidDir, "other.lock"), []byte("agy\n"), 0o600)
+		CleanupResidual(pidDir, "cur", "agy", home, []string{guest})
+		if _, err := os.Stat(target); err != nil {
+			t.Fatalf("residual file deleted despite initializing sibling: %v", err)
+		}
+	})
+
+	t.Run("removes when different CLI sibling alive", func(t *testing.T) {
+		isGroupAlive = func(pid int) bool { return pid == 300 }
+		pidDir, home, target := setup(t)
+		_ = os.WriteFile(filepath.Join(pidDir, "other.pid"), []byte("300"), 0o600)
+		_ = os.WriteFile(filepath.Join(pidDir, "other.lock"), []byte("claude\n"), 0o600)
+		CleanupResidual(pidDir, "cur", "agy", home, []string{guest})
+		if _, err := os.Stat(target); !os.IsNotExist(err) {
+			t.Fatal("residual file not removed when only different CLI sibling is alive")
+		}
+	})
+
+	t.Run("removes when sibling lock missing (stale orphan)", func(t *testing.T) {
+		isGroupAlive = func(pid int) bool { return pid == 400 }
+		pidDir, home, target := setup(t)
+		_ = os.WriteFile(filepath.Join(pidDir, "other.pid"), []byte("400"), 0o600)
+		CleanupResidual(pidDir, "cur", "agy", home, []string{guest})
+		if _, err := os.Stat(target); !os.IsNotExist(err) {
+			t.Fatal("residual file not removed for stale orphan without lock")
+		}
+	})
+}
+
+func TestInstallCleanupSpecPreStart(t *testing.T) {
+	runDir := t.TempDir()
+	guest := ".gemini/antigravity-cli/antigravity-oauth-token"
+	manifest, err := WriteManifestSpec(runDir, "e1", Manifest{CleanupCLI: "agy", CleanupPaths: []string{guest}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := Install(manifest, filepath.Join(runDir, paths.GuestExecDirName), t.TempDir(), t.TempDir(), func(w string) { t.Errorf("unexpected warn: %s", w) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs.CLI != "agy" || len(cs.PreStart) != 1 || cs.PreStart[0] != guest {
+		t.Fatalf("CleanupSpec = %+v, want PreStart [%s]", cs, guest)
 	}
 }

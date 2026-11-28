@@ -126,6 +126,25 @@ func TestRejectedHomeNamesIncludesGrok(t *testing.T) {
 	t.Fatal("rejectedHomeNames missing .grok")
 }
 
+func TestParseRejectsGeminiHome(t *testing.T) {
+	ancestor := mountFixture(t)
+	home := filepath.Join(ancestor, "home")
+	gemini := filepath.Join(home, ".gemini")
+	agyDir := filepath.Join(gemini, "antigravity-cli")
+	if err := os.MkdirAll(agyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldHostHome := hostHome
+	hostHome = func() (string, error) { return home, nil }
+	t.Cleanup(func() { hostHome = oldHostHome })
+	for _, p := range []string{gemini, agyDir} {
+		doc := "workspace = \"" + testWorkspace + "\"\n\n[[mount]]\npath = \"" + p + "\"\n"
+		if _, err := Parse([]byte(doc), testWorkspace); err == nil || !strings.Contains(err.Error(), "~/.gemini") {
+			t.Errorf("Parse(%q) error = %v, want ~/.gemini rejection", p, err)
+		}
+	}
+}
+
 func TestParseRejectsHomeSubdir(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {

@@ -720,6 +720,7 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 		}
 		c.State = "running"
 		refreshProxyInfo(c)
+		cleanupEphemeralCredentials(*c)
 		startReaper(*c, progress)
 		return c, false, nil
 	}
@@ -1035,6 +1036,7 @@ func finishGeneration(o createOpts, progress io.Writer) (*Info, error) {
 	cleanGPUPlaceholders(c, o, progress)
 	c.State = "running"
 	refreshProxyInfo(&c)
+	cleanupEphemeralCredentials(c)
 	startReaper(c, progress)
 	return &c, nil
 }
@@ -1724,6 +1726,30 @@ func execRoot(nameOrID string, argv []string) (string, error) {
 	return string(out), err
 }
 
+// EphemeralCredentialPaths lists per-CLI $HOME-relative credential paths that
+// are delivered only for the duration of a session and must be scrubbed on
+// container start if left behind by a prior crash or SIGKILL.
+var EphemeralCredentialPaths = map[string][]string{
+	"agy": {".gemini/antigravity-cli/antigravity-oauth-token"},
+}
+
+// cleanupEphemeralCredentials best-effort removes residual ephemeral
+// credentials on container start. Skipped for containers running a helper
+// older than ProtocolVersion (which predate --cleanup-residual).
+func cleanupEphemeralCredentials(c Info) {
+	p, err := AppliedProtocol(c)
+	if err != nil || p < auxfiles.ProtocolVersion {
+		return
+	}
+	id := c.ID
+	if id == "" {
+		id = c.Name
+	}
+	for cli, guestPaths := range EphemeralCredentialPaths {
+		_ = CleanupResidualExec(id, cli, guestPaths)
+	}
+}
+
 // Start starts a created/stopped container by name or ID.
 func Start(nameOrID string) error {
 	c, e := inspectByNameOrID(nameOrID)
@@ -1733,7 +1759,14 @@ func Start(nameOrID string) error {
 	if c == nil {
 		return fmt.Errorf("container not found: %s", displayNameOrID(nameOrID))
 	}
-	return startContainer(*c, io.Discard)
+	wasRunning := c.Running()
+	if err := startContainer(*c, io.Discard); err != nil {
+		return err
+	}
+	if !wasRunning {
+		cleanupEphemeralCredentials(*c)
+	}
+	return nil
 }
 
 // statBindSource is replaced by tests whose fixtures name host paths

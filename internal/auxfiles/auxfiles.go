@@ -24,6 +24,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
@@ -33,7 +34,7 @@ import (
 // ProtocolVersion is the complete host↔agentbox-exec helper contract.
 // Increment only when helper arguments, files or output become incompatible.
 // Builds label images with this number; --aux-protocol self-reports it for CI.
-const ProtocolVersion = 5
+const ProtocolVersion = 6
 
 // SnapshotSubdirName is shared by the host stager and image wrapper.
 const SnapshotSubdirName = "snapshots"
@@ -49,12 +50,35 @@ const protocolCacheName = "aux-protocol"
 // not credentials, so the strict auth.json rules do not apply.
 const MaxFileSize = 1 << 20
 
+// RequiredFile names one exec-scoped file under GuestExecDir that
+// agentbox-exec must install into $HOME before starting the CLI.
+// Unlike Install, any failure aborts the session before the CLI runs.
+type RequiredFile struct {
+	Source string `json:"source"` // single filename under GuestExecDir (e.g. "<execID>.agy-oauth-token")
+	Guest  string `json:"guest"`  // $HOME-relative destination path
+}
+
+// CleanupSpec describes ephemeral $HOME files of one CLI. agentbox-exec
+// removes PreStart before starting the CLI and Paths after it exits, each
+// only when no other live session of CLI remains in the container.
+type CleanupSpec struct {
+	CLI   string
+	Paths []string
+	// PreStart are the Paths this manifest does not install as Required:
+	// residue from an earlier session that this session must not see
+	// (for example an OAuth token left behind when agy runs in API key mode).
+	PreStart []string
+}
+
 // Manifest is the versioned per-exec list of guest paths to install or
 // remove. agentbox-exec refuses an unknown Version rather than guessing.
 type Manifest struct {
-	Version int      `json:"version"`
-	Install []string `json:"install,omitempty"`
-	Remove  []string `json:"remove,omitempty"`
+	Version      int            `json:"version"`
+	Install      []string       `json:"install,omitempty"`
+	Remove       []string       `json:"remove,omitempty"`
+	Required     []RequiredFile `json:"required,omitempty"`
+	CleanupCLI   string         `json:"cleanupCli,omitempty"`
+	CleanupPaths []string       `json:"cleanupPaths,omitempty"`
 }
 
 // ManifestName is the per-exec manifest file name under the run dir's
@@ -98,6 +122,18 @@ func ValidGuestPath(guest string) bool {
 	}
 	c := filepath.Clean(filepath.FromSlash(guest))
 	return c != "." && c != ".." && !strings.HasPrefix(c, ".."+string(filepath.Separator))
+}
+
+// ValidExecFileName requires a single clean filename under GuestExecDir
+// without path separators or dot-directory traversal.
+func ValidExecFileName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	return filepath.Base(name) == name && filepath.Clean(name) == name
 }
 
 // Snapshot copies one host file into this exec's snapshot directory.
@@ -211,7 +247,17 @@ func CleanupSnapshot(runDir, execID string) {
 // runDir/exec/<execID>.files.json and returns the host path; the caller
 // removes it when the session ends. Empty install+remove is a no-op.
 func WriteManifest(runDir, execID string, install, remove []string) (string, error) {
-	if len(install) == 0 && len(remove) == 0 {
+	return WriteManifestSpec(runDir, execID, Manifest{
+		Install: install,
+		Remove:  remove,
+	})
+}
+
+// WriteManifestSpec writes a full per-exec Manifest to
+// runDir/exec/<execID>.files.json and returns the host path. It is a no-op
+// when Install, Remove, Required, and CleanupPaths are all empty.
+func WriteManifestSpec(runDir, execID string, spec Manifest) (string, error) {
+	if len(spec.Install) == 0 && len(spec.Remove) == 0 && len(spec.Required) == 0 && len(spec.CleanupPaths) == 0 {
 		return "", nil
 	}
 	execDir := filepath.Join(runDir, paths.GuestExecDirName)
@@ -219,9 +265,12 @@ func WriteManifest(runDir, execID string, install, remove []string) (string, err
 		return "", err
 	}
 	m := Manifest{
-		Version: ProtocolVersion,
-		Install: sortedCopy(install),
-		Remove:  sortedCopy(remove),
+		Version:      ProtocolVersion,
+		Install:      sortedCopy(spec.Install),
+		Remove:       sortedCopy(spec.Remove),
+		Required:     append([]RequiredFile(nil), spec.Required...),
+		CleanupCLI:   spec.CleanupCLI,
+		CleanupPaths: sortedCopy(spec.CleanupPaths),
 	}
 	data, err := json.Marshal(m)
 	if err != nil {
@@ -234,6 +283,19 @@ func WriteManifest(runDir, execID string, install, remove []string) (string, err
 	return dst, nil
 }
 
+// ReadManifest reads and decodes a per-exec manifest file.
+func ReadManifest(path string) (Manifest, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Manifest{}, err
+	}
+	var m Manifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return Manifest{}, fmt.Errorf("cannot parse %s: %w", path, err)
+	}
+	return m, nil
+}
+
 func sortedCopy(in []string) []string {
 	if len(in) == 0 {
 		return nil
@@ -243,28 +305,35 @@ func sortedCopy(in []string) []string {
 	return out
 }
 
+// isGroupAlive reports whether any process in pgid still exists.
+// A var so tests can stub process-group liveness without spawning processes.
+var isGroupAlive = func(pgid int) bool {
+	err := syscall.Kill(-pgid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
 // Install is the in-container half (agentbox-exec): it reads the
-// manifest at manifestPath and copies each listed file from srcDir
-// (GuestFilesDir) into home, atomically, then removes any deleted
-// host files. A missing manifest means nothing was staged. Problems
-// are reported through warn and never abort the session.
-func Install(manifestPath, srcDir, home string, warn func(string)) {
+// manifest at manifestPath, installs Required files from execDir into
+// home (failing fast on any error), then copies each Install file from
+// srcDir (GuestFilesDir) into home and removes Remove files (best-effort).
+// A missing manifest means nothing was staged.
+func Install(manifestPath, execDir, srcDir, home string, warn func(string)) (CleanupSpec, error) {
 	data, err := os.ReadFile(manifestPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		return
+		return CleanupSpec{}, nil
 	}
 	if err != nil {
 		warn(fmt.Sprintf("cannot read %s: %v", manifestPath, err))
-		return
+		return CleanupSpec{}, nil
 	}
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
 		warn(fmt.Sprintf("cannot parse %s", manifestPath))
-		return
+		return CleanupSpec{}, nil
 	}
 	if m.Version != ProtocolVersion {
 		warn(fmt.Sprintf("auxiliary file protocol %d is not supported (wrapper %d); files not installed", m.Version, ProtocolVersion))
-		return
+		return CleanupSpec{}, nil
 	}
 	if home == "" {
 		if h, herr := os.UserHomeDir(); herr == nil {
@@ -272,8 +341,36 @@ func Install(manifestPath, srcDir, home string, warn func(string)) {
 		}
 	}
 	if home == "" {
+		if len(m.Required) > 0 {
+			return CleanupSpec{}, errors.New("no HOME; required files cannot be installed")
+		}
 		warn("no HOME; auxiliary files not installed")
-		return
+		return CleanupSpec{}, nil
+	}
+	for _, req := range m.Required {
+		if !ValidExecFileName(req.Source) {
+			return CleanupSpec{}, fmt.Errorf("required file has unsafe source name %q", req.Source)
+		}
+		if !ValidGuestPath(req.Guest) {
+			return CleanupSpec{}, fmt.Errorf("required file has unsafe guest path %q", req.Guest)
+		}
+		src := filepath.Join(execDir, req.Source)
+		f, err := os.Open(src)
+		if err != nil {
+			return CleanupSpec{}, fmt.Errorf("cannot open required file %s for %s: %w", req.Source, req.Guest, err)
+		}
+		reqData, err := io.ReadAll(io.LimitReader(f, MaxFileSize+1))
+		_ = f.Close()
+		if err != nil {
+			return CleanupSpec{}, fmt.Errorf("cannot read required file %s for %s: %w", req.Source, req.Guest, err)
+		}
+		if len(reqData) > MaxFileSize {
+			return CleanupSpec{}, fmt.Errorf("required file %s for %s exceeds %d bytes", req.Source, req.Guest, MaxFileSize)
+		}
+		dst := filepath.Join(home, filepath.FromSlash(req.Guest))
+		if err := atomicfile.Write(dst, reqData, 0o600); err != nil {
+			return CleanupSpec{}, fmt.Errorf("cannot install required file %s: %w", req.Guest, err)
+		}
 	}
 	for _, guest := range m.Install {
 		if !ValidGuestPath(guest) {
@@ -282,12 +379,12 @@ func Install(manifestPath, srcDir, home string, warn func(string)) {
 		}
 		src := filepath.Join(srcDir, filepath.FromSlash(guest))
 		dst := filepath.Join(home, filepath.FromSlash(guest))
-		data, err := os.ReadFile(src)
+		fileData, err := os.ReadFile(src)
 		if err != nil {
 			warn(fmt.Sprintf("cannot read staged %s: %v", guest, err))
 			continue
 		}
-		if err := atomicfile.Write(dst, data, 0o600); err != nil {
+		if err := atomicfile.Write(dst, fileData, 0o600); err != nil {
 			warn(fmt.Sprintf("cannot install %s: %v", guest, err))
 		}
 	}
@@ -298,6 +395,99 @@ func Install(manifestPath, srcDir, home string, warn func(string)) {
 		}
 		_ = os.Remove(filepath.Join(home, filepath.FromSlash(guest)))
 	}
+	return cleanupSpec(m), nil
+}
+
+func cleanupSpec(m Manifest) CleanupSpec {
+	installed := make(map[string]bool, len(m.Required))
+	for _, req := range m.Required {
+		installed[req.Guest] = true
+	}
+	spec := CleanupSpec{CLI: m.CleanupCLI, Paths: m.CleanupPaths}
+	for _, p := range m.CleanupPaths {
+		if !installed[p] {
+			spec.PreStart = append(spec.PreStart, p)
+		}
+	}
+	return spec
+}
+
+// CleanupResidual removes guest-relative paths under home if no other live
+// session for cli exists in pidDir. Best-effort: invalid paths and removal
+// errors are ignored.
+func CleanupResidual(pidDir, currentExecID, cli, home string, guestPaths []string) {
+	if len(guestPaths) == 0 {
+		return
+	}
+	if home == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			home = h
+		}
+	}
+	if home == "" {
+		return
+	}
+	if hasLiveSiblingSession(pidDir, currentExecID, cli) {
+		return
+	}
+	for _, p := range guestPaths {
+		if !ValidGuestPath(p) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(home, filepath.FromSlash(p)))
+	}
+}
+
+func hasLiveSiblingSession(pidDir, currentExecID, cli string) bool {
+	if pidDir == "" {
+		return false
+	}
+	entries, err := os.ReadDir(pidDir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		otherID, ok := strings.CutSuffix(e.Name(), ".pid")
+		if !ok || otherID == "" {
+			continue
+		}
+		if currentExecID != "" && otherID == currentExecID {
+			continue
+		}
+		if cli != "" {
+			lockData, err := os.ReadFile(filepath.Join(pidDir, otherID+".lock"))
+			if err != nil {
+				// LockExecAs creates <execID>.lock with cli+"\n" before docker exec
+				// starts and removes it on exit. A missing lock means the shim has
+				// already exited and this .pid is a stale orphan.
+				continue
+			}
+			if strings.TrimSpace(string(lockData)) != cli {
+				continue
+			}
+		}
+		pidData, err := os.ReadFile(filepath.Join(pidDir, e.Name()))
+		if err != nil {
+			continue
+		}
+		raw := strings.TrimSpace(string(pidData))
+		if raw == "" {
+			// Empty .pid with matching .lock means the sibling wrapper is between
+			// createPIDFile and Start (initializing live session).
+			return true
+		}
+		pid, err := strconv.Atoi(raw)
+		if err != nil || pid <= 1 {
+			continue
+		}
+		if isGroupAlive(pid) {
+			return true
+		}
+	}
+	return false
 }
 
 // CachedProtocol returns the image aux-protocol cached under runDir.

@@ -4,6 +4,26 @@
 
 记录从下列版本开始，此前的版本不再补记。
 
+## v2.7.0
+
+### 新增
+
+* 支持 Antigravity CLI（`agy`）作为第四个受管 CLI：`agentbox setup` 安装 `agy` shim；`update`、`install`、`changelog`、`help`、`--help`、`-h`、`--version` 默认在宿主执行；macOS 宿主按宿主 `agy --version` 从 GitHub release 下载对应的 Linux 产物并校验 SHA-256。详见 [配置](configuration.md#antigravity-cliagy)。
+* `agy` 宿主 OAuth 凭证透传：未设置 `GEMINI_API_KEY` 时，使用宿主已登录的个人 Google 账号。凭证每次会话从宿主（macOS Keychain、Linux Secret Service 或 `~/.gemini/antigravity-cli/antigravity-oauth-token`）读取，只在会话期间存在于容器内，会话结束后尽力删除，不回传宿主。企业账号、ADC 与会轮换 refresh token 的账号不支持。
+* `agy` API Key 模式：设置 `GEMINI_API_KEY`（可选 `GOOGLE_GEMINI_BASE_URL`）时使用，两种模式互斥、不静默回退。
+* `[session.agy_settings] keys`（默认 `["model"]`）从宿主 `settings.json` 投影白名单键；`permission = "full"` 时以 `toolPermission = "always-proceed"` 起始。
+* `agentbox doctor` 新增 Agy 段（只检查凭证条目是否存在，不读取值）；日志新增 `agyCredentialSource`。
+
+### 变更
+
+* grant 拒绝挂载宿主 `~/.gemini`；workspace root 与 grant 不得覆盖 `~/.gemini/antigravity-cli`。
+* 以下环境变量不再转发进容器，即使列入 `env_passthrough`：`AGY_CLI_FORCE_FILE_TOKEN_STORAGE`、`AGY_CLI_DISABLE_AUTO_UPDATE`（由 Agentbox 固定注入）、`AGY_ACCOUNT`、`AGY_ADC_AUTH`、`GOOGLE_APPLICATION_CREDENTIALS`、`GOOGLE_GENAI_USE_VERTEXAI`，以及前缀 `ANTIGRAVITY_`、`AGY_LLM_GATEWAY_`。默认 `env_passthrough` 新增 `GEMINI_API_KEY`、`GOOGLE_GEMINI_BASE_URL` 与前缀 `AGY_CLI_`。
+* 容器 helper 协议升至 6（支持必需的会话期文件与其清理）。
+
+### 迁移
+
+**需要升级容器**：运行 `agentbox pull`，再对已有 workspace 运行 `agentbox upgrade`。未升级的容器中，需要必需附属文件的 managed 会话（`agy` 与 Grok 的全部会话，以及配置了非可选 `[[session.files]]` 的会话）以退出码 92 失败并提示升级；其余会话照常启动，只提示附属文件未安装。HOME 保留。
+
 ## v2.6.0
 
 ### 新增

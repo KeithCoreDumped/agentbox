@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/KeithCoreDumped/agentbox/internal/agybridge"
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/claudebridge"
 	"github.com/KeithCoreDumped/agentbox/internal/codexbridge"
@@ -20,6 +22,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/grokbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/logging"
+	"github.com/KeithCoreDumped/agentbox/internal/oauthbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
@@ -56,6 +59,14 @@ var refreshManagedRuntime = container.RefreshRuntime
 
 // hostTool finds the host installation the tool layer would reuse.
 var hostTool = tools.HostCLI
+
+// prepareGateway registers gateway credentials for one exec.
+// Overridden in tests that need a gateway without a proxy sidecar.
+var prepareGateway = session.PrepareGateway
+
+// agyLoadOAuth loads and validates the host agy OAuth credential.
+// Overridden in tests for hermetic OAuth verification.
+var agyLoadOAuth = agybridge.LoadOAuth
 
 // Run executes a shim invocation: argv[0] is the managed CLI's name and
 // args is the full original argv. It returns the process exit code.
@@ -234,6 +245,46 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		}
 	}
 
+	// Antigravity CLI (agy): auth mode, OAuth credential loading, settings
+	// projection, approval defaults, and unsupported argv warnings.
+	var agyProj map[string]any
+	var agyAuthMode, agyCredSource string
+	var agyOAuthRaw []byte
+	var agySettingsSkipped []string
+	if name == string(RoleAgy) {
+		hostHome, _ := os.UserHomeDir()
+		configWarnings = append(configWarnings, agybridge.ArgWarnings(argv[1:])...)
+		agyAuthMode = agybridge.AuthMode(os.Getenv)
+		if agyAuthMode == agybridge.AuthAPIKey {
+			agyCredSource = agybridge.AuthAPIKey
+		} else {
+			res, err := agyLoadOAuth(hostHome)
+			if err != nil {
+				id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
+				fmt.Fprintf(os.Stderr, "Agentbox: cannot load agy OAuth credential: %v\nhint: sign in on the host with `agy`, or set GEMINI_API_KEY\ndetails: agentbox logs %s\n", err, shortExecID(id))
+				return exitConfig
+			}
+			agyCredSource = res.Source
+			configWarnings = append(configWarnings, res.Warnings...)
+			agyOAuthRaw = res.Raw
+		}
+		if agybridge.CallerSettings(argv[1:]) {
+			agySettingsSkipped = agybridge.SkippedKeys(cfg.Session.AgySettings.Keys, fullAccess, agyAuthMode == agybridge.AuthAPIKey)
+			skippedKeys = agySettingsSkipped
+		} else {
+			proj, warnings, err := agybridge.Project(agybridge.HostSettingsPath(hostHome), cfg.Session.AgySettings.Keys)
+			if err != nil {
+				id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
+				fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: fix agy settings and run `agentbox doctor`\ndetails: agentbox logs %s\n", err, shortExecID(id))
+				return exitConfig
+			}
+			agybridge.ApplyDefaults(proj, fullAccess, agyAuthMode == agybridge.AuthAPIKey)
+			agyProj = proj
+			configWarnings = append(configWarnings, warnings...)
+		}
+		extraEnv = append(extraEnv, agybridge.FixedEnv()...)
+	}
+
 	start := time.Now()
 	execID := session.NewExecID()
 	var releaseExec func()
@@ -260,7 +311,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		logSession(sessionLog{
 			name: name, argv: argv, cwd: cwd, decision: d,
 			root: root, profile: profile, start: start, err: err,
-			warnings: configWarnings, skipped: skippedKeys, credSource: credSource,
+			warnings: configWarnings, skipped: skippedKeys, credSource: credSource, agyCredSource: agyCredSource,
 			permission: permission, permissionSource: permissionSource,
 		})
 		if errors.Is(err, container.ErrActiveMissing) {
@@ -313,12 +364,20 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			}
 		}
 	}
-	gw, err := session.PrepareGateway(*c, execID, name, os.Environ(), cfg.Session.EnvPassthrough, codexCred)
+	gw, err := prepareGateway(*c, execID, name, os.Environ(), cfg.Session.EnvPassthrough, codexCred)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Agentbox: cannot prepare gateway credentials")
 		return exitProvisioning
 	}
 	defer gw.Revoke()
+	if name == string(RoleAgy) && agyAuthMode == agybridge.AuthAPIKey && slices.Contains(gw.Withheld, agybridge.APIKeyEnv) {
+		// The gateway does not replace GEMINI_API_KEY, so API key mode would
+		// start without a key. Modes never fall back to OAuth silently.
+		cause := agybridge.APIKeyEnv + " is withheld by the credential gateway; agy API key mode cannot start"
+		id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", cause)
+		fmt.Fprintf(os.Stderr, "Agentbox: %s\nhint: unset %s to use the host agy OAuth sign-in, or turn off [proxy.gateway]\ndetails: agentbox logs %s\n", cause, agybridge.APIKeyEnv, shortExecID(id))
+		return exitConfig
+	}
 	configWarnings = append(configWarnings, gw.Warnings...)
 	gatewayEnv := gw.Names
 	if gw.Enabled {
@@ -420,11 +479,42 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		install = append(install, grokbridge.GuestFile())
 		requiredAux = true
 	}
+	var auxRequired []auxfiles.RequiredFile
+	var auxCleanupCLI string
+	var auxCleanupPaths []string
+	if name == string(RoleAgy) {
+		// Both modes declare the token as ephemeral: OAuth installs it as a
+		// required file and removes it after the last agy session exits;
+		// API key mode only drops residue before start, and never while
+		// another agy session in the container still uses it.
+		auxCleanupCLI = string(RoleAgy)
+		auxCleanupPaths = []string{agybridge.GuestOAuthTokenPath}
+		requiredAux = true
+		if agyAuthMode == agybridge.AuthOAuth && len(agyOAuthRaw) > 0 {
+			hostPath, fileName, err := oauthbridge.WriteExecFile(runDir, execID, agybridge.OAuthExecFileSuffix, agyOAuthRaw)
+			if err != nil {
+				logSession(sessionLog{
+					name: name, argv: argv, cwd: cwd, decision: d,
+					root: root, profile: profile, container: c, created: created,
+					execID: execID, start: start, err: err,
+					warnings: configWarnings, skipped: skippedKeys, credSource: credSource, agyCredSource: agyCredSource,
+					permission: permission, permissionSource: permissionSource,
+				})
+				fmt.Fprintf(os.Stderr, "Agentbox: cannot stage agy OAuth credential: %v\n", err)
+				return exitProvisioning
+			}
+			cleanup = append(cleanup, hostPath)
+			auxRequired = append(auxRequired, auxfiles.RequiredFile{
+				Source: fileName,
+				Guest:  agybridge.GuestOAuthTokenPath,
+			})
+		}
+	}
 	// confirmRemove: the container's wrapper speaks our protocol, so a
 	// session that reaches it applies the manifest's removals and their
 	// staged markers can be dropped afterwards.
 	confirmRemove := false
-	if len(install) > 0 || len(remove) > 0 {
+	if len(install) > 0 || len(remove) > 0 || len(auxRequired) > 0 || len(auxCleanupPaths) > 0 {
 		proto, perr := container.AppliedProtocol(*c)
 		switch {
 		case perr != nil:
@@ -444,13 +534,19 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		default:
 			confirmRemove = true
 		}
-		mp, err := auxfiles.WriteManifest(runDir, execID, install, remove)
+		mp, err := auxfiles.WriteManifestSpec(runDir, execID, auxfiles.Manifest{
+			Install:      install,
+			Remove:       remove,
+			Required:     auxRequired,
+			CleanupCLI:   auxCleanupCLI,
+			CleanupPaths: auxCleanupPaths,
+		})
 		if err != nil {
 			logSession(sessionLog{
 				name: name, argv: argv, cwd: cwd, decision: d,
 				root: root, profile: profile, container: c, created: created,
 				execID: execID, start: start, err: err,
-				warnings: configWarnings, skipped: skippedKeys, credSource: credSource,
+				warnings: configWarnings, skipped: skippedKeys, credSource: credSource, agyCredSource: agyCredSource,
 				permission: permission, permissionSource: permissionSource,
 			})
 			fmt.Fprintf(os.Stderr, "Agentbox: cannot stage auxiliary config files: %v\n", err)
@@ -482,6 +578,22 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		cleanup = append(cleanup, hostPath)
 		injectArgs = []string{"--settings", claudebridge.GuestFile(execID)}
 	}
+	if len(agyProj) > 0 {
+		hostPath, guestPath, err := agybridge.WriteSettingsFile(runDir, execID, agyProj)
+		if err != nil {
+			logSession(sessionLog{
+				name: name, argv: argv, cwd: cwd, decision: d,
+				root: root, profile: profile, container: c, created: created,
+				execID: execID, start: start, err: err,
+				warnings: configWarnings, skipped: skippedKeys, credSource: credSource, agyCredSource: agyCredSource,
+				permission: permission, permissionSource: permissionSource,
+			})
+			fmt.Fprintf(os.Stderr, "Agentbox: cannot write agy settings projection: %v\n", err)
+			return exitProvisioning
+		}
+		cleanup = append(cleanup, hostPath)
+		injectArgs = append([]string{"--settings", guestPath}, injectArgs...)
+	}
 
 	// Bridge overrides precede the caller's args so an explicit -c or
 	// --model from the caller still wins (design 02 §8.1).
@@ -503,7 +615,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		}
 	}
 	dropped := session.DroppedProxyEnv(*c, os.Environ(), cfg.Session.EnvPassthrough)
-	notices := collectNotices(*c, cfg, dropped, settingsSkipped, configWarnings)
+	notices := collectNotices(*c, cfg, dropped, settingsSkipped, agySettingsSkipped, configWarnings)
 	if len(gw.Withheld) > 0 {
 		notices = append(notices, logging.Notice{Code: "gateway-withheld", Message: strings.Join(gw.Withheld, ", ") + " not forwarded: credential gateway is on and does not replace them"})
 	}
@@ -512,7 +624,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		root: root, profile: profile, container: c, created: created,
 		execID: execID, start: start, code: code, err: err,
 		gatewayEnv: gatewayEnv, dropped: dropped, skipped: skippedKeys, warnings: configWarnings,
-		credSource: credSource,
+		credSource: credSource, agyCredSource: agyCredSource,
 		permission: permission, permissionSource: permissionSource, notices: notices, optionalMissing: optionalMissing,
 	})
 	if err != nil {
@@ -550,7 +662,7 @@ func uvHostMissing(c container.Info, entries map[string]tools.Entry) string {
 	return uvHostMissingPrefix + "workspace grant uv = true but the host has no uv; uv and the shared cache are unavailable in this container. Install uv on the host, or remove uv = true and run `agentbox grant apply`"
 }
 
-func collectNotices(c container.Info, cfg config.Config, dropped []string, settingsSkipped bool, warnings []string) []logging.Notice {
+func collectNotices(c container.Info, cfg config.Config, dropped []string, settingsSkipped bool, agySettingsSkipped []string, warnings []string) []logging.Notice {
 	var out []logging.Notice
 	add := func(code, message string) { out = append(out, logging.Notice{Code: code, Message: message}) }
 	st, _ := envstate.Load(c.WorkspaceID())
@@ -567,6 +679,9 @@ func collectNotices(c container.Info, cfg config.Config, dropped []string, setti
 	}
 	if settingsSkipped {
 		add("settings-skipped", "caller passed --settings; Agentbox Claude settings (host projection, approval default) were not applied")
+	}
+	if len(agySettingsSkipped) > 0 {
+		add("agy-settings-skipped", "caller passed --settings; Agentbox agy settings ("+strings.Join(agySettingsSkipped, ", ")+") were not applied")
 	}
 	for _, note := range container.ProxyNotes(c) {
 		if note != "network: proxy" {
@@ -601,6 +716,8 @@ func collectNotices(c container.Info, cfg config.Config, dropped []string, setti
 			add("grok-overlay-dropped", w)
 		case strings.HasPrefix(w, "grok "):
 			add("grok-arg-unsupported", w)
+		case strings.HasPrefix(w, "agy "):
+			add("agy-arg-unsupported", w)
 		case strings.Contains(w, "unsupported"):
 			add("codex-key-unsupported", w)
 		case strings.Contains(w, "aux protocol"):
@@ -676,6 +793,7 @@ type sessionLog struct {
 	optionalMissing                  []string
 	notices                          []logging.Notice
 	credSource                       codexbridge.Source
+	agyCredSource                    string
 	permission, permissionSource     string
 }
 
@@ -700,6 +818,7 @@ func logSession(s sessionLog) {
 		DroppedEnv:            s.dropped,
 		GatewayEnv:            s.gatewayEnv,
 		CodexCredentialSource: string(s.credSource),
+		AgyCredentialSource:   s.agyCredSource,
 		ConfigSkipped:         s.skipped,
 		Permission:            s.permission,
 		PermissionSource:      s.permissionSource,

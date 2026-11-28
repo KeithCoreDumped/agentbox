@@ -88,3 +88,27 @@ func TestAppendBoundsLargeError(t *testing.T) {
 		t.Fatalf("record lost identity: %+v", got)
 	}
 }
+
+func TestAppendAgyCredentialSource(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	if err := Append(Event{Event: "session", CLI: "agy", Mode: "managed", Reason: "workspace-match", AgyCredentialSource: "oauth-keychain"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Append(Event{Event: "session", CLI: "claude", Mode: "managed", Reason: "workspace-match"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "agentbox", "logs", "agentbox.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want 2 log lines, got %d", len(lines))
+	}
+	if !strings.Contains(lines[0], `"agyCredentialSource":"oauth-keychain"`) {
+		t.Errorf("first line missing agyCredentialSource: %s", lines[0])
+	}
+	if strings.Contains(lines[1], "agyCredentialSource") {
+		t.Errorf("second line should omit empty agyCredentialSource: %s", lines[1])
+	}
+}

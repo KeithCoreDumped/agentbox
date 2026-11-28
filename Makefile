@@ -42,7 +42,7 @@ image: build-exec
 		-t $(IMAGE) -f image/Dockerfile .
 
 # Install layout per design 01 §1: main binary in ~/.local/bin; `agentbox setup`
-# confines the claude/codex/grok symlinks to the private shim dir
+# confines the claude/codex/grok/agy symlinks to the private shim dir
 # (recursion-guard prerequisite).
 install: build
 	install -d $(BIN_DIR)
@@ -65,7 +65,7 @@ dist:
 	cd dist && sha256sum agentbox_*.tar.gz install.sh > SHA256SUMS
 
 uninstall:
-	rm -f $(SHIM_DIR)/claude $(SHIM_DIR)/codex $(SHIM_DIR)/grok $(BIN_DIR)/agentbox
+	rm -f $(SHIM_DIR)/claude $(SHIM_DIR)/codex $(SHIM_DIR)/grok $(SHIM_DIR)/agy $(BIN_DIR)/agentbox
 
 # Pin daily tools: make tools-pin UV=0.9.7 GH=2.83.0 (empty keeps the current pin).
 # Downloads each linux/amd64 and linux/arm64 artifact and records url+sha256.

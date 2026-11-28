@@ -55,6 +55,7 @@ type Session struct {
 	ClaudeSettings ClaudeSettings `toml:"claude_settings"`
 	CodexConfig    CodexConfig    `toml:"codex_config"`
 	GrokConfig     GrokConfig     `toml:"grok_config"`
+	AgySettings    AgySettings    `toml:"agy_settings"`
 	Files          []AuxFile      `toml:"files"`
 }
 
@@ -83,6 +84,13 @@ type CodexConfig struct {
 // read nested tables (design 02 §8.5). Reserved keys are refused
 // regardless of this list.
 type GrokConfig struct {
+	Keys []string `toml:"keys"`
+}
+
+// AgySettings selects the top-level keys projected from the host
+// Antigravity settings.json into the container settings.json.
+// Reserved keys are refused regardless of this list.
+type AgySettings struct {
 	Keys []string `toml:"keys"`
 }
 
@@ -116,11 +124,13 @@ func Default() Config {
 			"claude": {"update", "doctor", "login", "logout", "auth", "mcp", "config", "setup-token", "--help", "-h"},
 			"codex":  {"login", "logout", "mcp", "completion", "completions", "update", "--help", "-h"},
 			"grok":   {"update", "login", "logout", "mcp", "plugin", "setup", "completions", "doctor", "leader", "clone", "cursor-worker", "--help", "-h"},
+			"agy":    {"update", "install", "changelog", "help", "--help", "-h", "--version"},
 		}},
 		Session: Session{
 			EnvPassthrough: EnvPassthrough{
 				Keys: []string{
 					"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
+					"GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL",
 					"NO_COLOR", "TERM", "LANG", "LC_ALL",
 					"http_proxy", "https_proxy", "no_proxy",
 					"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
@@ -129,7 +139,7 @@ func Default() Config {
 				// from the host auth.json via the config bridge (design 02 §8).
 				// Grok keys and endpoints ride these like Claude's
 				// (design 02 §8.5).
-				Prefixes: []string{"ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_", "GROK_", "XAI_"},
+				Prefixes: []string{"ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_", "GROK_", "XAI_", "AGY_CLI_"},
 			},
 			ClaudeSettings: ClaudeSettings{Keys: []string{
 				"model", "statusLine", "theme",
@@ -143,6 +153,9 @@ func Default() Config {
 			GrokConfig: GrokConfig{Keys: []string{
 				"models.default", "models.default_reasoning_effort",
 				"ui.status_line", "ui.simple_mode", "ui.vim_mode", "ui.screen_mode",
+			}},
+			AgySettings: AgySettings{Keys: []string{
+				"model",
 			}},
 			Files: []AuxFile{{
 				Host:     "~/.config/ccstatusline/settings.json",
@@ -260,6 +273,11 @@ func Validate(c Config) []error {
 	for _, k := range c.Session.GrokConfig.Keys {
 		if reserved.Grok(k) {
 			add("session.grok_config key %q is reserved", k)
+		}
+	}
+	for _, k := range c.Session.AgySettings.Keys {
+		if reserved.Agy(k) {
+			add("session.agy_settings key %q is reserved", k)
 		}
 	}
 	for _, k := range c.Session.EnvPassthrough.Keys {

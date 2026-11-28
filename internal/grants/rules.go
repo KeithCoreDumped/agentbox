@@ -13,7 +13,7 @@ var (
 		"/etc", "/proc", "/sys", "/dev", "/run", "/var/run", "/boot",
 	}
 	rejectedHomeNames = []string{
-		".ssh", ".claude", ".codex", ".grok", ".config", ".aws", ".gnupg", ".docker", ".kube",
+		".ssh", ".claude", ".codex", ".grok", ".gemini", ".config", ".aws", ".gnupg", ".docker", ".kube",
 	}
 )
 
