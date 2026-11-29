@@ -134,7 +134,7 @@ try:
     sentinel = base/'sentinel'
     sentinel.mkdir()
     (sentinel/'safe').write_text('unchanged')
-    runtime = Path(next(m['Source'] for m in info['Mounts'] if m['Destination'] == '/run/agentbox'))
+    runtime = Path(next(m['Source'] for m in info['Mounts'] if m['Destination'] == '/run/agentbox/ro'))
     shutil.rmtree(runtime/'tools'/'bin')
     (runtime/'tools'/'bin').symlink_to(sentinel)
     denied = run([shim/'claude', '--print', 'fixture'], check=False)

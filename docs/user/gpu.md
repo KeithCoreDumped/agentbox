@@ -81,8 +81,8 @@ GPU 容器每次启动记录宿主驱动版本。会话前发现驱动版本变�
 
   ```sh
   case ":${PATH}:" in
-    *:/run/agentbox/tools/bin:*) ;;
-    *) PATH="/run/agentbox/tools/bin${PATH:+:${PATH}}" ;;
+    *:/run/agentbox/ro/tools/bin:*) ;;
+    *) PATH="/run/agentbox/ro/tools/bin${PATH:+:${PATH}}" ;;
   esac
   if [ -d /usr/local/cuda/bin ]; then
     case ":${PATH}:" in

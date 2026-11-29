@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/envver"
@@ -36,6 +37,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/release"
+	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
 	"github.com/KeithCoreDumped/agentbox/internal/uvcache"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
@@ -66,6 +68,12 @@ const (
 	// directory StateDir()/run/<id12>/<serial>. Containers without it use
 	// the legacy run/<container name> layout and are migrated by upgrade.
 	LabelRunSerial = "agentbox.run-serial"
+	// LabelRunLayout records how the run directory is mounted. RunLayoutSplit
+	// mounts only its rw/ and ro/ parts (paths.GuestRunDir); containers
+	// without the label mount the whole run directory at /run/agentbox and
+	// are migrated by upgrade.
+	LabelRunLayout = "agentbox.run-layout"
+	RunLayoutSplit = "2"
 
 	SchemaV2 = "2"
 )
@@ -205,14 +213,43 @@ func (i Info) SameID(id string) bool {
 	return i.ID == id || strings.HasPrefix(i.ID, id) || strings.HasPrefix(id, i.ID)
 }
 
-// RunDir is the host directory bind-mounted at /run/agentbox. It is
-// derived from labels, never from the container name, so a rename during
-// replacement does not move it.
+// RunDir is the container's host run directory (paths.WorkspaceRunDir).
+// It is derived from labels, never from the container name, so a rename
+// during replacement does not move it. Host-only files (reaper control,
+// proxy registrations, caches) live in it; RunRW and RunRO locate the parts
+// the container sees.
 func (i Info) RunDir() string {
 	if n, err := strconv.Atoi(i.Labels[LabelRunSerial]); err == nil && n > 0 && len(i.WorkspaceID()) >= 12 {
 		return paths.WorkspaceRunDir(i.WorkspaceID()[:12], n)
 	}
 	return paths.RunDir(i.Name)
+}
+
+// SplitRun reports a container whose run directory uses RunLayoutSplit:
+// its root is not visible inside the container.
+func (i Info) SplitRun() bool { return i.Labels[LabelRunLayout] == RunLayoutSplit }
+
+// RunRW is the host directory the container sees read-write at
+// paths.GuestRunDir: exec/, files/ and the uv link socket.
+func (i Info) RunRW() string { return runRW(i.RunDir(), i.SplitRun()) }
+
+// RunRO is the host directory holding what the container only reads:
+// tools/, config/, tools.json and container.json. Layout 2 mounts it at
+// paths.GuestRODir; older containers see it at paths.GuestRunDir.
+func (i Info) RunRO() string { return runRO(i.RunDir(), i.SplitRun()) }
+
+func runRW(dir string, split bool) string {
+	if split {
+		return paths.RunRWDir(dir)
+	}
+	return dir
+}
+
+func runRO(dir string, split bool) string {
+	if split {
+		return paths.RunRODir(dir)
+	}
+	return dir
 }
 
 // LegacyLayout reports a container created before plan
@@ -711,7 +748,7 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 				source = g.SnapshotSource
 			}
 		}
-		if err := writeRunMetadata(c.RunDir(), root, profile, id, image, c.Generation(), ver, source); err != nil {
+		if err := writeRunMetadata(c.RunDir(), c.SplitRun(), root, profile, id, image, c.Generation(), ver, source); err != nil {
 			return nil, false, err
 		}
 		fmt.Fprintf(progress, "agentbox: starting container %s\n", c.Name)
@@ -933,7 +970,10 @@ func createGeneration(o createOpts, progress io.Writer) (*Info, error) {
 	if metaImage == "" {
 		metaImage = o.ImageTag
 	}
-	if err := writeRunMetadata(o.RunDir, o.Root, o.Profile, o.ID, metaImage, o.Generation, o.Version, o.Source); err != nil {
+	if err := os.Remove(forwardPath(o.RunDir)); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	if err := writeRunMetadata(o.RunDir, true, o.Root, o.Profile, o.ID, metaImage, o.Generation, o.Version, o.Source); err != nil {
 		return nil, err
 	}
 	if err := grants.WriteSnapshot(o.RunDir, o.Grant); err != nil {
@@ -1102,10 +1142,13 @@ func validateCandidate(c Info, o createOpts) error {
 	if err := homes.CheckWorkspaceMounts(c.HostMounts, o.Home, o.ID); err != nil {
 		return bad("HOME mount: " + err.Error())
 	}
-	for _, want := range []homes.Mount{{Type: "bind", Source: o.Root, Target: o.Root}, {Type: "bind", Source: o.RunDir, Target: paths.GuestRunDir}} {
+	if !c.SplitRun() {
+		return bad("run directory layout")
+	}
+	for _, want := range append([]homes.Mount{{Type: "bind", Source: o.Root, Target: o.Root}}, runMounts(o.RunDir)...) {
 		found := false
 		for _, got := range c.HostMounts {
-			if got.Type == want.Type && got.Source == want.Source && got.Target == want.Target {
+			if got.Type == want.Type && got.Source == want.Source && got.Target == want.Target && got.ReadOnly == want.ReadOnly {
 				found = true
 				break
 			}
@@ -1170,7 +1213,13 @@ func validateCandidate(c Info, o createOpts) error {
 		if got.Source == o.Root && got.Target == o.Root && !got.ReadOnly {
 			continue
 		}
-		if got.Source == o.RunDir && got.Target == paths.GuestRunDir && !got.ReadOnly {
+		internalRun := false
+		for _, want := range runMounts(o.RunDir) {
+			if got.Source == want.Source && got.Target == want.Target && got.ReadOnly == want.ReadOnly {
+				internalRun = true
+			}
+		}
+		if internalRun {
 			continue
 		}
 		if o.Grant.Network == "proxy" && got.Source == filepath.Join(o.RunDir, "resolv.conf") && got.Target == "/etc/resolv.conf" && got.ReadOnly {
@@ -1259,30 +1308,67 @@ func HeldExecLocks(c Info) ([]string, error) {
 	return heldExecLocks(c)
 }
 
+// exec/ is container-writable and read only through a handle confined to
+// RunRW. An exec/ that is not a real directory holds no locks: it is
+// never followed, and the next session repairs it. (The container can
+// always hide a session by deleting its lock; that is not a host-side
+// boundary.)
 func heldExecLocks(c Info) ([]string, error) {
-	dir := paths.RunExecDir(c.RunDir())
-	entries, err := os.ReadDir(dir)
+	held, _, err := execLocks(c, false)
+	return held, err
+}
+
+// execLocks lists the held exec locks and, with content, each lock's
+// recorded CLI name and modification time.
+func execLocks(c Info, content bool) ([]string, map[string]execLockInfo, error) {
+	rw, err := rundir.Open(c.RunRW())
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	defer rw.Close()
+	entries, err := rw.ReadDir(paths.GuestExecDirName)
+	var planted *rundir.EntryError
+	if errors.Is(err, fs.ErrNotExist) || errors.As(err, &planted) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
 	}
 	var held []string
+	info := map[string]execLockInfo{}
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".lock") {
 			continue
 		}
-		path := filepath.Join(dir, e.Name())
-		busy, err := fslock.Held(path)
+		rel := paths.GuestExecDirName + "/" + e.Name()
+		busy, err := rw.Held(rel)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if busy {
-			held = append(held, e.Name())
+		if !busy {
+			continue
+		}
+		held = append(held, e.Name())
+		if content {
+			var li execLockInfo
+			if fi, err := rw.Lstat(rel); err == nil {
+				li.started = fi.ModTime()
+			}
+			if b, err := rw.ReadFile(rel, 4096); err == nil {
+				li.cli = strings.TrimSpace(string(b))
+			}
+			info[e.Name()] = li
 		}
 	}
-	return held, nil
+	return held, info, nil
+}
+
+type execLockInfo struct {
+	cli     string
+	started time.Time
 }
 
 // createArgs builds the `docker create` invocation of design 02 §6:
@@ -1354,6 +1440,7 @@ func createArgs(o createOpts) ([]string, error) {
 		{LabelHomeID, o.ID},
 		{LabelGeneration, strconv.Itoa(o.Generation)},
 		{LabelRunSerial, strconv.Itoa(o.Generation)},
+		{LabelRunLayout, RunLayoutSplit},
 		{LabelEpoch, strconv.Itoa(o.Version.Epoch)},
 		{LabelRevision, rev},
 	}
@@ -1383,8 +1470,10 @@ func createArgs(o createOpts) ([]string, error) {
 	// creating it as root on the host.
 	args = append(args,
 		"--mount", mountspec.Bind(o.Root, o.Root, false),
-		"--mount", mountspec.Bind(o.RunDir, paths.GuestRunDir, false),
 		"--mount", homes.CreateMountSpec(o.Home, o.ID))
+	for _, m := range runMounts(o.RunDir) {
+		args = append(args, "--mount", mountspec.Bind(m.Source, m.Target, m.ReadOnly))
+	}
 	for _, m := range o.Grant.Mounts {
 		args = append(args, "--mount", mountspec.Bind(m.Path, m.Path, m.Mode == grants.MountModeRO))
 	}
@@ -1456,10 +1545,11 @@ func createHostUser(root string) (string, string, error) {
 // bind-mounted at /run/agentbox (design 02 §§6,10). The host rewrites it
 // before every create and start so it survives stop/start cycles. It
 // never carries secrets or session content.
-func writeRunMetadata(runDir, root, profile, id, imageTag string, gen int, ver envver.Version, source string) error {
-	if err := os.MkdirAll(filepath.Join(runDir, paths.GuestExecDirName), 0o700); err != nil {
+func writeRunMetadata(runDir string, split bool, root, profile, id, imageTag string, gen int, ver envver.Version, source string) error {
+	if err := prepareRunDir(runDir, split); err != nil {
 		return err
 	}
+	ro := runRO(runDir, split)
 	auxfiles.DropCachedProtocol(runDir)
 	meta := metadata.Container{
 		SchemaVersion: 1,
@@ -1482,7 +1572,79 @@ func writeRunMetadata(runDir, root, profile, id, imageTag string, gen int, ver e
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(runDir, "container.json"), data, 0o600)
+	// Replace by rename: the container sees ro/ through a directory mount.
+	return atomicfile.Write(filepath.Join(ro, paths.ContainerJSONName), data, 0o600)
+}
+
+// runCompatLinks keep the guest paths of containers created before
+// RunLayoutSplit working in a split run directory: a container migrated by
+// upgrade keeps its old image layer (/etc/uv/uv.toml, /etc/pip.conf and
+// profile.d point at /run/agentbox/config and /run/agentbox/tools/bin) and
+// may run a protocol-6 helper that reads /run/agentbox/tools.json. The
+// links live in the container-writable rw/ part, so they only change the
+// container's own view; host code never follows them.
+var runCompatLinks = []string{"tools", "config", paths.ToolsJSONName, paths.ContainerJSONName}
+
+// prepareRunDir creates the directories a container mounts. For a split
+// run directory it also creates the ro/ mount point inside rw/ and the
+// compatibility links of runCompatLinks.
+//
+// It runs while the container is stopped and repairs what the container
+// may have planted in its writable part: every entry is checked with
+// Lstat through a handle confined to rw, a link or special file where a
+// directory belongs is removed (never followed) and recreated, and a
+// compatibility link with the wrong target is replaced. A real directory
+// at a compatibility name is left alone: it only changes the container's
+// own view.
+func prepareRunDir(runDir string, split bool) error {
+	rwPath, ro := runRW(runDir, split), runRO(runDir, split)
+	if err := os.MkdirAll(rwPath, 0o700); err != nil {
+		return err
+	}
+	rw, err := rundir.Open(rwPath)
+	if err != nil {
+		return err
+	}
+	defer rw.Close()
+	files := paths.GuestFilesDirName
+	dirs := []string{paths.GuestExecDirName, files, files + "/" + auxfiles.SnapshotSubdirName, files + "/markers"}
+	if split {
+		dirs = append(dirs, paths.RunRODirName)
+	} else {
+		// Older containers see the whole run dir, ro content included.
+		dirs = append(dirs, "tools", "config")
+	}
+	for _, d := range dirs {
+		if err := rw.EnsureDir(d); err != nil {
+			return err
+		}
+	}
+	if !split {
+		return nil
+	}
+	for _, d := range []string{filepath.Join(ro, "tools"), filepath.Join(ro, "config")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return err
+		}
+	}
+	for _, name := range runCompatLinks {
+		want := paths.RunRODirName + "/" + name
+		if fi, err := rw.Lstat(name); err == nil {
+			if fi.IsDir() {
+				continue
+			}
+			if target, err := rw.Readlink(name); err == nil && target == want {
+				continue
+			}
+			if err := rw.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+		if err := rw.Symlink(want, name); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // ensureImage pulls the managed image when absent, streaming pull output
@@ -1797,7 +1959,11 @@ func rawStart(nameOrID string) error {
 
 // Stop stops a running container by name or ID.
 func Stop(nameOrID string) error {
+	c, _ := inspectByNameOrID(nameOrID)
 	_, err := runDocker("stop", nameOrID)
+	if err == nil && c != nil {
+		_ = os.Remove(forwardPath(c.RunDir()))
+	}
 	return err
 }
 
@@ -1991,4 +2157,15 @@ func runScopedCreate(args ...string) ([]byte, error) {
 		prefix = append(prefix, "--label", LabelHomeVolume+"="+homes.VolumeName)
 	}
 	return runDocker(append(prefix, args...)...)
+}
+
+// runMounts are the two mounts of a split run directory (RunLayoutSplit):
+// rw/ at /run/agentbox and ro/ read-only at /run/agentbox/ro. The run
+// directory root, which holds the reaper control socket and proxy
+// registrations, is never mounted.
+func runMounts(dir string) []homes.Mount {
+	return []homes.Mount{
+		{Type: "bind", Source: paths.RunRWDir(dir), Target: paths.GuestRunDir},
+		{Type: "bind", Source: paths.RunRODir(dir), Target: paths.GuestRODir, ReadOnly: true},
+	}
 }

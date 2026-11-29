@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 )
 
 func TestValidGuestPath(t *testing.T) {
@@ -44,11 +46,11 @@ func TestSnapshotStagesFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	runDir := t.TempDir()
-	action, _, warn := Snapshot(src, ".config/x/s.json", runDir, "e1")
+	action, _, warn := snapshotT(t, src, ".config/x/s.json", runDir, "e1")
 	if action != ActionInstall || warn != "" {
 		t.Fatalf("Snapshot = %v, %q", action, warn)
 	}
-	data, err := os.ReadFile(filepath.Join(SnapshotDir(runDir, "e1"), ".config", "x", "s.json"))
+	data, err := os.ReadFile(filepath.Join(snapDir(runDir, "e1"), ".config", "x", "s.json"))
 	if err != nil || string(data) != `{"a":1}` {
 		t.Fatalf("staged content = %q, %v", data, err)
 	}
@@ -57,15 +59,15 @@ func TestSnapshotStagesFile(t *testing.T) {
 func TestSnapshotSkipsAndWarns(t *testing.T) {
 	runDir := t.TempDir()
 	// Missing host file with no prior snapshot: silent skip.
-	if action, _, warn := Snapshot("/nonexistent-auxfile-x", "a", runDir, "e1"); action != ActionNone || warn != "" {
+	if action, _, warn := snapshotT(t, "/nonexistent-auxfile-x", "a", runDir, "e1"); action != ActionNone || warn != "" {
 		t.Errorf("missing file: action=%v warn=%q", action, warn)
 	}
 	// Directory: warned skip.
-	if action, _, warn := Snapshot(t.TempDir(), "a", runDir, "e1"); action != ActionNone || !strings.Contains(warn, "regular file") {
+	if action, _, warn := snapshotT(t, t.TempDir(), "a", runDir, "e1"); action != ActionNone || !strings.Contains(warn, "regular file") {
 		t.Errorf("directory: action=%v warn=%q", action, warn)
 	}
 	// Bad guest: warned skip.
-	if action, _, warn := Snapshot("/x", "../escape", runDir, "e1"); action != ActionNone || warn == "" {
+	if action, _, warn := snapshotT(t, "/x", "../escape", runDir, "e1"); action != ActionNone || warn == "" {
 		t.Errorf("bad guest: action=%v warn=%q", action, warn)
 	}
 	// Oversized: warned skip.
@@ -73,11 +75,11 @@ func TestSnapshotSkipsAndWarns(t *testing.T) {
 	if err := os.WriteFile(big, make([]byte, MaxFileSize+1), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if action, _, warn := Snapshot(big, "a", runDir, "e1"); action != ActionNone || !strings.Contains(warn, "larger") {
+	if action, _, warn := snapshotT(t, big, "a", runDir, "e1"); action != ActionNone || !strings.Contains(warn, "larger") {
 		t.Errorf("oversized: action=%v warn=%q", action, warn)
 	}
 	// Relative host spec: warned skip.
-	if action, _, warn := Snapshot("rel/x", "a", runDir, "e1"); action != ActionNone || warn == "" {
+	if action, _, warn := snapshotT(t, "rel/x", "a", runDir, "e1"); action != ActionNone || warn == "" {
 		t.Errorf("relative host: action=%v warn=%q", action, warn)
 	}
 }
@@ -88,25 +90,25 @@ func TestSnapshotHostDeleteRemovesStaged(t *testing.T) {
 		t.Fatal(err)
 	}
 	runDir := t.TempDir()
-	if action, _, warn := Snapshot(src, "a.json", runDir, "e1"); action != ActionInstall || warn != "" {
+	if action, _, warn := snapshotT(t, src, "a.json", runDir, "e1"); action != ActionInstall || warn != "" {
 		t.Fatalf("first Snapshot = %v, %q", action, warn)
 	}
 	if err := os.Remove(src); err != nil {
 		t.Fatal(err)
 	}
-	action, marker, warn := Snapshot(src, "a.json", runDir, "e2")
+	action, marker, warn := snapshotT(t, src, "a.json", runDir, "e2")
 	if action != ActionRemove || warn != "" {
 		t.Fatalf("deleted host: action=%v warn=%q", action, warn)
 	}
 	// Until ConfirmRemove confirms delivery,
 	// every session re-emits the remove.
-	if action, _, _ := Snapshot(src, "a.json", runDir, "e3"); action != ActionRemove {
+	if action, _, _ := snapshotT(t, src, "a.json", runDir, "e3"); action != ActionRemove {
 		t.Fatalf("remove not retried before ConfirmRemove: action=%v", action)
 	}
-	if err := ConfirmRemove(runDir, "a.json", marker); err != nil {
+	if err := confirmRemoveT(t, runDir, "a.json", marker); err != nil {
 		t.Fatal(err)
 	}
-	if action, _, _ := Snapshot(src, "a.json", runDir, "e4"); action != ActionNone {
+	if action, _, _ := snapshotT(t, src, "a.json", runDir, "e4"); action != ActionNone {
 		t.Fatalf("after ConfirmRemove: action=%v", action)
 	}
 }
@@ -119,16 +121,16 @@ func TestSnapshotsStayIsolatedAcrossExecs(t *testing.T) {
 		if err := os.WriteFile(src, []byte(step.value), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if action, _, warn := Snapshot(src, "config.json", runDir, step.id); action != ActionInstall || warn != "" {
+		if action, _, warn := snapshotT(t, src, "config.json", runDir, step.id); action != ActionInstall || warn != "" {
 			t.Fatalf("%s: action=%v warning=%q", step.id, action, warn)
 		}
 	}
 	for _, step := range []struct{ id, value, home string }{{"e1", "first", home1}, {"e2", "second", home2}} {
-		manifest, err := WriteManifest(runDir, step.id, []string{"config.json"}, nil)
+		manifest, err := writeManifestT(t, runDir, step.id, []string{"config.json"}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Install(manifest, filepath.Join(runDir, paths.GuestExecDirName), SnapshotDir(runDir, step.id), step.home, func(w string) { t.Error(w) }); err != nil {
+		if _, err := Install(manifest, filepath.Join(runDir, paths.GuestExecDirName), snapDir(runDir, step.id), step.home, func(w string) { t.Error(w) }); err != nil {
 			t.Fatal(err)
 		}
 		got, err := os.ReadFile(filepath.Join(step.home, "config.json"))
@@ -144,28 +146,28 @@ func TestOldRemoveDoesNotClearNewDeliveryMarker(t *testing.T) {
 	if err := os.WriteFile(src, []byte("first"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if action, _, warn := Snapshot(src, "config.json", runDir, "e1"); action != ActionInstall || warn != "" {
+	if action, _, warn := snapshotT(t, src, "config.json", runDir, "e1"); action != ActionInstall || warn != "" {
 		t.Fatalf("first snapshot: %v %s", action, warn)
 	}
 	if err := os.Remove(src); err != nil {
 		t.Fatal(err)
 	}
-	if action, marker, _ := Snapshot(src, "config.json", runDir, "e2"); action != ActionRemove {
+	if action, marker, _ := snapshotT(t, src, "config.json", runDir, "e2"); action != ActionRemove {
 		t.Fatalf("remove action=%v", action)
 	} else {
 		if err := os.WriteFile(src, []byte("new"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if action, _, warn := Snapshot(src, "config.json", runDir, "e3"); action != ActionInstall || warn != "" {
+		if action, _, warn := snapshotT(t, src, "config.json", runDir, "e3"); action != ActionInstall || warn != "" {
 			t.Fatalf("new snapshot: %v %s", action, warn)
 		}
-		if err := ConfirmRemove(runDir, "config.json", marker); err != nil {
+		if err := confirmRemoveT(t, runDir, "config.json", marker); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Remove(src); err != nil {
 			t.Fatal(err)
 		}
-		if action, marker, _ := Snapshot(src, "config.json", runDir, "e4"); action != ActionRemove || marker != "e3" {
+		if action, marker, _ := snapshotT(t, src, "config.json", runDir, "e4"); action != ActionRemove || marker != "e3" {
 			t.Fatalf("new delivery marker lost: action=%v marker=%q", action, marker)
 		}
 	}
@@ -182,14 +184,14 @@ func TestInstallFollowsHomeDirectorySymlink(t *testing.T) {
 	if err := os.WriteFile(src, []byte("expected"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if action, _, warn := Snapshot(src, ".config/config.json", runDir, "e1"); action != ActionInstall || warn != "" {
+	if action, _, warn := snapshotT(t, src, ".config/config.json", runDir, "e1"); action != ActionInstall || warn != "" {
 		t.Fatalf("snapshot: %v %s", action, warn)
 	}
-	manifest, err := WriteManifest(runDir, "e1", []string{".config/config.json"}, nil)
+	manifest, err := writeManifestT(t, runDir, "e1", []string{".config/config.json"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Install(manifest, filepath.Join(runDir, paths.GuestExecDirName), SnapshotDir(runDir, "e1"), home, func(w string) { t.Error(w) }); err != nil {
+	if _, err := Install(manifest, filepath.Join(runDir, paths.GuestExecDirName), snapDir(runDir, "e1"), home, func(w string) { t.Error(w) }); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(filepath.Join(outside, "config.json")); err != nil || string(got) != "expected" {
@@ -199,14 +201,14 @@ func TestInstallFollowsHomeDirectorySymlink(t *testing.T) {
 
 func TestManifestRoundTripAndInstall(t *testing.T) {
 	runDir := t.TempDir()
-	srcDir := SnapshotDir(runDir, "e1")
+	srcDir := snapDir(runDir, "e1")
 	if err := os.MkdirAll(filepath.Join(srcDir, ".config", "x"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(srcDir, ".config", "x", "s.json"), []byte("staged"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	manifest, err := WriteManifest(runDir, "e1", []string{".config/x/s.json"}, nil)
+	manifest, err := writeManifestT(t, runDir, "e1", []string{".config/x/s.json"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +236,7 @@ func TestManifestRoundTripAndInstall(t *testing.T) {
 }
 
 func TestWriteManifestEmptyIsNoop(t *testing.T) {
-	p, err := WriteManifest(t.TempDir(), "e1", nil, nil)
+	p, err := writeManifestT(t, t.TempDir(), "e1", nil, nil)
 	if err != nil || p != "" {
 		t.Fatalf("empty manifest = %q, %v", p, err)
 	}
@@ -253,7 +255,7 @@ func TestInstallNoManifestIsNoop(t *testing.T) {
 
 func TestInstallSkipsUnsafeGuest(t *testing.T) {
 	runDir := t.TempDir()
-	manifest, err := WriteManifest(runDir, "e1", []string{"../escape"}, nil)
+	manifest, err := writeManifestT(t, runDir, "e1", []string{"../escape"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +276,7 @@ func TestInstallRemovesDeleted(t *testing.T) {
 	if err := os.WriteFile(target, []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	manifest, err := WriteManifest(runDir, "e1", nil, []string{"gone.json"})
+	manifest, err := writeManifestT(t, runDir, "e1", nil, []string{"gone.json"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +335,7 @@ func TestValidExecFileName(t *testing.T) {
 
 func TestWriteManifestSpecAndReadManifest(t *testing.T) {
 	runDir := t.TempDir()
-	if p, err := WriteManifestSpec(runDir, "empty", Manifest{}); err != nil || p != "" {
+	if p, err := writeManifestSpecT(t, runDir, "empty", Manifest{}); err != nil || p != "" {
 		t.Fatalf("empty WriteManifestSpec = %q, %v", p, err)
 	}
 	spec := Manifest{
@@ -343,11 +345,10 @@ func TestWriteManifestSpecAndReadManifest(t *testing.T) {
 		CleanupCLI:   "agy",
 		CleanupPaths: []string{"b", "a"},
 	}
-	p, err := WriteManifestSpec(runDir, "e1", spec)
-	if err != nil {
+	if _, err := writeManifestSpecT(t, runDir, "e1", spec); err != nil {
 		t.Fatal(err)
 	}
-	got, err := ReadManifest(p)
+	got, err := ReadManifest(openRW(t, runDir), "e1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +374,7 @@ func TestInstallRequiredSuccessAndCleanupSpec(t *testing.T) {
 		t.Fatal(err)
 	}
 	guest := ".gemini/antigravity-cli/antigravity-oauth-token"
-	manifest, err := WriteManifestSpec(runDir, "e1", Manifest{
+	manifest, err := writeManifestSpecT(t, runDir, "e1", Manifest{
 		Required:     []RequiredFile{{Source: "e1.agy-oauth-token", Guest: guest}},
 		CleanupCLI:   "agy",
 		CleanupPaths: []string{guest},
@@ -382,7 +383,7 @@ func TestInstallRequiredSuccessAndCleanupSpec(t *testing.T) {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
-	cs, err := Install(manifest, execDir, SnapshotDir(runDir, "e1"), home, func(w string) { t.Errorf("unexpected warn: %s", w) })
+	cs, err := Install(manifest, execDir, snapDir(runDir, "e1"), home, func(w string) { t.Errorf("unexpected warn: %s", w) })
 	if err != nil {
 		t.Fatalf("Install error: %v", err)
 	}
@@ -398,7 +399,7 @@ func TestInstallRequiredSuccessAndCleanupSpec(t *testing.T) {
 func TestInstallRequiredFailures(t *testing.T) {
 	t.Run("missing source", func(t *testing.T) {
 		runDir := t.TempDir()
-		manifest, err := WriteManifestSpec(runDir, "e1", Manifest{
+		manifest, err := writeManifestSpecT(t, runDir, "e1", Manifest{
 			Required: []RequiredFile{{Source: "e1.missing", Guest: ".gemini/tok"}},
 		})
 		if err != nil {
@@ -410,7 +411,7 @@ func TestInstallRequiredFailures(t *testing.T) {
 	})
 	t.Run("unsafe source name", func(t *testing.T) {
 		runDir := t.TempDir()
-		manifest, err := WriteManifestSpec(runDir, "e1", Manifest{
+		manifest, err := writeManifestSpecT(t, runDir, "e1", Manifest{
 			Required: []RequiredFile{{Source: "../escape", Guest: ".gemini/tok"}},
 		})
 		if err != nil {
@@ -422,7 +423,7 @@ func TestInstallRequiredFailures(t *testing.T) {
 	})
 	t.Run("unsafe guest path", func(t *testing.T) {
 		runDir := t.TempDir()
-		manifest, err := WriteManifestSpec(runDir, "e1", Manifest{
+		manifest, err := writeManifestSpecT(t, runDir, "e1", Manifest{
 			Required: []RequiredFile{{Source: "e1.tok", Guest: "../escape"}},
 		})
 		if err != nil {
@@ -441,7 +442,7 @@ func TestInstallRequiredFailures(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(execDir, "e1.big"), make([]byte, MaxFileSize+1), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		manifest, err := WriteManifestSpec(runDir, "e1", Manifest{
+		manifest, err := writeManifestSpecT(t, runDir, "e1", Manifest{
 			Required: []RequiredFile{{Source: "e1.big", Guest: ".gemini/tok"}},
 		})
 		if err != nil {
@@ -539,7 +540,7 @@ func TestCleanupResidual(t *testing.T) {
 func TestInstallCleanupSpecPreStart(t *testing.T) {
 	runDir := t.TempDir()
 	guest := ".gemini/antigravity-cli/antigravity-oauth-token"
-	manifest, err := WriteManifestSpec(runDir, "e1", Manifest{CleanupCLI: "agy", CleanupPaths: []string{guest}})
+	manifest, err := writeManifestSpecT(t, runDir, "e1", Manifest{CleanupCLI: "agy", CleanupPaths: []string{guest}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -549,5 +550,102 @@ func TestInstallCleanupSpecPreStart(t *testing.T) {
 	}
 	if cs.CLI != "agy" || len(cs.PreStart) != 1 || cs.PreStart[0] != guest {
 		t.Fatalf("CleanupSpec = %+v, want PreStart [%s]", cs, guest)
+	}
+}
+
+func openRW(t *testing.T, dir string) *rundir.Dir {
+	t.Helper()
+	d, err := rundir.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	return d
+}
+
+func snapDir(runDir, execID string) string { return filepath.Join(runDir, SnapshotDir(execID)) }
+
+func snapshotT(t *testing.T, host, guest, runDir, execID string) (Action, string, string) {
+	return Snapshot(host, guest, openRW(t, runDir), execID)
+}
+
+func confirmRemoveT(t *testing.T, runDir, guest, observed string) error {
+	return ConfirmRemove(openRW(t, runDir), guest, observed)
+}
+
+func writeManifestSpecT(t *testing.T, runDir, execID string, spec Manifest) (string, error) {
+	rel, err := WriteManifestSpec(openRW(t, runDir), execID, spec)
+	if rel == "" || err != nil {
+		return rel, err
+	}
+	return filepath.Join(runDir, rel), nil
+}
+
+func writeManifestT(t *testing.T, runDir, execID string, install, remove []string) (string, error) {
+	return writeManifestSpecT(t, runDir, execID, Manifest{Install: install, Remove: remove})
+}
+
+// Planted links at files/snapshots, a snapshot directory and the marker
+// lock never lead staging or cleanup outside the run directory.
+func TestSnapshotDoesNotFollowPlantedEntries(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "s.json")
+	if err := os.WriteFile(src, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runDir, outside := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "keep"), []byte("host"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(runDir, "files", "markers"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(runDir, "files", "snapshots")); err != nil {
+		t.Fatal(err)
+	}
+	_, lock := markerPaths("a.json")
+	if err := syscall.Mkfifo(filepath.Join(runDir, filepath.FromSlash(lock)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if action, _, warn := snapshotT(t, src, "a.json", runDir, "e1"); action != ActionInstall || warn != "" {
+		t.Fatalf("Snapshot = %v, %q", action, warn)
+	}
+	if b, err := os.ReadFile(filepath.Join(snapDir(runDir, "e1"), "a.json")); err != nil || string(b) != "data" {
+		t.Fatalf("staged = %q, %v", b, err)
+	}
+	// A snapshot directory replaced by a link is removed itself.
+	if err := os.RemoveAll(snapDir(runDir, "e2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, snapDir(runDir, "e2")); err != nil {
+		t.Fatal(err)
+	}
+	CleanupSnapshot(openRW(t, runDir), "e2")
+	if _, err := os.Lstat(snapDir(runDir, "e2")); !os.IsNotExist(err) {
+		t.Fatalf("planted snapshot link kept: %v", err)
+	}
+	entries, _ := os.ReadDir(outside)
+	if b, _ := os.ReadFile(filepath.Join(outside, "keep")); len(entries) != 1 || string(b) != "host" {
+		t.Fatalf("outside directory changed: %v", entries)
+	}
+}
+
+// A manifest name planted as a FIFO is replaced and never blocks.
+func TestWriteManifestReplacesFIFO(t *testing.T) {
+	runDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(runDir, "exec"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(runDir, "exec", ManifestName("e1")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := writeManifestT(t, runDir, "e1", []string{"a"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("manifest = %v, %v", fi, err)
+	}
+	if m, err := ReadManifest(openRW(t, runDir), "e1"); err != nil || len(m.Install) != 1 {
+		t.Fatalf("ReadManifest = %+v, %v", m, err)
 	}
 }

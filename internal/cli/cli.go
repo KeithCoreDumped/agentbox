@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/confighint"
@@ -237,14 +238,14 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	unlock, err := container.LockSession(id)
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
-		return 92
+		return session.ForwardExit(err)
 	}
 	defer unlock()
 	execID := session.NewExecID()
 	var release func()
 	c, _, err := container.EnsureHeldRegister(root, entry.Profile, cfg.Image.Ref(), stderr, func(c *container.Info) error {
 		var err error
-		release, err = session.LockExecAs(c.RunDir(), execID, "exec")
+		release, err = session.LockExecAs(c.RunRW(), execID, "exec")
 		return err
 	})
 	if release != nil {
@@ -300,10 +301,24 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	if len(gw.Withheld) > 0 {
 		fmt.Fprintf(stderr, "agentbox: %s not forwarded: credential gateway is on and does not replace them\n", strings.Join(gw.Withheld, ", "))
 	}
-	code, err := session.ExecHeld(*c, execID, execCwd, args[sep+1:], gw.Filter(os.Environ()), cfg.Session.EnvPassthrough, gw.Env)
+	start := time.Now()
+	var execReport session.ExecReport
+	code, err := session.ExecHeldReport(*c, execID, execCwd, args[sep+1:], gw.Filter(os.Environ()), cfg.Session.EnvPassthrough, gw.Env, &execReport)
+	event := logging.Event{Event: "session", CLI: "exec", Mode: "managed", Reason: "management-command", Workspace: root, WorkspaceID: c.WorkspaceID(), Container: c.Name, Profile: entry.Profile, ExecID: execID, DurationMs: time.Since(start).Milliseconds(), ProxyForward: execReport.ProxyForward, Notices: execReport.Notices, DroppedEnv: session.DroppedProxyEnv(*c, os.Environ(), cfg.Session.EnvPassthrough)}
+	if err != nil {
+		cat := session.ExecErrorCategory(err)
+		event.ErrorCategory = &cat
+		event.Error = err.Error()
+	} else {
+		event.ExitCode = &code
+	}
+	_ = logging.Append(event)
+	for _, n := range execReport.Notices {
+		fmt.Fprintf(stderr, "agentbox: %s: %s\n", n.Code, n.Message)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
-		return 92
+		return session.ForwardExit(err)
 	}
 	return code
 }

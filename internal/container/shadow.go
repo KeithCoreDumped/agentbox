@@ -90,6 +90,9 @@ func CheckShadow(old []LiveMount, g grants.Grant, workspace, runDir, home string
 
 	for _, n := range newMounts {
 		dest := n.key()
+		if internalRunMount(n, runDir) {
+			continue
+		}
 		if dest == "/etc/resolv.conf" {
 			continue
 		}
@@ -122,6 +125,9 @@ func CheckShadow(old []LiveMount, g grants.Grant, workspace, runDir, home string
 	// identically.
 	for _, n := range newMounts {
 		nd := n.key()
+		if internalRunMount(n, runDir) {
+			continue
+		}
 		for _, o := range old {
 			od := o.key()
 			if od == nd {
@@ -147,8 +153,14 @@ func CheckShadow(old []LiveMount, g grants.Grant, workspace, runDir, home string
 func plannedMounts(g grants.Grant, workspace, runDir, home string) []LiveMount {
 	out := []LiveMount{
 		{Type: "bind", Source: workspace, Destination: workspace},
-		{Type: "bind", Source: runDir, Destination: paths.GuestRunDir},
 		{Type: "volume", Source: homes.VolumeName, Destination: home},
+	}
+	for _, m := range runMounts(runDir) {
+		mode := ""
+		if m.ReadOnly {
+			mode = "ro"
+		}
+		out = append(out, LiveMount{Type: m.Type, Source: m.Source, Destination: m.Target, Mode: mode})
 	}
 	out = append(out, toolMounts(home)...)
 	if g.UV {
@@ -234,6 +246,15 @@ func uvCacheMount() LiveMount {
 func validUVBind(mounts []inspectMount) bool {
 	for _, m := range mounts {
 		if m.Target == uvcache.GuestRoot && m.Source == paths.UVCacheMountDir() && m.Type == "bind" && m.ReadOnly && m.BindOptions != nil && m.BindOptions.Propagation == "rslave" && m.BindOptions.ReadOnlyNonRecursive {
+			return true
+		}
+	}
+	return false
+}
+
+func internalRunMount(m LiveMount, dir string) bool {
+	for _, want := range runMounts(dir) {
+		if m.Type == want.Type && m.Source == want.Source && m.Destination == want.Target {
 			return true
 		}
 	}

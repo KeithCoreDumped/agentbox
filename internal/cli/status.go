@@ -180,6 +180,8 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(tw, "container name:\t%s\n", displayName)
 	if runDir != "" {
 		fmt.Fprintf(tw, "run dir:\t%s\n", runDir)
+		state, ports := container.ProxyTunnelStatus(runDir)
+		fmt.Fprintf(tw, "proxy tunnel:\t%s %v\n", state, ports)
 	}
 	fmt.Fprintf(tw, "configured image:\t%s\n", cfg.Image.Ref())
 	if cfgErr != nil {

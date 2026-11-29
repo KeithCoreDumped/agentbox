@@ -31,35 +31,41 @@ const (
 
 // Event is one invocation record. Lines stay under 4 KB so concurrent
 // appends are atomic.
+type ProxyForward struct {
+	Name string `json:"name"`
+	Port uint16 `json:"port"`
+}
+
 type Event struct {
-	GatewayEnv            []string `json:"gatewayEnv,omitempty"`
-	Time                  string   `json:"time"`
-	Event                 string   `json:"event"` // "session" | "passthrough" | ...
-	CLI                   string   `json:"cli"`
-	Mode                  string   `json:"mode,omitempty"` // "host" | "managed"; empty for pre-routing rejects
-	Reason                string   `json:"reason"`
-	Cwd                   string   `json:"cwd,omitempty"`
-	Workspace             string   `json:"workspace,omitempty"`
-	WorkspaceID           string   `json:"workspaceId,omitempty"`
-	Container             string   `json:"container,omitempty"`
-	Profile               string   `json:"profile,omitempty"`
-	ContainerCreated      bool     `json:"containerCreated,omitempty"`
-	ExecID                string   `json:"execId,omitempty"`
-	ArgShape              []string `json:"argShape,omitempty"` // redacted argv, whitelist only
-	Argc                  int      `json:"argc,omitempty"`
-	ChildPID              int      `json:"childPid,omitempty"`
-	DurationMs            int64    `json:"durationMs,omitempty"`
-	ExitCode              *int     `json:"exitCode,omitempty"`
-	ErrorCategory         *string  `json:"errorCategory"`                   // agentbox|docker|provisioning|cli|null
-	DroppedEnv            []string `json:"droppedEnv,omitempty"`            // names of loopback proxy vars withheld; never values
-	CodexCredentialSource string   `json:"codexCredentialSource,omitempty"` // env|host; never the endpoint or key
-	AgyCredentialSource   string   `json:"agyCredentialSource,omitempty"`   // api-key|oauth-keychain|oauth-secret-service|oauth-file; never secret values
-	ConfigSkipped         []string `json:"configSkipped,omitempty"`         // CLI settings keys not applied (caller --settings won); names only
-	Permission            string   `json:"permission,omitempty"`            // full|ask approval default for managed sessions
-	PermissionSource      string   `json:"permissionSource,omitempty"`      // default|workspace
-	Error                 string   `json:"error,omitempty"`
-	Notices               []Notice `json:"notices,omitempty"`
-	OptionalMissing       []string `json:"optionalMissing,omitempty"`
+	ProxyForward          []ProxyForward `json:"proxyForward,omitempty"`
+	GatewayEnv            []string       `json:"gatewayEnv,omitempty"`
+	Time                  string         `json:"time"`
+	Event                 string         `json:"event"` // "session" | "passthrough" | ...
+	CLI                   string         `json:"cli"`
+	Mode                  string         `json:"mode,omitempty"` // "host" | "managed"; empty for pre-routing rejects
+	Reason                string         `json:"reason"`
+	Cwd                   string         `json:"cwd,omitempty"`
+	Workspace             string         `json:"workspace,omitempty"`
+	WorkspaceID           string         `json:"workspaceId,omitempty"`
+	Container             string         `json:"container,omitempty"`
+	Profile               string         `json:"profile,omitempty"`
+	ContainerCreated      bool           `json:"containerCreated,omitempty"`
+	ExecID                string         `json:"execId,omitempty"`
+	ArgShape              []string       `json:"argShape,omitempty"` // redacted argv, whitelist only
+	Argc                  int            `json:"argc,omitempty"`
+	ChildPID              int            `json:"childPid,omitempty"`
+	DurationMs            int64          `json:"durationMs,omitempty"`
+	ExitCode              *int           `json:"exitCode,omitempty"`
+	ErrorCategory         *string        `json:"errorCategory"`                   // agentbox|docker|provisioning|cli|null
+	DroppedEnv            []string       `json:"droppedEnv,omitempty"`            // names of loopback proxy vars withheld; never values
+	CodexCredentialSource string         `json:"codexCredentialSource,omitempty"` // env|host; never the endpoint or key
+	AgyCredentialSource   string         `json:"agyCredentialSource,omitempty"`   // api-key|oauth-keychain|oauth-secret-service|oauth-file; never secret values
+	ConfigSkipped         []string       `json:"configSkipped,omitempty"`         // CLI settings keys not applied (caller --settings won); names only
+	Permission            string         `json:"permission,omitempty"`            // full|ask approval default for managed sessions
+	PermissionSource      string         `json:"permissionSource,omitempty"`      // default|workspace
+	Error                 string         `json:"error,omitempty"`
+	Notices               []Notice       `json:"notices,omitempty"`
+	OptionalMissing       []string       `json:"optionalMissing,omitempty"`
 }
 
 type Notice struct {
@@ -159,6 +165,7 @@ func Append(e Event) error {
 		e.Notices = nil
 		e.ConfigSkipped = nil
 		e.DroppedEnv = nil
+		e.ProxyForward = nil
 		e.OptionalMissing = nil
 		if line, err = json.Marshal(e); err != nil {
 			return err

@@ -47,7 +47,7 @@ func TestKillExecArgs(t *testing.T) {
 func TestReapExecKillsOrphan(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	fakeDocker(t, killRecordingDocker)
-	execDir := execDir(paths.RunDir("c"))
+	execDir := paths.RunExecDir(paths.RunDir("c"))
 	if err := os.MkdirAll(execDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestReapExecKillsOrphan(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reapExec("c", execDir, "id1")
+	reapExec("c", openRWTest(t, paths.RunDir("c")), "id1")
 
 	calls, err := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "execcalls"))
 	if err != nil {
@@ -97,7 +97,7 @@ func TestReapExecKillsOrphan(t *testing.T) {
 func TestReapExecSkipsExitedSession(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	fakeDocker(t, killRecordingDocker)
-	execDir := execDir(paths.RunDir("c"))
+	execDir := paths.RunExecDir(paths.RunDir("c"))
 	if err := os.MkdirAll(execDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestReapExecSkipsExitedSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reapExec("c", execDir, "id2")
+	reapExec("c", openRWTest(t, paths.RunDir("c")), "id2")
 
 	calls, err := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "execcalls"))
 	if err != nil {
@@ -124,7 +124,7 @@ func TestReapExecSkipsExitedSession(t *testing.T) {
 func TestReapExecBlocksUntilRelease(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	fakeDocker(t, killRecordingDocker)
-	execDir := execDir(paths.RunDir("c"))
+	execDir := paths.RunExecDir(paths.RunDir("c"))
 	if err := os.MkdirAll(execDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -137,9 +137,10 @@ func TestReapExecBlocksUntilRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	rw := openRWTest(t, paths.RunDir("c"))
 	done := make(chan struct{})
 	go func() {
-		reapExec("c", execDir, "id3")
+		reapExec("c", rw, "id3")
 		close(done)
 	}()
 
@@ -176,7 +177,7 @@ func TestEnsureReaperProbesLock(t *testing.T) {
 	}
 
 	// Lock held → no spawn.
-	unlock, err := fslock.Lock(reaperLockPath(c.RunDir()))
+	unlock, err := fslock.Lock(filepath.Join(c.RunDir(), reaperLockName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +194,12 @@ func TestEnsureReaperProbesLock(t *testing.T) {
 // lock+pid pair is reaped, and the reaper exits once the container
 // reports stopped.
 func TestRunReaperReapsAndExitsOnStop(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	stateDir, e := os.MkdirTemp("/tmp", "ab-reaper-")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer os.RemoveAll(stateDir)
+	t.Setenv("XDG_STATE_HOME", stateDir)
 	dir := t.TempDir()
 	stub := `#!/bin/sh
 dir="$(dirname "$0")"
@@ -219,7 +225,7 @@ exit 0
 	reaperPollInterval = 10 * time.Millisecond
 	t.Cleanup(func() { reaperPollInterval = oldPoll })
 
-	execDir := execDir(paths.RunDir("c"))
+	execDir := paths.RunExecDir(paths.RunDir("c"))
 	if err := os.MkdirAll(execDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +267,7 @@ func TestCleanupResidualExecArgs(t *testing.T) {
 func TestReapExecCallsCleanupResidual(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	fakeDocker(t, killRecordingDocker)
-	execDir := execDir(paths.RunDir("c"))
+	execDir := paths.RunExecDir(paths.RunDir("c"))
 	if err := os.MkdirAll(execDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +282,7 @@ func TestReapExecCallsCleanupResidual(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reapExec("c", execDir, "id9")
+	reapExec("c", openRWTest(t, paths.RunDir("c")), "id9")
 
 	calls, err := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "execcalls"))
 	if err != nil {

@@ -1,13 +1,19 @@
 package shim
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
+	"github.com/KeithCoreDumped/agentbox/internal/logging"
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/session"
 )
 
 func TestSanitizePathDropsShimDir(t *testing.T) {
@@ -216,5 +222,31 @@ func TestCollectNoticesAgy(t *testing.T) {
 	}
 	if argUnsupported != 2 {
 		t.Errorf("want 2 agy-arg-unsupported notices, got %d (%+v)", argUnsupported, notices)
+	}
+}
+
+func TestLogSessionForwardFailureCategoryAndCause(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	for _, tc := range []struct {
+		code       int
+		cause, cat string
+	}{
+		{92, "proxy reaper unavailable", "provisioning"},
+		{95, "at most 8 distinct proxy targets per container", "config"},
+	} {
+		err := &session.ForwardError{Code: tc.code, Cause: errors.New(tc.cause)}
+		logSession(sessionLog{name: "claude", argv: []string{"claude"}, root: "/ws", profile: "default", start: time.Now(), err: err})
+		data, e := os.ReadFile(paths.LogFile())
+		if e != nil {
+			t.Fatal(e)
+		}
+		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+		var ev logging.Event
+		if e := json.Unmarshal([]byte(lines[len(lines)-1]), &ev); e != nil {
+			t.Fatal(e)
+		}
+		if ev.ErrorCategory == nil || *ev.ErrorCategory != tc.cat || !strings.Contains(ev.Error, tc.cause) {
+			t.Errorf("code %d: %+v", tc.code, ev)
+		}
 	}
 }

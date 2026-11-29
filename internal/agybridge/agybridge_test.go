@@ -12,6 +12,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/oauthbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 )
 
 func TestFixedEnvAndPaths(t *testing.T) {
@@ -404,10 +405,16 @@ func TestWriteSettingsFile(t *testing.T) {
 		ModelProviderKey: ModelProviderGemini,
 	}
 
-	hostPath, guestPath, err := WriteSettingsFile(runDir, execID, proj)
+	rw, err := rundir.Open(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	rel, guestPath, err := WriteSettingsFile(rw, execID, proj)
 	if err != nil {
 		t.Fatalf("WriteSettingsFile() error: %v", err)
 	}
+	hostPath := filepath.Join(runDir, rel)
 	wantHost := filepath.Join(paths.RunExecDir(runDir), execID+"."+SettingsExecFileSuffix)
 	if hostPath != wantHost {
 		t.Errorf("hostPath = %q, want %q", hostPath, wantHost)
@@ -485,5 +492,36 @@ func TestArgWarnings(t *testing.T) {
 				t.Errorf("warnings leaked flag value: %q", joined)
 			}
 		})
+	}
+}
+
+// A settings file name planted as a link to a host file is replaced, not
+// followed, and the host file keeps its content.
+func TestWriteSettingsFileReplacesPlantedLink(t *testing.T) {
+	runDir, outside := t.TempDir(), t.TempDir()
+	victim := filepath.Join(outside, "victim")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(runDir, "exec"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(runDir, "exec", "e1."+SettingsExecFileSuffix)); err != nil {
+		t.Fatal(err)
+	}
+	rw, err := rundir.Open(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	rel, _, err := WriteSettingsFile(rw, "e1", map[string]any{"model": "m"})
+	if err != nil {
+		t.Fatalf("WriteSettingsFile: %v", err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "keep" {
+		t.Fatalf("host file changed: %q", b)
+	}
+	if fi, err := os.Lstat(filepath.Join(runDir, rel)); err != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("settings file = %v, %v; want a regular file", fi, err)
 	}
 }

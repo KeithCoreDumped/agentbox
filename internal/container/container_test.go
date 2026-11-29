@@ -276,7 +276,7 @@ case "$1" in
         "{{.Id}}") echo "sha256:deadbeef" ;;
         "{{json .RootFS.Layers}}")
           if [ "$5" = "sha256:deadbeef" ] || [ "$5" = "img:tag" ]; then echo '["sha256:l1"]'; else echo '["sha256:l1","sha256:l2","sha256:l3"]'; fi ;;
-        *) if [ -n "$5" ] && [ -f "$dir/image-labels/$5" ]; then cat "$dir/image-labels/$5"; elif [ -f "$dir/image-labels.json" ]; then cat "$dir/image-labels.json"; else echo '{"io.agentbox.helper-protocol":"6","io.agentbox.compat-epoch":"1"}'; fi ;;
+        *) if [ -n "$5" ] && [ -f "$dir/image-labels/$5" ]; then cat "$dir/image-labels/$5"; elif [ -f "$dir/image-labels.json" ]; then cat "$dir/image-labels.json"; else echo '{"io.agentbox.helper-protocol":"7","io.agentbox.compat-epoch":"1"}'; fi ;;
       esac
     fi ;;
   version)
@@ -419,7 +419,7 @@ func ensureInspectTemplate(id, root string) string {
 	if err != nil {
 		home = "/home/test"
 	}
-	return strings.ReplaceAll(fmt.Sprintf(`[{"Id":"__CID__","Name":"/__NAME__","State":{"Status":"__STATE__"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"6","agentbox.generation":"__GEN__","agentbox.compat-epoch":"1","agentbox.workspace-id":"%s","agentbox.workspace":"%s","agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]},"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Destination":%q}]}]`,
+	return strings.ReplaceAll(fmt.Sprintf(`[{"Id":"__CID__","Name":"/__NAME__","State":{"Status":"__STATE__"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"7","agentbox.generation":"__GEN__","agentbox.compat-epoch":"1","agentbox.workspace-id":"%s","agentbox.workspace":"%s","agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]},"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Destination":%q}]}]`,
 		id, root, id, home, homes.HomeRel(id), home), "agentbox-homes-v1", homes.VolumeName)
 }
 
@@ -440,7 +440,7 @@ const testPublishedImage = "ghcr.io/keithcoredumped/agentbox-base:dev"
 
 func setImageVersion(t *testing.T, revision int) {
 	t.Helper()
-	data := fmt.Sprintf(`{"io.agentbox.helper-protocol":"6","io.agentbox.compat-epoch":"1","io.agentbox.revision":"%d"}`, revision)
+	data := fmt.Sprintf(`{"io.agentbox.helper-protocol":"7","io.agentbox.compat-epoch":"1","io.agentbox.revision":"%d"}`, revision)
 	if err := os.WriteFile(filepath.Join(filepath.Dir(dockerBin), "image-labels.json"), []byte(data), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -485,7 +485,9 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 		"--init",
 		"--label agentbox.workspace-id=" + id,
 		"--mount type=bind,src=" + root + ",dst=" + root + " ",
-		"--mount type=bind,src=" + paths.WorkspaceRunDir(id[:12], 1) + ",dst=" + paths.GuestRunDir + " ",
+		"--label agentbox.run-layout=2",
+		"--mount type=bind,src=" + paths.RunRWDir(paths.WorkspaceRunDir(id[:12], 1)) + ",dst=" + paths.GuestRunDir + " ",
+		"--mount type=bind,src=" + paths.RunRODir(paths.WorkspaceRunDir(id[:12], 1)) + ",dst=" + paths.GuestRODir + ",readonly ",
 		"--mount " + homes.CreateMountSpec(hostHome, id),
 		"-e HOME=" + hostHome,
 		"-e USER=" + hostUser,
@@ -499,8 +501,8 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 		t.Errorf("create args missing --user %s:\n%s", u, create)
 	}
 
-	// container.json must be written into the run dir before create.
-	meta, err := os.ReadFile(filepath.Join(paths.WorkspaceRunDir(id[:12], 1), "container.json"))
+	// container.json must be written into the run dir's ro/ part before create.
+	meta, err := os.ReadFile(filepath.Join(paths.RunRODir(paths.WorkspaceRunDir(id[:12], 1)), "container.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -534,13 +536,13 @@ func TestEnsureCreatesStartsAndReuses(t *testing.T) {
 func TestImageAuxProtocol(t *testing.T) {
 	fakeDocker(t, `#!/bin/sh
 if [ "$1" = "image" ]; then
-  echo '{"io.agentbox.helper-protocol":"6"}'
+  echo '{"io.agentbox.helper-protocol":"7"}'
   exit 0
 fi
 exit 0
 `)
 	v, err := ImageAuxProtocol("img:tag")
-	if err != nil || v != 6 {
+	if err != nil || v != 7 {
 		t.Fatalf("ImageAuxProtocol = %d, %v", v, err)
 	}
 }
@@ -564,13 +566,13 @@ exit 0
 func TestExecAuxProtocol(t *testing.T) {
 	fakeDocker(t, `#!/bin/sh
 if [ "$1" = "inspect" ] && [ "$2" = "c1" ]; then
-  echo '[{"Id":"c1","Config":{"Labels":{"io.agentbox.helper-protocol":"6"}}}]'
+  echo '[{"Id":"c1","Config":{"Labels":{"io.agentbox.helper-protocol":"7"}}}]'
   exit 0
 fi
 exit 1
 `)
 	v, err := ExecAuxProtocol("c1")
-	if err != nil || v != 6 {
+	if err != nil || v != 7 {
 		t.Fatalf("ExecAuxProtocol = %d, %v", v, err)
 	}
 }
@@ -648,13 +650,39 @@ func TestCreateArgsLayout(t *testing.T) {
 		"-e AGENTBOX_WORKSPACE=/Users/alice/src/proj",
 		"-e AGENTBOX_GUEST_PLATFORM=linux",
 		"--mount type=bind,src=/Users/alice/src/proj,dst=/Users/alice/src/proj ",
-		"--mount type=bind,src=/host/run/proj-managed-abc-g1,dst=" + paths.GuestRunDir + " ",
+		"--mount type=bind,src=/host/run/proj-managed-abc-g1/rw,dst=" + paths.GuestRunDir + " ",
+		"--mount type=bind,src=/host/run/proj-managed-abc-g1/ro,dst=" + paths.GuestRODir + ",readonly ",
+		"--label agentbox.run-layout=" + RunLayoutSplit,
+		"-e PATH=" + paths.GuestToolsBin + ":",
 		"--mount " + homes.CreateMountSpec("/Users/alice", "id123"),
 		"img:tag sleep infinity",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("createArgs missing %q:\n%s", want, joined)
 		}
+	}
+}
+
+// A split run directory is mounted as exactly rw/ and ro/; the root, which
+// holds host-only control files, never is.
+func TestCreateArgsMountsOnlySplitRunParts(t *testing.T) {
+	run := "/host/run/ws/1"
+	args := mustCreateArgs(t, createOpts{
+		Name: "n", Root: "/ws", Profile: "default", ID: "id", ImageTag: "img", Digest: "dig",
+		RunDir: run, User: "alice", Home: "/home/alice", Generation: 1,
+	})
+	var runSpecs []string
+	for i, a := range args {
+		if (a == "--mount" || a == "-v") && i+1 < len(args) && strings.Contains(args[i+1], run) {
+			runSpecs = append(runSpecs, args[i+1])
+		}
+	}
+	want := []string{
+		"type=bind,src=" + run + "/rw,dst=/run/agentbox",
+		"type=bind,src=" + run + "/ro,dst=/run/agentbox/ro,readonly",
+	}
+	if strings.Join(runSpecs, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("run directory mounts = %q, want %q", runSpecs, want)
 	}
 }
 
@@ -802,7 +830,7 @@ func TestApplyGrantRefusesActiveExec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lockPath := filepath.Join(paths.RunExecDir(c.RunDir()), "sess.lock")
+	lockPath := filepath.Join(paths.RunExecDir(c.RunRW()), "sess.lock")
 	unlock, err := fslock.Lock(lockPath)
 	if err != nil {
 		t.Fatal(err)
@@ -991,7 +1019,7 @@ func TestApplyGrantInvalidGrantKeepsContainer(t *testing.T) {
 	if strings.Contains(string(calls), "rm -f") {
 		t.Fatalf("invalid grant must not remove the container:\n%s", calls)
 	}
-	if _, err := os.Stat(filepath.Join(c.RunDir(), "container.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(c.RunRO(), "container.json")); err != nil {
 		t.Fatalf("run dir must survive: %v", err)
 	}
 }

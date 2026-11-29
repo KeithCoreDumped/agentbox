@@ -3,10 +3,10 @@ package grants
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
+	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 )
 
 // SnapshotMount is one mount as recorded at docker create, including the
@@ -69,7 +69,8 @@ func WriteSnapshot(runDir string, g Grant) error {
 
 // ReadSnapshot loads grants.json from a container run dir.
 func ReadSnapshot(runDir string) (Snapshot, error) {
-	data, err := os.ReadFile(filepath.Join(runDir, SnapshotName))
+	// An older container sees the run dir root; never follow a link there.
+	data, err := rundir.ReadRegularFile(runDir, SnapshotName, 1<<20)
 	if err != nil {
 		return Snapshot{}, err
 	}

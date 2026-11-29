@@ -90,7 +90,7 @@ def main():
         workspace_id = info["Config"]["Labels"]["agentbox.workspace-id"]
         recorded = json.loads(info["Config"]["Labels"]["agentbox.conda"])
         assert recorded["Prefix"] == str(prefix)
-        assert "CONDARC=/run/agentbox/config/condarc" in info["Config"]["Env"]
+        assert "CONDARC=/run/agentbox/ro/config/condarc" in info["Config"]["Env"]
         for m in recorded["Mounts"]:
             mounted = [x for x in info["Mounts"] if x["Source"] == m["Path"] and x["Destination"] == m["Path"]]
             assert len(mounted) == 1 and not mounted[0]["RW"]
@@ -99,7 +99,7 @@ def main():
         def guest(*args, check=True):
             return docker("exec", cid, "/usr/local/bin/agentbox-exec", "--", *args, check=check)
 
-        assert guest("sh", "-c", "command -v conda").stdout.decode().strip() == "/run/agentbox/tools/bin/conda"
+        assert guest("sh", "-c", "command -v conda").stdout.decode().strip() == "/run/agentbox/ro/tools/bin/conda"
         shown = json.loads(guest("conda", "config", "--show", "pkgs_dirs", "envs_dirs", "--json").stdout)
         assert shown["pkgs_dirs"][0] == str(home / ".cache/agentbox/conda-pkgs")
         assert shown["envs_dirs"][0] == str(home / ".conda/envs")
@@ -120,7 +120,7 @@ def main():
         # the generated file without changing the container identity.
         with (home / ".condarc").open("a") as f:
             f.write("\n# acceptance refresh\n")
-        runtime = Path(next(m["Source"] for m in info["Mounts"] if m["Destination"] == "/run/agentbox"))
+        runtime = Path(next(m["Source"] for m in info["Mounts"] if m["Destination"] == "/run/agentbox/ro"))
         generated = runtime / "config/condarc"
         generated.write_text("invalid: fixture\n")
         run([shim / "claude", "--print", "fixture"], execution_env=minimal)

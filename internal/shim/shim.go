@@ -28,6 +28,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 
 	"github.com/KeithCoreDumped/agentbox/internal/routing"
+	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
 	"github.com/KeithCoreDumped/agentbox/internal/uvcache"
@@ -290,7 +291,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	var releaseExec func()
 	c, created, err := container.EnsureHeldRegister(root, profile, cfg.Image.Ref(), os.Stderr, func(c *container.Info) error {
 		var err error
-		releaseExec, err = session.LockExecAs(c.RunDir(), execID, name)
+		releaseExec, err = session.LockExecAs(c.RunRW(), execID, name)
 		return err
 	})
 	if releaseExec != nil {
@@ -406,18 +407,42 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		}
 	}
 
+	// exec/ and files/ staging goes only through a handle confined to the
+	// container-writable run directory: the container may have replaced
+	// any entry there with a link (design 02 §10). Planted entries are
+	// repaired in place; what cannot be repaired fails provisioning.
+	runDir, err := rundir.Open(c.RunRW())
+	if err == nil {
+		defer runDir.Close()
+		for _, rel := range []string{paths.GuestExecDirName, paths.GuestFilesDirName + "/" + auxfiles.SnapshotSubdirName} {
+			if err = runDir.EnsureDir(rel); err != nil {
+				break
+			}
+		}
+	}
+	if err != nil {
+		logSession(sessionLog{
+			name: name, argv: argv, cwd: cwd, decision: d,
+			root: root, profile: profile, container: c, created: created,
+			execID: execID, start: start, err: err,
+			warnings: configWarnings, skipped: skippedKeys, credSource: credSource, agyCredSource: agyCredSource,
+			permission: permission, permissionSource: permissionSource,
+		})
+		fmt.Fprintf(os.Stderr, "Agentbox: cannot prepare the session run directory: %v\n", err)
+		return exitProvisioning
+	}
+
 	// Per-exec files under the run dir; removed when the session ends,
 	// or by the reaper if this shim dies first (design 03 §4).
 	var cleanup []string
 	defer func() {
-		for _, p := range cleanup {
-			_ = os.Remove(p)
+		for _, rel := range cleanup {
+			_ = runDir.Remove(rel)
 		}
 	}()
 
 	// Auxiliary config files: snapshot on the host, manifest for the
 	// in-container installer (design 02 §8.4). Applies to both CLIs.
-	runDir := c.RunDir()
 	var install, remove []string
 	var optionalMissing []string
 	requiredAux := false
@@ -453,7 +478,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		}
 	}
 	if len(grokCfg) > 0 {
-		hostPath, err := grokbridge.WriteFile(runDir, execID, grokCfg)
+		rel, err := grokbridge.WriteFile(runDir, execID, grokCfg)
 		if err != nil {
 			logSession(sessionLog{
 				name: name, argv: argv, cwd: cwd, decision: d,
@@ -465,8 +490,10 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			fmt.Fprintf(os.Stderr, "Agentbox: cannot write Grok config projection: %v\n", err)
 			return exitProvisioning
 		}
-		cleanup = append(cleanup, hostPath)
-		action, _, warn := auxfiles.Snapshot(hostPath, grokbridge.GuestFile(), runDir, execID)
+		cleanup = append(cleanup, rel)
+		// Stage the bytes directly: re-reading the exec/ copy would read
+		// a file the container can replace.
+		action, warn := auxfiles.SnapshotData(grokCfg, grokbridge.GuestFile(), runDir, execID)
 		if action != auxfiles.ActionInstall {
 			cause := warn
 			if cause == "" {
@@ -491,7 +518,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		auxCleanupPaths = []string{agybridge.GuestOAuthTokenPath}
 		requiredAux = true
 		if agyAuthMode == agybridge.AuthOAuth && len(agyOAuthRaw) > 0 {
-			hostPath, fileName, err := oauthbridge.WriteExecFile(runDir, execID, agybridge.OAuthExecFileSuffix, agyOAuthRaw)
+			rel, fileName, err := oauthbridge.WriteExecFile(runDir, execID, agybridge.OAuthExecFileSuffix, agyOAuthRaw)
 			if err != nil {
 				logSession(sessionLog{
 					name: name, argv: argv, cwd: cwd, decision: d,
@@ -503,7 +530,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 				fmt.Fprintf(os.Stderr, "Agentbox: cannot stage agy OAuth credential: %v\n", err)
 				return exitProvisioning
 			}
-			cleanup = append(cleanup, hostPath)
+			cleanup = append(cleanup, rel)
 			auxRequired = append(auxRequired, auxfiles.RequiredFile{
 				Source: fileName,
 				Guest:  agybridge.GuestOAuthTokenPath,
@@ -563,7 +590,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	// with the skipped key names (never values) (design 02 §8.3).
 	var injectArgs []string
 	if len(claudeProj) > 0 {
-		hostPath, err := claudebridge.WriteFile(runDir, execID, claudeProj)
+		rel, err := claudebridge.WriteFile(runDir, execID, claudeProj)
 		if err != nil {
 			logSession(sessionLog{
 				name: name, argv: argv, cwd: cwd, decision: d,
@@ -575,11 +602,11 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			fmt.Fprintf(os.Stderr, "Agentbox: cannot write Claude settings projection: %v\n", err)
 			return exitProvisioning
 		}
-		cleanup = append(cleanup, hostPath)
+		cleanup = append(cleanup, rel)
 		injectArgs = []string{"--settings", claudebridge.GuestFile(execID)}
 	}
 	if len(agyProj) > 0 {
-		hostPath, guestPath, err := agybridge.WriteSettingsFile(runDir, execID, agyProj)
+		rel, guestPath, err := agybridge.WriteSettingsFile(runDir, execID, agyProj)
 		if err != nil {
 			logSession(sessionLog{
 				name: name, argv: argv, cwd: cwd, decision: d,
@@ -591,7 +618,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			fmt.Fprintf(os.Stderr, "Agentbox: cannot write agy settings projection: %v\n", err)
 			return exitProvisioning
 		}
-		cleanup = append(cleanup, hostPath)
+		cleanup = append(cleanup, rel)
 		injectArgs = append([]string{"--settings", guestPath}, injectArgs...)
 	}
 
@@ -604,7 +631,8 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		userArgs = codexConfigScopes(bridgeArgs, userArgs)
 	}
 	cliArgv = append(cliArgv, userArgs...)
-	code, err := session.ExecHeld(*c, execID, execCwd, cliArgv, gw.Filter(os.Environ()), cfg.Session.EnvPassthrough, extraEnv)
+	var execReport session.ExecReport
+	code, err := session.ExecHeldReport(*c, execID, execCwd, cliArgv, gw.Filter(os.Environ()), cfg.Session.EnvPassthrough, extraEnv, &execReport)
 	// err == nil means the wrapper ran, and it installs before spawning
 	// the CLI — whatever the CLI's exit code, the removals were applied.
 	if err == nil && confirmRemove {
@@ -616,6 +644,11 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	}
 	dropped := session.DroppedProxyEnv(*c, os.Environ(), cfg.Session.EnvPassthrough)
 	notices := collectNotices(*c, cfg, dropped, settingsSkipped, agySettingsSkipped, configWarnings)
+	for _, n := range execReport.Notices {
+		if n.Code != "dropped-proxy" {
+			notices = append(notices, n)
+		}
+	}
 	if len(gw.Withheld) > 0 {
 		notices = append(notices, logging.Notice{Code: "gateway-withheld", Message: strings.Join(gw.Withheld, ", ") + " not forwarded: credential gateway is on and does not replace them"})
 	}
@@ -623,7 +656,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		name: name, argv: argv, cwd: cwd, decision: d,
 		root: root, profile: profile, container: c, created: created,
 		execID: execID, start: start, code: code, err: err,
-		gatewayEnv: gatewayEnv, dropped: dropped, skipped: skippedKeys, warnings: configWarnings,
+		proxyForward: execReport.ProxyForward, gatewayEnv: gatewayEnv, dropped: dropped, skipped: skippedKeys, warnings: configWarnings,
 		credSource: credSource, agyCredSource: agyCredSource,
 		permission: permission, permissionSource: permissionSource, notices: notices, optionalMissing: optionalMissing,
 	})
@@ -631,7 +664,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		fmt.Fprintf(os.Stderr,
 			"Agentbox: managed session failed\nworkspace: %s\ncontainer: %s\ncause: %v\nhint: run `agentbox doctor`\n",
 			root, c.Name, err)
-		return exitProvisioning
+		return session.ForwardExit(err)
 	}
 	if term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) && len(notices) > 0 {
 		fmt.Fprintf(os.Stderr, "agentbox: %d notices for this session (%s):\n", len(notices), shortExecID(execID))
@@ -674,7 +707,7 @@ func collectNotices(c container.Info, cfg config.Config, dropped []string, setti
 		if c.Labels[container.LabelNetwork] == "proxy" {
 			add("dropped-proxy", "proxied workspace; proxy variables are not forwarded: "+name)
 		} else {
-			add("dropped-proxy", name+" points to loopback and was not forwarded")
+			add("dropped-proxy", name+" points to loopback and was not forwarded; run agentbox upgrade to enable forwarding")
 		}
 	}
 	if settingsSkipped {
@@ -788,6 +821,7 @@ type sessionLog struct {
 	start                            time.Time
 	code                             int
 	err                              error
+	proxyForward                     []logging.ProxyForward
 	dropped, skipped, warnings       []string
 	gatewayEnv                       []string
 	optionalMissing                  []string
@@ -816,6 +850,7 @@ func logSession(s sessionLog) {
 		Argc:                  len(s.argv) - 1,
 		DurationMs:            time.Since(s.start).Milliseconds(),
 		DroppedEnv:            s.dropped,
+		ProxyForward:          s.proxyForward,
 		GatewayEnv:            s.gatewayEnv,
 		CodexCredentialSource: string(s.credSource),
 		AgyCredentialSource:   s.agyCredSource,
@@ -829,7 +864,7 @@ func logSession(s sessionLog) {
 		e.Container = s.container.Name
 	}
 	if s.err != nil {
-		cat := "provisioning"
+		cat := session.ExecErrorCategory(s.err)
 		e.ErrorCategory = &cat
 		e.Error = s.err.Error()
 	} else {

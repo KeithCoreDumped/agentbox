@@ -5,6 +5,7 @@ package cli
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,7 +60,7 @@ func setupDoctor(t *testing.T, cliVersion, imageReply string, imageMissing bool)
 		t.Fatal(err)
 	}
 
-	imageCase := fmt.Sprintf(`echo '{"io.agentbox.helper-protocol":"6","io.agentbox.claude-code.version":%q,"io.agentbox.codex.version":%q,"io.agentbox.grok.version":%q}'`, imageReply, imageReply, imageReply)
+	imageCase := fmt.Sprintf(`echo '{"io.agentbox.helper-protocol":"7","io.agentbox.claude-code.version":%q,"io.agentbox.codex.version":%q,"io.agentbox.grok.version":%q}'`, imageReply, imageReply, imageReply)
 	if imageMissing {
 		imageCase = `echo "Error: No such image: x" >&2; exit 1`
 	}
@@ -74,7 +75,7 @@ case "$1" in
     ;;
   run)
     for a in "$@"; do
-      [ "$a" = "--aux-protocol" ] && { echo 6; exit 0; }
+      [ "$a" = "--aux-protocol" ] && { echo 7; exit 0; }
       [ "$a" = "--home-list" ] && { echo '[]'; exit 0; }
     done
     echo "%s"
@@ -279,22 +280,27 @@ func TestDoctorClaudeCredentials(t *testing.T) {
 	}
 }
 
-func TestDoctorWarnsLoopbackProxy(t *testing.T) {
+func TestDoctorProbesLoopbackProxy(t *testing.T) {
 	setupDoctor(t, "2.0.5 (Claude Code)", "2.0.5 (Claude Code)", false)
 	for _, k := range []string{"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"} {
 		t.Setenv(k, "")
 	}
-	t.Setenv("https_proxy", "http://127.0.0.1:50937")
+	l, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer l.Close()
+	t.Setenv("https_proxy", "http://"+l.Addr().String())
 	t.Setenv("HTTP_PROXY", "http://10.0.0.2:3128")
 
 	var out bytes.Buffer
 	if code := Run([]string{"doctor"}, &out, &out); code != 0 {
 		t.Fatalf("doctor exit = %d, want 0 (warning only):\n%s", code, out.String())
 	}
-	if !strings.Contains(out.String(), "[warn] https_proxy point at loopback") {
+	if !strings.Contains(out.String(), "[ok]   https_proxy: host loopback proxy reachable") {
 		t.Errorf("want loopback proxy warning:\n%s", out.String())
 	}
-	if strings.Contains(out.String(), "50937") || strings.Contains(out.String(), "HTTP_PROXY point") {
+	if strings.Contains(out.String(), l.Addr().String()) || strings.Contains(out.String(), "HTTP_PROXY point") {
 		t.Errorf("doctor leaked a value or flagged a non-loopback proxy:\n%s", out.String())
 	}
 }
@@ -724,7 +730,7 @@ func TestInspectShowsContainer(t *testing.T) {
 	name := workspace.ContainerName(canonical, workspace.DefaultProfile)
 
 	dockerDir := t.TempDir()
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"6","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.image":"ghcr.io/keithcoredumped/agentbox-base:dev"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"7","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.image":"ghcr.io/keithcoredumped/agentbox-base:dev"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
 		name, id, id, canonical, cliHostHome(t), "homes/"+id+"/home")
 	stub := fmt.Sprintf(`#!/bin/sh
 if [ "$1" = info ] && [ "$3" = '{{json .SecurityOptions}}' ]; then echo '[]'; exit 0; fi

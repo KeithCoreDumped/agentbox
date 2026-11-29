@@ -221,6 +221,11 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 			a.add(false, m+"; run `agentbox upgrade`")
 		}
 	}
+	if !c.SplitRun() {
+		a.Migrate = true
+		a.Upgrade = true
+		pending(false, "host run directory needs private control-file isolation", "run `agentbox upgrade`")
+	}
 	if st == nil {
 		a.Applied = c.Version()
 	}
@@ -244,7 +249,7 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 		a.add(true, "container helper requires a newer Agentbox CLI; install a newer CLI")
 	} else if p < auxfiles.ProtocolVersion {
 		a.Upgrade = true
-		pending(true, "container helper is incompatible", "run `agentbox upgrade`")
+		pending(p < auxfiles.MinRunnableProtocol, "container helper is incompatible", "run `agentbox upgrade`")
 	}
 	// An unversioned target that differs from the applied base, whether
 	// the applied environment is versioned or not, is the cross case of

@@ -73,7 +73,7 @@ func ensureContainerLinks(c Info, s uvcache.State) error {
 	return nil
 }
 func linkRegistration(c Info, s uvcache.State) (linkagent.Registration, error) {
-	r := linkagent.Registration{RunDir: c.RunDir(), ContainerID: c.ID, ContainerName: c.Name, Lower: s.Lower, Upper: filepath.Join(paths.UVCacheDir(), s.LowerID, "upper"), SourcePrefix: "archive-v0"}
+	r := linkagent.Registration{RunDir: c.RunRW(), ContainerID: c.ID, ContainerName: c.Name, Lower: s.Lower, Upper: filepath.Join(paths.UVCacheDir(), s.LowerID, "upper"), SourcePrefix: "archive-v0"}
 	// Container binaries and their output are untrusted, including cat and the
 	// helper. Read kernel-owned mapping files through a pinned host proc directory.
 	b, e := runDocker("inspect", "--format", "{{.State.Pid}}", c.Name)

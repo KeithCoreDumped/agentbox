@@ -27,14 +27,24 @@ import (
 	"syscall"
 
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
-	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 )
 
 // ProtocolVersion is the complete host↔agentbox-exec helper contract.
 // Increment only when helper arguments, files or output become incompatible.
 // Builds label images with this number; --aux-protocol self-reports it for CI.
-const ProtocolVersion = 6
+const ProtocolVersion = 7
+
+// TunnelProtocol is the first helper protocol whose agentbox-exec serves
+// --tunnel, so host loopback proxies can be forwarded into the container.
+const TunnelProtocol = 7
+
+// MinRunnableProtocol is the oldest helper protocol that may still run
+// sessions while an upgrade is pending. Protocol 6 helpers lack only
+// --tunnel: they keep their old behavior (loopback proxy variables are
+// dropped with an upgrade hint), so blocking them would gain nothing.
+const MinRunnableProtocol = 6
 
 // SnapshotSubdirName is shared by the host stager and image wrapper.
 const SnapshotSubdirName = "snapshots"
@@ -43,7 +53,7 @@ const SnapshotSubdirName = "snapshots"
 const ProtocolFlag = "--aux-protocol"
 
 // protocolCacheName is the per-container cache of the image's protocol,
-// stored next to container.json and dropped on create/start.
+// stored in the host-only run directory root and dropped on create/start.
 const protocolCacheName = "aux-protocol"
 
 // MaxFileSize bounds one auxiliary file; these are small config files,
@@ -143,9 +153,10 @@ func ValidExecFileName(name string) bool {
 // confirms the delete, so a session that never reached the installer
 // retries it. Anything else wrong
 // produces a warning and is skipped: auxiliary config must never break
-// a session. Symlinks are followed; the target must be a regular file
-// within MaxFileSize.
-func Snapshot(hostSpec, guest, runDir, execID string) (action Action, marker string, warning string) {
+// a session. Host symlinks are followed; the target must be a regular file
+// within MaxFileSize. rw is the container-writable run directory: staged
+// copies and markers are written only through it.
+func Snapshot(hostSpec, guest string, rw *rundir.Dir, execID string) (action Action, marker string, warning string) {
 	if !ValidGuestPath(guest) {
 		return ActionNone, "", fmt.Sprintf("guest path %q is not a safe $HOME-relative path; skipped", guest)
 	}
@@ -153,17 +164,16 @@ func Snapshot(hostSpec, guest, runDir, execID string) (action Action, marker str
 	if err != nil {
 		return ActionNone, "", err.Error()
 	}
-	dst := filepath.Join(SnapshotDir(runDir, execID), filepath.FromSlash(guest))
-	markerPath, lockPath := markerPaths(runDir, guest)
+	markerPath, lockPath := markerPaths(guest)
 	fi, err := os.Stat(host)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		unlock, err := fslock.Lock(lockPath)
+		lock, err := rw.Lock(lockPath)
 		if err != nil {
 			return ActionNone, "", fmt.Sprintf("cannot check delivery marker for %s: %v", guest, err)
 		}
-		defer unlock()
-		data, err := os.ReadFile(markerPath)
+		defer rundir.Unlock(lock)
+		data, err := rw.ReadFile(markerPath, 0)
 		if err == nil {
 			return ActionRemove, string(data), ""
 		}
@@ -187,45 +197,69 @@ func Snapshot(hostSpec, guest, runDir, execID string) (action Action, marker str
 	if err != nil || len(data) > MaxFileSize {
 		return ActionNone, "", fmt.Sprintf("cannot read %s", host)
 	}
-	if err := atomicfile.Write(dst, data, 0o600); err != nil {
-		return ActionNone, "", fmt.Sprintf("cannot stage %s: %v", host, err)
-	}
-	unlock, err := fslock.Lock(lockPath)
-	if err != nil {
-		return ActionNone, "", fmt.Sprintf("cannot mark delivery of %s: %v", guest, err)
-	}
-	defer unlock()
-	if err := atomicfile.Write(markerPath, []byte(execID), 0o600); err != nil {
-		return ActionNone, "", fmt.Sprintf("cannot mark delivery of %s: %v", guest, err)
+	if warn := stage(data, guest, rw, execID); warn != "" {
+		return ActionNone, "", fmt.Sprintf("cannot stage %s: %s", host, warn)
 	}
 	return ActionInstall, "", ""
 }
 
-// SnapshotDir is the immutable source directory for one exec. The wrapper
-// reads only this directory, so concurrent sessions cannot replace its input.
-func SnapshotDir(runDir, execID string) string {
-	return filepath.Join(runDir, paths.GuestFilesDirName, SnapshotSubdirName, execID)
+// SnapshotData stages data, produced on the host, as guest for this exec
+// exactly like Snapshot stages a host file.
+func SnapshotData(data []byte, guest string, rw *rundir.Dir, execID string) (Action, string) {
+	if !ValidGuestPath(guest) {
+		return ActionNone, fmt.Sprintf("guest path %q is not a safe $HOME-relative path; skipped", guest)
+	}
+	if len(data) > MaxFileSize {
+		return ActionNone, fmt.Sprintf("%s is larger than %d bytes; skipped", guest, MaxFileSize)
+	}
+	if warn := stage(data, guest, rw, execID); warn != "" {
+		return ActionNone, "cannot stage " + guest + ": " + warn
+	}
+	return ActionInstall, ""
 }
 
-func markerPaths(runDir, guest string) (string, string) {
+func stage(data []byte, guest string, rw *rundir.Dir, execID string) string {
+	if err := rw.WriteFile(SnapshotDir(execID)+"/"+filepath.ToSlash(guest), data, 0o600); err != nil {
+		return err.Error()
+	}
+	markerPath, lockPath := markerPaths(guest)
+	lock, err := rw.Lock(lockPath)
+	if err != nil {
+		return "cannot mark delivery: " + err.Error()
+	}
+	defer rundir.Unlock(lock)
+	if err := rw.WriteFile(markerPath, []byte(execID), 0o600); err != nil {
+		return "cannot mark delivery: " + err.Error()
+	}
+	return ""
+}
+
+// SnapshotDir is the immutable source directory for one exec, relative to
+// the container-writable run directory. The wrapper reads only this
+// directory, so concurrent sessions cannot replace its input.
+func SnapshotDir(execID string) string {
+	return paths.GuestFilesDirName + "/" + SnapshotSubdirName + "/" + execID
+}
+
+func markerPaths(guest string) (string, string) {
 	key := fmt.Sprintf("%x", sha256.Sum256([]byte(guest)))
-	dir := filepath.Join(runDir, paths.GuestFilesDirName, "markers")
-	return filepath.Join(dir, key), filepath.Join(dir, key+".lock")
+	dir := paths.GuestFilesDirName + "/markers/"
+	return dir + key, dir + key + ".lock"
 }
 
 // ConfirmRemove clears only the marker observed by this session. A later
 // host snapshot can replace it without an older removal erasing that state.
-func ConfirmRemove(runDir, guest, observed string) error {
+func ConfirmRemove(rw *rundir.Dir, guest, observed string) error {
 	if !ValidGuestPath(guest) {
 		return fmt.Errorf("unsafe guest path %q", guest)
 	}
-	markerPath, lockPath := markerPaths(runDir, guest)
-	unlock, err := fslock.Lock(lockPath)
+	markerPath, lockPath := markerPaths(guest)
+	lock, err := rw.Lock(lockPath)
 	if err != nil {
 		return err
 	}
-	defer unlock()
-	data, err := os.ReadFile(markerPath)
+	defer rundir.Unlock(lock)
+	data, err := rw.ReadFile(markerPath, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -233,36 +267,38 @@ func ConfirmRemove(runDir, guest, observed string) error {
 		return err
 	}
 	if string(data) == observed {
-		return os.Remove(markerPath)
+		return rw.Remove(markerPath)
 	}
 	return nil
 }
 
 // CleanupSnapshot removes one exec's staged input after the wrapper exits.
-func CleanupSnapshot(runDir, execID string) {
-	_ = os.RemoveAll(SnapshotDir(runDir, execID))
+// It never follows a link the container planted.
+func CleanupSnapshot(rw *rundir.Dir, execID string) {
+	_ = rw.RemoveAll(SnapshotDir(execID))
 }
 
-// WriteManifest writes the versioned guest lists to
-// runDir/exec/<execID>.files.json and returns the host path; the caller
-// removes it when the session ends. Empty install+remove is a no-op.
-func WriteManifest(runDir, execID string, install, remove []string) (string, error) {
-	return WriteManifestSpec(runDir, execID, Manifest{
+// ManifestRel is the manifest of execID relative to the run directory.
+func ManifestRel(execID string) string {
+	return paths.GuestExecDirName + "/" + ManifestName(execID)
+}
+
+// WriteManifest writes the versioned guest lists to exec/<execID>.files.json
+// of rw and returns its rw-relative name; the caller removes it when the
+// session ends. Empty install+remove is a no-op.
+func WriteManifest(rw *rundir.Dir, execID string, install, remove []string) (string, error) {
+	return WriteManifestSpec(rw, execID, Manifest{
 		Install: install,
 		Remove:  remove,
 	})
 }
 
 // WriteManifestSpec writes a full per-exec Manifest to
-// runDir/exec/<execID>.files.json and returns the host path. It is a no-op
-// when Install, Remove, Required, and CleanupPaths are all empty.
-func WriteManifestSpec(runDir, execID string, spec Manifest) (string, error) {
+// exec/<execID>.files.json of rw and returns its rw-relative name. It is a
+// no-op when Install, Remove, Required, and CleanupPaths are all empty.
+func WriteManifestSpec(rw *rundir.Dir, execID string, spec Manifest) (string, error) {
 	if len(spec.Install) == 0 && len(spec.Remove) == 0 && len(spec.Required) == 0 && len(spec.CleanupPaths) == 0 {
 		return "", nil
-	}
-	execDir := filepath.Join(runDir, paths.GuestExecDirName)
-	if err := os.MkdirAll(execDir, 0o700); err != nil {
-		return "", err
 	}
 	m := Manifest{
 		Version:      ProtocolVersion,
@@ -276,22 +312,23 @@ func WriteManifestSpec(runDir, execID string, spec Manifest) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dst := filepath.Join(execDir, ManifestName(execID))
-	if err := atomicfile.Write(dst, data, 0o600); err != nil {
+	rel := ManifestRel(execID)
+	if err := rw.WriteFile(rel, data, 0o600); err != nil {
 		return "", err
 	}
-	return dst, nil
+	return rel, nil
 }
 
-// ReadManifest reads and decodes a per-exec manifest file.
-func ReadManifest(path string) (Manifest, error) {
-	data, err := os.ReadFile(path)
+// ReadManifest reads and decodes the manifest of execID in rw.
+func ReadManifest(rw *rundir.Dir, execID string) (Manifest, error) {
+	rel := ManifestRel(execID)
+	data, err := rw.ReadFile(rel, MaxFileSize)
 	if err != nil {
 		return Manifest{}, err
 	}
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return Manifest{}, fmt.Errorf("cannot parse %s: %w", path, err)
+		return Manifest{}, fmt.Errorf("cannot parse %s: %w", rel, err)
 	}
 	return m, nil
 }
@@ -490,9 +527,11 @@ func hasLiveSiblingSession(pidDir, currentExecID, cli string) bool {
 	return false
 }
 
-// CachedProtocol returns the image aux-protocol cached under runDir.
+// CachedProtocol returns the image aux-protocol cached under runDir. The
+// root of an older run directory is container-writable, so the cache is
+// read without following links or blocking on a FIFO.
 func CachedProtocol(runDir string) (int, bool) {
-	data, err := os.ReadFile(filepath.Join(runDir, protocolCacheName))
+	data, err := rundir.ReadRegularFile(runDir, protocolCacheName, 64)
 	if err != nil {
 		return 0, false
 	}
@@ -506,7 +545,12 @@ func CachedProtocol(runDir string) (int, bool) {
 // StoreProtocol caches v under runDir for later sessions of this
 // container. writeRunMetadata drops the file on create/start.
 func StoreProtocol(runDir string, v int) {
-	_ = os.WriteFile(filepath.Join(runDir, protocolCacheName), []byte(strconv.Itoa(v)), 0o600)
+	d, err := rundir.Open(runDir)
+	if err != nil {
+		return
+	}
+	defer d.Close()
+	_ = d.WriteFile(protocolCacheName, []byte(strconv.Itoa(v)), 0o600)
 }
 
 // DropCachedProtocol removes the cached protocol so the next session

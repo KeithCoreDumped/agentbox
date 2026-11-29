@@ -16,11 +16,33 @@ on:
       - image/**
       - environment/**
       - cmd/agentbox-exec/**
-      - internal/homes/**
-      - internal/paths/**
-      - internal/platform/**
+      # internal/* below mirrors the Go dependency set of the in-image helper
+      # and the CI build tools (internal/auxfiles/protocol,
+      # internal/release/gentools, internal/release/genmanifest). Regenerate:
+      #   for a in amd64 arm64; do GOOS=linux GOARCH=$a go list -deps \
+      #     ./cmd/agentbox-exec ./internal/auxfiles/protocol \
+      #     ./internal/release/gentools ./internal/release/genmanifest; done \
+      #     | grep agentbox/internal | sort -u
+      - internal/atomicfile/**
       - internal/auxfiles/**
+      - internal/envver/**
+      - internal/fslock/**
+      - internal/grants/**
+      - internal/homes/**
+      - internal/linkagent/**
+      - internal/mountspec/**
+      - internal/overlay/**
+      - internal/paths/**
+      - internal/pkgcfg/**
+      - internal/platform/**
       - internal/release/**
+      - internal/tools/**
+      - internal/tunnel/**
+      - internal/uvcache/**
+      - internal/version/**
+      - internal/workspace/**
+      # Bind-mounted by image/Dockerfile to write the replay baseline.
+      - internal/replay/collect.sh
       - go.mod
       - go.sum
       - .github/workflows/image.yml

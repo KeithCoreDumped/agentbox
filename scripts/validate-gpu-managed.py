@@ -133,14 +133,15 @@ try:
     name = c["Name"].lstrip("/")
     run_dir = base / "state/agentbox/run" / name
     # Discover actual run mount instead of assuming the host state layout.
-    run_dir = Path(next(m["Source"] for m in c["Mounts"]
-                        if m["Destination"] == "/run/agentbox"))
+    guest_rw = Path(next(m["Source"] for m in c["Mounts"]
+                         if m["Destination"] == "/run/agentbox"))
+    run_dir = guest_rw.parent  # rw/ is mounted; host-only files stay in the root
     marker = run_dir / "gpu-driver"
     assert marker.exists(), "host driver version was not recorded"
     started = c["State"]["StartedAt"]
     marker.write_text("synthetic-old-driver\n")
-    (run_dir / "exec").mkdir(exist_ok=True)
-    with (run_dir / "exec/validation-busy.lock").open("w") as lock:
+    (guest_rw / "exec").mkdir(exist_ok=True)
+    with (guest_rw / "exec/validation-busy.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         busy = ab("exec", str(root), "--", "true", ok=False)
         assert busy.returncode and "active sessions" in busy.stdout

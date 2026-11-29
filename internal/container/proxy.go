@@ -11,6 +11,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/linkagent"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/proxy"
+	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 	"github.com/KeithCoreDumped/agentbox/internal/uvcache"
 	"io"
 	"net"
@@ -559,7 +560,13 @@ func readyProxy(c Info) (proxy.Snapshot, bool) {
 
 func startContainer(c Info, w io.Writer) (err error) {
 	if !c.Running() {
+		if e := os.Remove(forwardPath(c.RunDir())); e != nil && !os.IsNotExist(e) {
+			return e
+		}
 		if err = checkBindSources(c); err != nil {
+			return err
+		}
+		if err = checkLegacyResolvConf(c); err != nil {
 			return err
 		}
 		if c.Labels[uvcache.Label] == "true" {
@@ -582,7 +589,7 @@ func startContainer(c Info, w io.Writer) (err error) {
 			if c.Labels[uvcache.Label] == "true" {
 				if state := ensureUVCache(); state.Active {
 					if e := ensureUVLinks(c, state); e != nil {
-						_ = linkagent.Unregister(c.RunDir())
+						_ = linkagent.Unregister(c.RunRW())
 						if w != nil {
 							fmt.Fprintf(w, "agentbox: %s%v\n", linkagent.WarningPrefix, e)
 						}
@@ -659,7 +666,7 @@ func startContainer(c Info, w io.Writer) (err error) {
 		return fmt.Errorf("missing workspace start timestamp")
 	}
 	marker := filepath.Join(c.RunDir(), "proxy-route")
-	saved, _ := os.ReadFile(marker)
+	saved, _ := rundir.ReadRegularFile(c.RunDir(), "proxy-route", 4096)
 	if string(saved) == current.StartedAt {
 		return nil
 	}
@@ -742,7 +749,7 @@ func ProxyNotes(c Info) []string {
 	if c.Running() && (e != nil || a.Status != "ready" || side == nil || !side.Running() || !proxyKeeperReady(s.Digest)) {
 		out = append(out, "proxy-down")
 	}
-	saved, _ := os.ReadFile(filepath.Join(c.RunDir(), "proxy-route"))
+	saved, _ := rundir.ReadRegularFile(c.RunDir(), "proxy-route", 4096)
 	if c.Running() && (c.StartedAt == "" || string(saved) != c.StartedAt) {
 		out = append(out, "route-missing")
 	}
@@ -951,6 +958,22 @@ func checkRootlessNetwork(network string) error {
 	}
 	if rootless && network == "proxy" {
 		return &ProxyConfigError{fmt.Errorf("rootless Docker does not support proxy networking")}
+	}
+	return nil
+}
+
+// checkLegacyResolvConf refuses to start a legacy-layout proxy workspace
+// whose resolv.conf bind source is not a regular file. The whole run
+// directory is container-writable there, and dockerd resolves the bind
+// source on every start, so a planted symlink would be followed by Docker
+// itself. The container is stopped here, so nothing races the check.
+func checkLegacyResolvConf(c Info) error {
+	if c.SplitRun() || c.Labels[LabelNetwork] != "proxy" {
+		return nil
+	}
+	fi, err := os.Lstat(filepath.Join(c.RunDir(), "resolv.conf"))
+	if err != nil || !fi.Mode().IsRegular() {
+		return fmt.Errorf("container %s cannot start: run directory entry resolv.conf is not a regular file; run `agentbox upgrade`", c.Name)
 	}
 	return nil
 }

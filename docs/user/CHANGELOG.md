@@ -4,6 +4,27 @@
 
 记录从下列版本开始，此前的版本不再补记。
 
+## 未发布
+
+### 新增
+
+* 默认网络的 loopback 环境代理（如 `http://127.0.0.1:7890`）经 `docker exec` stdio 隧道转发到宿主，默认 `env_passthrough` 新增 `ALL_PROXY`/`all_proxy`；会话结束后后台进程仍可使用已登记的代理，`status`/`doctor` 可检查隧道，容器端口冲突时自动改写本次会话的代理变量。详见 [配置](configuration.md#默认网络的宿主-loopback-代理)。
+
+### 变更
+
+* 容器不再挂载整个 run 目录：其中 `rw/` 挂到 `/run/agentbox`（会话文件与 uv 链接 socket），`ro/` 只读挂到 `/run/agentbox/ro`，宿主控制 socket 与代理登记表不进入容器。容器内的工具与包管理器配置路径随之移到 `/run/agentbox/ro` 下（如 `/run/agentbox/ro/tools/bin`、`/run/agentbox/ro/config/uv.toml`）；旧路径经兼容软链接仍可访问。
+* 容器 helper 协议升至 7。
+* 安全修复：宿主不再跟随容器在 run 目录可写部分（旧布局为整个 run 目录）放置的软链接或 FIFO，会话文件、凭证、锁与清理都限定在该目录内；被替换的条目在下次会话时就地修复，无需停止容器。
+
+### 迁移
+
+**需要升级容器**：对已有 workspace 运行 `agentbox upgrade`（或 `--all`）。由于 run 目录不再整体挂载，此前创建的每个 managed 容器都会被替换：与容器布局迁移相同，先保存当前可写层，再以新挂载布局创建容器（执行计划显示 `move to the container name ... and save container changes as base + 1 layer`）；跨主版本升级时按原有流程创建新系统环境并重放系统变更。HOME 保留。升级前 `status`、`doctor` 把这类容器标为待升级，会话给出 `upgrade` 提示。
+
+未升级的容器仍可使用，但：
+
+* loopback 代理变量照旧不转发，提示 `dropped-proxy`；
+* helper 协议 6 的容器中，需要必需附属文件的 managed 会话（`agy` 与 Grok 的全部会话，以及配置了非可选 `[[session.files]]` 的会话）以退出码 92 失败并提示升级；其余会话照常启动。
+
 ## v2.7.0-alpha.1
 
 ### 新增

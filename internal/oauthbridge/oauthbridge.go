@@ -17,9 +17,9 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 )
 
 const (
@@ -414,12 +414,14 @@ func Probe(spec Spec) ProbeResult {
 	return res
 }
 
-// WriteExecFile atomically stages a 0600 credential file under
-// paths.RunExecDir(runDir) named <execID>.<name>. Both execID and name must be
-// single path-safe components without separators or traversal segments.
-func WriteExecFile(runDir, execID, name string, data []byte) (hostPath string, fileName string, err error) {
-	if strings.TrimSpace(runDir) == "" {
-		return "", "", errors.New("runDir must not be empty")
+// WriteExecFile atomically stages a 0600 credential file named
+// <execID>.<name> under exec/ of the container-writable run directory rw
+// and returns its rw-relative name (for d.Remove) and file name. Both
+// execID and name must be single path-safe components without separators
+// or traversal segments.
+func WriteExecFile(rw *rundir.Dir, execID, name string, data []byte) (rel string, fileName string, err error) {
+	if rw == nil {
+		return "", "", errors.New("run directory must not be nil")
 	}
 	if err := validateSegment("execID", execID); err != nil {
 		return "", "", err
@@ -427,18 +429,12 @@ func WriteExecFile(runDir, execID, name string, data []byte) (hostPath string, f
 	if err := validateSegment("name", name); err != nil {
 		return "", "", err
 	}
-
-	execDir := paths.RunExecDir(runDir)
-	if err := os.MkdirAll(execDir, 0o700); err != nil {
-		return "", "", fmt.Errorf("create exec dir: %v", err)
-	}
-
 	fileName = execID + "." + name
-	hostPath = filepath.Join(execDir, fileName)
-	if err := atomicfile.Write(hostPath, data, 0o600); err != nil {
-		return "", "", fmt.Errorf("write exec file %s: %v", fileName, err)
+	rel = paths.GuestExecDirName + "/" + fileName
+	if err := rw.WriteFile(rel, data, 0o600); err != nil {
+		return "", "", fmt.Errorf("write exec file %s: %w", fileName, err)
 	}
-	return hostPath, fileName, nil
+	return rel, fileName, nil
 }
 
 func validateSegment(field, v string) error {

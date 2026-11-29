@@ -83,9 +83,9 @@ RUN rm -f /usr/local/bin/claude /usr/local/bin/codex /usr/local/bin/grok \
               /usr/local/lib/node_modules/@openai/codex-linux-* \
               /usr/local/lib/node_modules/ccstatusline \
     && mkdir -p /etc/uv \
-    && ln -sfn /run/agentbox/config/uv.toml /etc/uv/uv.toml \
-    && ln -sfn /run/agentbox/config/pip.conf /etc/pip.conf
-ENV PATH="/run/agentbox/tools/bin:${PATH}"
+    && ln -sfn /run/agentbox/ro/config/uv.toml /etc/uv/uv.toml \
+    && ln -sfn /run/agentbox/ro/config/pip.conf /etc/pip.conf
+ENV PATH="/run/agentbox/ro/tools/bin:${PATH}"
 COPY rootfs/ /
 COPY agentbox-exec /usr/local/bin/agentbox-exec
 COPY epoch /usr/share/agentbox/epoch

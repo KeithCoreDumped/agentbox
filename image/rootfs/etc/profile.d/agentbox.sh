@@ -1,8 +1,8 @@
 # Agentbox: /etc/profile resets PATH for login shells. Restore the tool layer
 # first, and append the host CUDA Toolkit that GPU workspaces mount read-only.
 case ":${PATH}:" in
-  *:/run/agentbox/tools/bin:*) ;;
-  *) PATH="/run/agentbox/tools/bin${PATH:+:${PATH}}" ;;
+  *:/run/agentbox/ro/tools/bin:*) ;;
+  *) PATH="/run/agentbox/ro/tools/bin${PATH:+:${PATH}}" ;;
 esac
 if [ -d /usr/local/cuda/bin ]; then
   case ":${PATH}:" in

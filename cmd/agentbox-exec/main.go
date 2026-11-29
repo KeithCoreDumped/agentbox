@@ -26,6 +26,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/tunnel"
 )
 
 // pidDir and filesDir are GuestExecDir and GuestFilesDir inside the
@@ -66,6 +67,13 @@ func main() {
 	}
 	if uvRole(os.Args[0]) {
 		os.Exit(runUV(filepath.Base(os.Args[0]), args))
+	}
+	if len(args) == 1 && args[0] == "--tunnel" {
+		if err := tunnel.ServeGuestWithDiagnostics(os.Stdin, os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, "tunnel: transport ended")
+			os.Exit(1)
+		}
+		return
 	}
 	switch {
 	case len(args) == 1 && args[0] == "--uv-check":

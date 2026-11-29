@@ -14,10 +14,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
 	"github.com/KeithCoreDumped/agentbox/internal/oauthbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/reserved"
+	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 )
 
 const (
@@ -283,20 +283,21 @@ func SkippedKeys(keys []string, fullAccess bool, apiKeyMode bool) []string {
 	return out
 }
 
-// WriteSettingsFile atomically writes projection as 0600 JSON under
-// runDir/exec/<execID>.agy-settings.json and returns both host and guest paths.
-func WriteSettingsFile(runDir, execID string, projection map[string]any) (hostPath, guestPath string, err error) {
+// WriteSettingsFile atomically writes projection as 0600 JSON to
+// exec/<execID>.agy-settings.json of the container-writable run directory
+// rw and returns its rw-relative name and guest path.
+func WriteSettingsFile(rw *rundir.Dir, execID string, projection map[string]any) (rel, guestPath string, err error) {
 	data, err := json.Marshal(projection)
 	if err != nil {
 		return "", "", fmt.Errorf("cannot encode agy settings projection: %v", err)
 	}
 	fileName := execID + "." + SettingsExecFileSuffix
-	hostPath = filepath.Join(paths.RunExecDir(runDir), fileName)
-	if err := atomicfile.Write(hostPath, data, 0o600); err != nil {
+	rel = paths.GuestExecDirName + "/" + fileName
+	if err := rw.WriteFile(rel, data, 0o600); err != nil {
 		return "", "", err
 	}
 	guestPath = paths.GuestExecDir + "/" + fileName
-	return hostPath, guestPath, nil
+	return rel, guestPath, nil
 }
 
 // ArgWarnings flags caller argv tokens that are not supported in managed

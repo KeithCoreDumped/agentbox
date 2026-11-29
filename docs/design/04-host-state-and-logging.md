@@ -19,22 +19,32 @@
     release/manifest.json                缓存的 GHCR 环境 manifest
     empty/                               CLI 更新器目标上只读空挂载的源
     tools/versions/                      宿主工具 --version 结果,按源身份缓存
-    run/<container>/            bind mount 到容器 /run/agentbox
-        container.json
-        tools.json                            本次刷新选中的工具版本与来源,供 doctor 读取
-        tools/bin/<cmd>                       容器 PATH 软链接 -> /opt/agentbox/tools/<tool>/current/bin/<cmd>
-        config/{uv.toml,pip.conf,condarc}     宿主生成的包管理器配置(Linux)
+    run/<container>/            run 目录本身不挂载(02 §6);旧布局容器(无 agentbox.run-layout label)整体挂到 /run/agentbox,rw/ 与 ro/ 的内容直接位于此处
         gpu-driver                            GPU 容器最近一次启动的宿主驱动版本首行;读取失败删除
         grants.json                           create 时的 grant(含 GPU 开关)与挂载源 (dev, inode),供 doctor 比对(02 §15.4)
         reaper.lock
-        exec/<exec-id>.lock
-        exec/<exec-id>.pid
-        exec/<exec-id>.claude-settings.json   Claude settings 投影(02 §8.3),会话结束删除
-        exec/<exec-id>.grok-config.toml       Grok config 投影(02 §8.5),会话结束删除
-        exec/<exec-id>.agy-settings.json      Agy settings 投影(02 §8.7),会话结束删除
-        exec/<exec-id>.agy-oauth-token        Agy 会话期 OAuth 凭证(02 §8.7),会话结束删除
-        exec/<exec-id>.files.json             附属配置文件清单(02 §8.4)
-        files/                                附属配置文件快照
+        reaper.sock                           reaper 控制 socket(loopback 代理转发),仅新布局创建
+        proxy-forward.json                    loopback 代理转发登记
+        tunnel.log                            reaper 隧道 stderr
+        aux-protocol                          容器 helper 协议缓存
+        proxy-route、resolv.conf              代理网络 grant 的路由记录与只读挂到 /etc/resolv.conf 的单文件
+        ro/                                   只读挂到容器 /run/agentbox/ro
+            container.json
+            tools.json                        本次刷新选中的工具版本与来源,供 doctor 与 uv 启动器读取
+            tools/bin/<cmd>                   容器 PATH 软链接 -> /opt/agentbox/tools/<tool>/current/bin/<cmd>
+            config/{uv.toml,pip.conf,condarc} 宿主生成的包管理器配置(Linux)
+        rw/                                   读写挂到容器 /run/agentbox
+            ro/                               ro/ 的挂载点
+            tools、config、tools.json、container.json   指向 ro/ 的兼容软链接(02 §6)
+            uv-link.sock                      uv 硬链接代办的每容器数据 socket
+            exec/<exec-id>.lock
+            exec/<exec-id>.pid
+            exec/<exec-id>.claude-settings.json   Claude settings 投影(02 §8.3),会话结束删除
+            exec/<exec-id>.grok-config.toml       Grok config 投影(02 §8.5),会话结束删除
+            exec/<exec-id>.agy-settings.json      Agy settings 投影(02 §8.7),会话结束删除
+            exec/<exec-id>.agy-oauth-token        Agy 会话期 OAuth 凭证(02 §8.7),会话结束删除
+            exec/<exec-id>.files.json             附属配置文件清单(02 §8.4)
+            files/                                附属配置文件快照
     proxy/                     仅宿主可见,不挂进 workspace
         topology.json          固定 network ID 与 subnet
         pending/<digest>/      config.yaml/bootstrap.sh/snapshot.json
@@ -65,7 +75,7 @@
 
 uv 联合视图锁位于 `locks/uvcache.lock`。lower 变化成功切换后删除旧 upper；挂载前恢复 whiteout 与 opaque 标记；缓存回收使用容器内 `uv cache prune`。卸载时可运行 `fusermount3 -u "${XDG_CACHE_HOME:-$HOME/.cache}/agentbox/uv/mnt/merged"`。
 
-硬链接代办的控制 socket、启动锁与存活锁位于 `$XDG_STATE_HOME/agentbox/linkagent/`，不挂进容器；每容器数据 socket 为 `run/<container>/uv-link.sock`。日志为 `<C>/link-agent.log`（4 MiB 轮换，保留 `.1`），记录容器名、拒绝目标、类别和 errno；doctor 显示该容器最近最多五条记录，检查代办登记、socket、容器 listener 及 lower/upper/目标的文件系统。诊断不启动或修复代办。managed 调用按需启动代办并登记，RunDir 丢失会自动注销；版本或构建变化会替换旧代办。upper 按块统计包含与 venv 共享的块。
+硬链接代办的控制 socket、启动锁与存活锁位于 `$XDG_STATE_HOME/agentbox/linkagent/`，不挂进容器；每容器数据 socket 为 `run/<container>/rw/uv-link.sock`(旧布局为 `run/<container>/uv-link.sock`),容器内均为 `/run/agentbox/uv-link.sock`。日志为 `<C>/link-agent.log`（4 MiB 轮换，保留 `.1`），记录容器名、拒绝目标、类别和 errno；doctor 显示该容器最近最多五条记录，检查代办登记、socket、容器 listener 及 lower/upper/目标的文件系统。诊断不启动或修复代办。managed 调用按需启动代办并登记，RunDir 丢失会自动注销；版本或构建变化会替换旧代办。upper 按块统计包含与 venv 共享的块。
 
 不把状态散落到 workspace。reaper 以 `<exec-id>.lock` 为入口,并删除同 id 的 `<exec-id>.*`(含 settings 投影与清单)。这两类文件写在 lock 创建之前,若 shim 在此窗口被 SIGKILL 会残留;内容不是凭据,窗口很小。
 
@@ -216,7 +226,8 @@ agentbox logs --proxy [-f]       proxy sidecar 与 keeper 日志,不与上述选
 * `reason` 记录 routing 命中的规则(`managed-env-guard`、`mode-override`、`host-command`、`version-probe`、`workspace-match`、`no-match`);
 * `errorCategory` 取 `agentbox` / `config` / `docker` / `provisioning` / `cli` 之一;`config` 对应退出码 95(`03` 第 3 节);
 * `gatewayEnv`(可选)只列出网关替换的凭据/endpoint 名字,不记真实值、token 或 URL;详见 [06](06-network-proxy.md);
-* `droppedEnv`(可选,managed session)列出因指向 loopback 或 workspace 已走 TUN 而未转发的代理变量名(`03` 第 2.2 节),只记名字,不记值;为空时省略;
+* `proxyForward`（可选，managed session）每项含 `name`（变量名）与 `port`（容器端口），不记录变量值或目标 URL；
+* `droppedEnv`(可选,managed session)列出因旧 helper 不支持 loopback 转发或 workspace 已走 TUN 而未转发的代理变量名(`03` 第 2.2 节),只记名字,不记值;为空时省略;
 * `codexCredentialSource`(managed Codex session)记录本次生效的 Codex 凭据来源 `env` 或 `host`(`02` 第 8.1 节),只记来源名,不记 endpoint 或 key;凭据来源解析失败而拒绝的会话(`event: "reject"`)不写该字段;
 * `agyCredentialSource`(managed Agy session)记录本次生效的 Agy 凭据来源 `api-key`、`oauth-keychain`、`oauth-secret-service` 或 `oauth-file`(`02` 第 8.7 节),只记来源名,不含 token 或载荷;凭据解析失败而拒绝的会话不写该字段;
 * `configSkipped`(可选)列出因调用者自带 `--settings` 而未应用的 Claude 或 Agy 投影键名,不含值;为空时省略。此时 8.6 节的审批默认(及 Agy `api-key` 模式的 `modelProvider`)也不写入。Grok 不让位,被丢弃的 overlay 变量只以提示记录;

@@ -85,13 +85,36 @@ func ReleaseManifest() string {
 
 // In-container layout of the host run dir (design 02 §6, 04 §1). These
 // names are the host↔image contract: agentbox-exec is baked into the
-// image and reads GuestExecDir / GuestFilesDir.
+// image and reads GuestExecDir / GuestFilesDir / GuestToolsJSON.
+//
+// A run dir of layout 2 (container label agentbox.run-layout=2) is never
+// mounted itself: RunRWDir is mounted read-write at GuestRunDir and
+// RunRODir read-only at GuestRODir, while host-only files (reaper control,
+// proxy registrations, caches) stay in the run dir root. Older containers
+// mount the whole run dir at GuestRunDir, so the rw and ro content sits in
+// the root at the same relative names.
 const (
 	GuestRunDir       = "/run/agentbox"
 	GuestExecDirName  = "exec"
 	GuestFilesDirName = "files"
 	GuestExecDir      = GuestRunDir + "/" + GuestExecDirName
 	GuestFilesDir     = GuestRunDir + "/" + GuestFilesDirName
+
+	RunRWDirName = "rw"
+	RunRODirName = "ro"
+	// GuestRODir is where RunRODir is mounted; its mount point is the
+	// directory RunRODirName inside RunRWDir.
+	GuestRODir = GuestRunDir + "/" + RunRODirName
+
+	// ToolsJSONName and ContainerJSONName are files of the read-only part.
+	ToolsJSONName     = "tools.json"
+	ContainerJSONName = "container.json"
+	// GuestToolsJSON is the tool report the in-container uv wrapper reads.
+	GuestToolsJSON = GuestRODir + "/" + ToolsJSONName
+	// GuestConfigDir holds generated uv.toml, pip.conf and condarc.
+	GuestConfigDir = GuestRODir + "/config"
+	// GuestToolsBin is the tool layer PATH entry.
+	GuestToolsBin = GuestRODir + "/tools/bin"
 )
 
 // RunDir is StateDir()/run/<container>, the run directory layout used by
@@ -101,11 +124,10 @@ func RunDir(container string) string {
 	return filepath.Join(StateDir(), "run", container)
 }
 
-// WorkspaceRunDir is StateDir()/run/<id12>/<serial>, the host directory
-// bind-mounted at GuestRunDir. It carries container.json, reaper.lock, and
-// the exec/ and files/ subdirectories. serial is an internal counter
+// WorkspaceRunDir is StateDir()/run/<id12>/<serial>, the host run
+// directory of one container generation. serial is an internal counter
 // recorded in the environment state, so renaming a container never moves
-// its bind source.
+// its bind source. See GuestRunDir for what is mounted.
 func WorkspaceRunDir(id12 string, serial int) string {
 	return filepath.Join(StateDir(), "run", id12, strconv.Itoa(serial))
 }
@@ -116,14 +138,25 @@ func WorkspaceRunRoot(id12 string) string {
 	return filepath.Join(StateDir(), "run", id12)
 }
 
-// RunExecDir is runDir/exec, bind-mounted at GuestExecDir.
-func RunExecDir(runDir string) string {
-	return filepath.Join(runDir, GuestExecDirName)
+// RunRWDir is runDir/rw, mounted at GuestRunDir (layout 2).
+func RunRWDir(runDir string) string {
+	return filepath.Join(runDir, RunRWDirName)
 }
 
-// RunFilesDir is runDir/files, bind-mounted at GuestFilesDir.
-func RunFilesDir(runDir string) string {
-	return filepath.Join(runDir, GuestFilesDirName)
+// RunRODir is runDir/ro, mounted read-only at GuestRODir (layout 2).
+func RunRODir(runDir string) string {
+	return filepath.Join(runDir, RunRODirName)
+}
+
+// RunExecDir is guestRW/exec, seen at GuestExecDir. guestRW is the host
+// directory mounted at GuestRunDir (container.Info.RunRW).
+func RunExecDir(guestRW string) string {
+	return filepath.Join(guestRW, GuestExecDirName)
+}
+
+// RunFilesDir is guestRW/files, seen at GuestFilesDir.
+func RunFilesDir(guestRW string) string {
+	return filepath.Join(guestRW, GuestFilesDirName)
 }
 
 // LogFile is StateDir()/logs/agentbox.jsonl (design 04 §4).

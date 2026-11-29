@@ -32,13 +32,13 @@ RUN set -eux; \
     (groupdel node 2>/dev/null || true)
 
 ENV LANG=C.UTF-8
-ENV PATH="/run/agentbox/tools/bin:${PATH}"
+ENV PATH="/run/agentbox/ro/tools/bin:${PATH}"
 
 # Configuration contents are regenerated in the existing RunDir before sessions.
 # Missing targets (including on macOS) are treated as absent system configs.
 RUN install -d -m 0755 /etc/uv \
-    && ln -s /run/agentbox/config/uv.toml /etc/uv/uv.toml \
-    && ln -s /run/agentbox/config/pip.conf /etc/pip.conf
+    && ln -s /run/agentbox/ro/config/uv.toml /etc/uv/uv.toml \
+    && ln -s /run/agentbox/ro/config/pip.conf /etc/pip.conf
 
 # /etc/profile resets PATH for login shells; profile.d restores the tool layer.
 # Only containers created from this image get them; existing ones are not migrated.
