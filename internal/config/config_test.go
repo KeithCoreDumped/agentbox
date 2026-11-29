@@ -131,7 +131,7 @@ func TestAgyDefaults(t *testing.T) {
 	if !reflect.DeepEqual(cfg.Routing.HostCommands["agy"], wantCmds) {
 		t.Fatalf("routing.host_commands.agy = %v, want %v", cfg.Routing.HostCommands["agy"], wantCmds)
 	}
-	wantSettings := []string{"model"}
+	wantSettings := []string{"model", "statusLine"}
 	if !reflect.DeepEqual(cfg.Session.AgySettings.Keys, wantSettings) {
 		t.Fatalf("session.agy_settings.keys = %v, want %v", cfg.Session.AgySettings.Keys, wantSettings)
 	}

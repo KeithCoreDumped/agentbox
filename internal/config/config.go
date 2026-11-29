@@ -105,6 +105,30 @@ type AuxFile struct {
 	Optional bool   `toml:"optional"`
 }
 
+// BuiltinDuplicate reports the built-in delivery the file repeats, if any.
+func (f AuxFile) BuiltinDuplicate() (auxfiles.BuiltinFile, bool, error) {
+	for _, builtin := range auxfiles.BuiltinFiles() {
+		if filepath.Clean(f.Guest) != builtin.Guest {
+			continue
+		}
+		host, err := auxfiles.ExpandHome(f.Host)
+		expected, builtinErr := auxfiles.ExpandHome(builtin.Host())
+		if f.Host == builtin.Host() || (err == nil && builtinErr == nil && filepath.Clean(host) == filepath.Clean(expected)) {
+			return builtin, true, nil
+		}
+		return builtin, false, fmt.Errorf("guest %q conflicts with built-in %s delivery from %s", f.Guest, builtin.Integration, builtin.Host())
+	}
+	return auxfiles.BuiltinFile{}, false, nil
+}
+
+// DuplicateNote describes where a repeated built-in entry is ignored.
+func DuplicateNote(builtin auxfiles.BuiltinFile) string {
+	if builtin.CLI == "" {
+		return "repeats a built-in delivery; ignored"
+	}
+	return "repeats a built-in delivery; ignored in " + builtin.CLI + " sessions"
+}
+
 // Logging controls execution logging (design 04 §§4–5).
 type Logging struct {
 	// Sensitive enables the opt-in debug mode that may record more detail.
@@ -154,14 +178,7 @@ func Default() Config {
 				"models.default", "models.default_reasoning_effort",
 				"ui.status_line", "ui.simple_mode", "ui.vim_mode", "ui.screen_mode",
 			}},
-			AgySettings: AgySettings{Keys: []string{
-				"model",
-			}},
-			Files: []AuxFile{{
-				Host:     "~/.config/ccstatusline/settings.json",
-				Guest:    ".config/ccstatusline/settings.json",
-				Optional: true,
-			}},
+			AgySettings: AgySettings{Keys: []string{"model", "statusLine"}},
 		},
 	}
 }
@@ -195,15 +212,6 @@ func Load() (Config, error) {
 			return cfg, fmt.Errorf("invalid proxy configuration")
 		}
 		cfg.Proxy.FinalExplicit = md.IsDefined("proxy", "final")
-	}
-	// Array-of-table entries must not inherit fields from the built-in
-	// first element. In particular, omitted optional means false.
-	if md.IsDefined("session", "files") {
-		var supplied Config
-		if _, err := toml.Decode(string(data), &supplied); err != nil {
-			return cfg, fmt.Errorf("%s: invalid configuration value type", path)
-		}
-		cfg.Session.Files = supplied.Session.Files
 	}
 	var problems []string
 	for _, k := range md.Undecoded() {
@@ -308,10 +316,18 @@ func Validate(c Config) []error {
 		if !auxfiles.ValidGuestPath(f.Guest) {
 			add("session.files[%d].guest is not a safe relative path", i)
 		}
-		if seen[f.Guest] {
+		_, duplicate, err := f.BuiltinDuplicate()
+		if err != nil {
+			add("session.files[%d]: %v", i, err)
+		}
+		if duplicate {
+			continue
+		}
+		guest := filepath.Clean(f.Guest)
+		if seen[guest] {
 			add("session.files[%d].guest %q is duplicated", i, f.Guest)
 		}
-		seen[f.Guest] = true
+		seen[guest] = true
 	}
 	return errs
 }
@@ -325,7 +341,9 @@ func Template() (string, error) {
 	return "# Agentbox configuration. Uncomment a setting to override its built-in default.\n" +
 		"# Lists replace their complete built-in list. Compatible image updates use `agentbox upgrade`;\n" +
 		"# Workspace grants apply with `agentbox grant apply`; [proxy] with `agentbox config apply`.\n" +
-		"# Other settings apply on the next invocation. files.optional defaults to false.\n" +
+		"# Other settings apply on the next invocation.\n" +
+		"# Extra files are appended to built-in deliveries. optional defaults to false.\n" +
+		"# [[session.files]]\n# host = \"~/example.json\"\n# guest = \".config/example.json\"\n# optional = false\n" +
 		"# Optional network proxy: workspace grant network = \"proxy\".\n" +
 		"# [proxy]\n# mode = \"host\"\n# final = \"proxy\"\n# reject = []\n# direct = []\n# proxy = []\n# [proxy.host]\n# upstream = \"socks5://127.0.0.1:7890\"\n# relay_port = 17890\n# [proxy.gateway]\n# enable = false\n# port = 18080\n# Whitelist: final=reject; blacklist: reject=[...]; split: direct=[...].\n" +
 		"# " + strings.ReplaceAll(strings.TrimSuffix(b.String(), "\n"), "\n", "\n# ") + "\n", nil

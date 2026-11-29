@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
@@ -1108,5 +1109,53 @@ func TestDoctorGrantNeedsProxyConfig(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "grant "+path+": network=proxy requires [proxy] configuration") {
 		t.Fatalf("want proxy requirement failure:\n%s", out.String())
+	}
+}
+
+func TestDoctorAgyPowerline(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GEMINI_API_KEY", "test")
+	t.Setenv("AGY_POWERLINE_HOME", "/private/unprinted-custom-path")
+	powerline := filepath.Join(home, ".agy-powerline")
+	settingsDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	for _, dir := range []string{powerline, settingsDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := filepath.Join(powerline, "statusline.js")
+	v := `{"statusLine":{"command":"'/private/unprinted-node/node' '` + script + `'"}}`
+	if err := os.WriteFile(filepath.Join(settingsDir, "settings.json"), []byte(v), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		size int
+		want []string
+	}{
+		{"missing", -1, []string{"script unavailable for delivery", "statusline.js not found"}},
+		{"oversize", auxfiles.MaxFileSize + 1, []string{"script unavailable for delivery", "statusline.js is larger than"}},
+		{"ready", 12, []string{"statusLine will be rewritten for agy-powerline"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.size >= 0 {
+				if err := os.WriteFile(script, make([]byte, tc.size), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out bytes.Buffer
+			d := &doctor{out: &out}
+			d.agyBridge(config.Default())
+			got := out.String()
+			for _, want := range append(tc.want, "AGY_POWERLINE_HOME custom installations are unsupported", "statusline.config.json not found") {
+				if !strings.Contains(got, want) {
+					t.Errorf("missing %q in %s", want, got)
+				}
+			}
+			if strings.Contains(got, "/private/unprinted") {
+				t.Errorf("doctor printed a setting value: %s", got)
+			}
+		})
 	}
 }

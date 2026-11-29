@@ -249,6 +249,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	// Antigravity CLI (agy): auth mode, OAuth credential loading, settings
 	// projection, approval defaults, and unsupported argv warnings.
 	var agyProj map[string]any
+	var agyStatusLine agybridge.StatusLine
 	var agyAuthMode, agyCredSource string
 	var agyOAuthRaw []byte
 	var agySettingsSkipped []string
@@ -281,6 +282,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			}
 			agybridge.ApplyDefaults(proj, fullAccess, agyAuthMode == agybridge.AuthAPIKey)
 			agyProj = proj
+			agyStatusLine = agybridge.PlanStatusLine(proj, hostHome)
 			configWarnings = append(configWarnings, warnings...)
 		}
 		extraEnv = append(extraEnv, agybridge.FixedEnv()...)
@@ -442,13 +444,27 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	}()
 
 	// Auxiliary config files: snapshot on the host, manifest for the
-	// in-container installer (design 02 §8.4). Applies to both CLIs.
+	// in-container installer (design 02 §8.4).
 	var install, remove []string
 	var optionalMissing []string
 	requiredAux := false
 	removeMarkers := map[string]string{}
 	defer auxfiles.CleanupSnapshot(runDir, execID)
+	var files []config.AuxFile
+	for _, f := range auxfiles.BuiltinFiles() {
+		if f.CLI == "" || f.CLI == name {
+			files = append(files, config.AuxFile{Host: f.Host(), Guest: f.Guest, Optional: true})
+		}
+	}
+	builtinCount := len(files)
 	for _, f := range cfg.Session.Files {
+		// Repeats of built-ins that this session skips are still delivered.
+		if builtin, duplicate, _ := f.BuiltinDuplicate(); !duplicate || (builtin.CLI != "" && builtin.CLI != name) {
+			files = append(files, f)
+		}
+	}
+	scriptReady := false
+	for i, f := range files {
 		action, marker, warn := auxfiles.Snapshot(f.Host, f.Guest, runDir, execID)
 		if action != auxfiles.ActionInstall && !f.Optional {
 			reason := warn
@@ -460,7 +476,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			fmt.Fprintf(os.Stderr, "Agentbox: config error: %s\nhint: run `agentbox config check`\ndetails: agentbox logs %s\n", cause, shortExecID(id))
 			return exitConfig
 		}
-		if action != auxfiles.ActionInstall && f.Optional && warn == "" {
+		if i >= builtinCount && action != auxfiles.ActionInstall && f.Optional && warn == "" {
 			optionalMissing = append(optionalMissing, f.Guest)
 		}
 		if warn != "" {
@@ -468,6 +484,9 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		}
 		switch action {
 		case auxfiles.ActionInstall:
+			if f.Guest == auxfiles.PowerlineScript {
+				scriptReady = true
+			}
 			install = append(install, f.Guest)
 			if !f.Optional {
 				requiredAux = true
@@ -537,10 +556,10 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			})
 		}
 	}
-	// confirmRemove: the container's wrapper speaks our protocol, so a
+	// auxProtocolMatches: the container's wrapper speaks our protocol, so a
 	// session that reaches it applies the manifest's removals and their
 	// staged markers can be dropped afterwards.
-	confirmRemove := false
+	auxProtocolMatches := false
 	if len(install) > 0 || len(remove) > 0 || len(auxRequired) > 0 || len(auxCleanupPaths) > 0 {
 		proto, perr := container.AppliedProtocol(*c)
 		switch {
@@ -559,7 +578,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			}
 			configWarnings = append(configWarnings, "aux protocol mismatch")
 		default:
-			confirmRemove = true
+			auxProtocolMatches = true
 		}
 		mp, err := auxfiles.WriteManifestSpec(runDir, execID, auxfiles.Manifest{
 			Install:      install,
@@ -605,6 +624,11 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		cleanup = append(cleanup, rel)
 		injectArgs = []string{"--settings", claudebridge.GuestFile(execID)}
 	}
+	if name == string(RoleAgy) {
+		if _, warn := agyStatusLine.Apply(agyProj, scriptReady && auxProtocolMatches); warn != "" {
+			configWarnings = append(configWarnings, warn)
+		}
+	}
 	if len(agyProj) > 0 {
 		rel, guestPath, err := agybridge.WriteSettingsFile(runDir, execID, agyProj)
 		if err != nil {
@@ -635,7 +659,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	code, err := session.ExecHeldReport(*c, execID, execCwd, cliArgv, gw.Filter(os.Environ()), cfg.Session.EnvPassthrough, extraEnv, &execReport)
 	// err == nil means the wrapper ran, and it installs before spawning
 	// the CLI — whatever the CLI's exit code, the removals were applied.
-	if err == nil && confirmRemove {
+	if err == nil && auxProtocolMatches {
 		for _, g := range remove {
 			if err := auxfiles.ConfirmRemove(runDir, g, removeMarkers[g]); err != nil {
 				fmt.Fprintf(os.Stderr, "agentbox: warning: cannot clear auxiliary file removal marker for %s: %v\n", g, err)

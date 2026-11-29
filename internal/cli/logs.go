@@ -337,6 +337,9 @@ func logAdvice(e logging.Event) string {
 		case "grant-error":
 			return "run `agentbox grant check`"
 		case "statusline-dropped":
+			if e.CLI == "agy" {
+				return "review host Agy statusLine with `agentbox doctor`"
+			}
 			if strings.Contains(n.Message, "ui.status_line") {
 				return "review host Grok config"
 			}

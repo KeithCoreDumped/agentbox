@@ -158,7 +158,7 @@ workspace 或 grant 挂载位于宿主 HOME 内时,挂载点嵌套在本 workspa
 * 宿主 agent 配置按三类**透传项目**进入容器,均由 Agentbox `config.toml` 的白名单控制,每次 `docker exec` 重新计算:
   1. **环境变量**:`[session.env_passthrough]`,规则与默认白名单见 `03` 第 2 节。Claude 凭据、Grok 凭据与 Agy 的 API key(`GEMINI_API_KEY`)均走这一类,变量值不写进容器 env、label、Docker argv 或日志;
   2. **CLI 配置键**:Claude 从宿主 settings 投影白名单键(8.3 节);Codex 由受限配置桥生成有效配置(8.1 节);Grok 由受限配置桥生成 `$HOME/.grok/config.toml`(8.5 节);Agy 从宿主 `settings.json` 投影白名单键(8.7 节);
-  3. **附属配置文件**:`[[session.files]]` 列出的宿主文件以宿主为准快照进容器 `$HOME`(8.4 节),例如 statusLine 命令 `ccstatusline` 的配置;
+  3. **附属配置文件**:内置条目和 `[[session.files]]` 列出的宿主文件以宿主为准快照进容器 `$HOME`(8.4 节),例如 statusLine 命令 `ccstatusline` 的配置;
 * API key 边界保持不变,不经配置键或用户附属文件透传:Claude 的 `env`、`apiKeyHelper` 等键在硬拒绝表中,Codex 凭据只来自 8.1 节的凭据来源解析,Grok 凭据与 Agy API key 只经 env passthrough(8.5、8.7 节);
 * 审批起始默认与 Codex 内层沙箱由 Agentbox 写入各 CLI 配置通道(8.6 节),不从宿主投影对应保留键;
 * 不支持容器内浏览器 OAuth 登录、ChatGPT access token 或 grok.com 浏览器登录。针对受支持的 CLI(目前为 `agy` 个人账号),允许经通用 OAuth 凭证透传层(`internal/oauthbridge`,8.7 节)读取宿主 Keychain / Secret Service / 文件中的 OAuth 凭证并按会话期投递进容器,会话结束尽力清理,不改变上述 API key 边界。
@@ -259,15 +259,16 @@ Codex 本身需要该变量,但它启动的 shell/tool 子进程不应继承它�
 
 ```toml
 [[session.files]]
-host     = "~/.config/ccstatusline/settings.json"
-guest    = ".config/ccstatusline/settings.json"   # 相对容器 $HOME
+host     = "~/.config/example/settings.json"
+guest    = ".config/example/settings.json"   # 相对容器 $HOME
 optional = true                                  # 默认 false
 ```
 
 * `host` 须为绝对路径或 `~` 开头,`guest` 须为相对路径且不得用 `..` 逃逸;不满足即为 Agentbox 配置错误(`04` 第 3.2 节);
 * `optional = false`(默认):宿主文件必须存在且可读,否则会话以退出码 95 失败,错误指出条目与路径;
-* `optional = true`:宿主文件不存在按设计不投递,不提示;存在但不可读仍失败;
-* 内置默认条目(ccstatusline)为 `optional = true`,多数用户没有该文件。
+* `optional = true`:宿主文件不存在按设计不投递,不提示;存在但不可读时跳过并告警。
+* 内置投递含每次 managed exec 的 `~/.config/ccstatusline/settings.json`，以及仅在 `agy` exec 的 `~/.agy-powerline/statusline.js` 与 `~/.agy-powerline/statusline.config.json`。内置条目均为可选，目标保持 HOME 相对路径。
+* `[[session.files]]` 默认为空，用户条目追加在内置投递之后。同一内置目标和来源的重复条目在该内置条目生效的会话中忽略（agy-powerline 条目在非 `agy` 会话中仍按用户条目投递），目标冲突且来源不同时配置校验失败。
 
 宿主每次 exec 前把文件快照到 `run/<container>/rw/files/snapshots/<exec-id>/`,并写版本化清单 `exec/<exec-id>.files.json`(`version` 为清单格式版本,当前为 7;helper 协议 8 只新增 `/tmp` 转移子命令,清单格式不变)。容器内 `agentbox-exec` 在启动 CLI 前原子复制到 `$HOME/<guest>`。会话结束后清理该次快照,shim 意外退出时由 reaper 清理。`guest` 必须是相对路径且不得用 `..` 逃逸;若 `$HOME` 内的父目录是符号链接,复制与删除会按正常文件系统语义跟随它。
 
@@ -415,8 +416,10 @@ host passthrough、版本探测、host-management 子命令不走这一层。
 **`settings.json` 白名单投影与保留键:**
 
 * 输入:宿主 `~/.gemini/antigravity-cli/settings.json`;缺失即空投影;存在但不可读或 JSON 损坏以退出码 95 失败,错误只含路径与行列;
-* 白名单:`config.toml` 的 `[session.agy_settings] keys`,默认 `["model"]`;
+* 白名单:`config.toml` 的 `[session.agy_settings] keys`,默认 `["model", "statusLine"]`;
 * 保留键(含点分子路径,列入白名单即配置错误):`modelProvider`、`agentMode`、`toolPermission`、`permissions`、`permissionPreset`、`permissionPresetLocked`、`sandbox`、`hooks`、`mcp`、`plugins`、`customEndpoints`、`gcp`、`allowedDomains`、`adcAuthMode`、`authProviderType`;
+* `statusLine.command` 采用受限 shell 切词（未加引号的换行视为命令分隔，不可解析）识别默认位置的 agy-powerline。脚本已进入本次快照且容器 helper 协议兼容时，将首词改为容器 PATH 上的 `node`，其余词分别用单引号转义。脚本不可投递时丢弃 `statusLine`。其他命令按首词是否含 `/`、`~` 或 `$` 判断是否丢弃。告警只说明原因，不记录命令。
+* agy-powerline 的脚本和配置按 8.4 节单向快照，即使调用者指定了 `--settings`。文件放在容器 HOME 下的 `.agy-powerline`，支持脚本从同目录读取配置、写缓存和日志，以及运行 `exec` 部件。
 * 投递:生成 `run/<container>/rw/exec/<exec-id>.agy-settings.json`(`0600`),前置 `--settings /run/agentbox/exec/<exec-id>.agy-settings.json`,会话结束清理;`permission = "full"` 或 `api-key` 模式下即使投影为空也生成;
 * 让位:调用者 argv 已含 `--settings`(扫描到 `--`)时整份让位,不读宿主 settings、不写审批默认与 `modelProvider`,记提示 `agy-settings-skipped`(含被跳过键名)与日志 `configSkipped`。
 

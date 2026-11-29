@@ -98,7 +98,8 @@ func staticConfigProblems(cfg config.Config) []string {
 		}
 	}
 	for _, f := range cfg.Session.Files {
-		if f.Optional {
+		// A repeat of a per-CLI built-in is still delivered elsewhere.
+		if builtin, duplicate, _ := f.BuiltinDuplicate(); (duplicate && builtin.CLI == "") || f.Optional {
 			continue
 		}
 		host, err := auxfiles.ExpandHome(f.Host)
@@ -142,6 +143,11 @@ func configCheck(stdout, stderr io.Writer) int {
 	if cfg.Proxy != nil {
 		if code := proxyRuntimeCheck(stderr); code != 0 {
 			return code
+		}
+	}
+	for i, f := range cfg.Session.Files {
+		if builtin, duplicate, _ := f.BuiltinDuplicate(); duplicate {
+			fmt.Fprintf(stdout, "[info] session.files[%d] guest %q %s\n", i, f.Guest, config.DuplicateNote(builtin))
 		}
 	}
 	fmt.Fprintln(stdout, "config valid")

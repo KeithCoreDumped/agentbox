@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -172,6 +173,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	cfg, cfgErr := config.Load()
+	configuredFiles := cfg.Session.Files
 	d := &doctor{out: stdout, color: shouldColor(stdout)}
 
 	// A corrupt config.toml must not silently degrade to defaults —
@@ -267,7 +269,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	// must be usable; absent ones only warn, like the Codex inputs. The
 	// image wrapper must speak the same protocol or files stay uninstalled.
 	d.begin("Files")
-	d.auxFiles(cfg)
+	d.auxFiles(configuredFiles)
 	if imagePresent {
 		d.auxProtocol(cfg)
 	}
@@ -550,27 +552,56 @@ func (d *doctor) agyBridge(cfg config.Config) {
 		}
 	}
 
+	scriptReady := false
+	for _, f := range auxfiles.BuiltinFiles() {
+		if f.CLI == "agy" {
+			ready := d.checkAuxFile(config.AuxFile{Host: f.Host(), Guest: f.Guest, Optional: true}, f.Integration)
+			if f.Guest == auxfiles.PowerlineScript {
+				scriptReady = ready
+			}
+		}
+	}
+	if os.Getenv("AGY_POWERLINE_HOME") != "" {
+		d.warn("AGY_POWERLINE_HOME custom installations are unsupported; a statusLine pointing there will be dropped")
+	}
+
 	settingsPath := agybridge.HostSettingsPath(home)
-	if _, err := os.Stat(settingsPath); errors.Is(err, fs.ErrNotExist) {
+	_, statErr := os.Stat(settingsPath)
+	absent := errors.Is(statErr, fs.ErrNotExist)
+	if absent {
 		d.ok("host Agy settings %s absent (empty projection)", settingsPath)
+	}
+	proj, warnings, err := agybridge.Project(settingsPath, cfg.Session.AgySettings.Keys)
+	if err != nil {
+		d.fail("agy settings: %v", err)
 	} else {
-		proj, warnings, err := agybridge.Project(settingsPath, cfg.Session.AgySettings.Keys)
-		if err != nil {
-			d.fail("agy settings: %v", err)
-		} else {
-			for _, w := range warnings {
-				d.warn("%s", w)
-			}
-			if len(proj) == 0 {
-				d.ok("host Agy settings: no whitelisted keys present")
+		for _, w := range warnings {
+			d.warn("%s", w)
+		}
+		switch {
+		case !slices.Contains(cfg.Session.AgySettings.Keys, "statusLine"):
+			d.info("statusLine is not allowlisted")
+		case absent:
+			// The absent-settings line already covers statusLine.
+		default:
+			desc, warning := agybridge.PlanStatusLine(proj, home).Apply(proj, scriptReady)
+			if warning != "" {
+				d.warn("%s", warning)
 			} else {
-				names := make([]string, 0, len(proj))
-				for k := range proj {
-					names = append(names, k)
-				}
-				sort.Strings(names)
-				d.ok("host Agy settings projects %s", strings.Join(names, ", "))
+				d.info("%s", desc)
 			}
+		}
+		switch {
+		case absent:
+		case len(proj) == 0:
+			d.ok("host Agy settings: no whitelisted keys present")
+		default:
+			names := make([]string, 0, len(proj))
+			for k := range proj {
+				names = append(names, k)
+			}
+			sort.Strings(names)
+			d.ok("host Agy settings projects %s", strings.Join(names, ", "))
 		}
 	}
 
@@ -593,38 +624,68 @@ func (d *doctor) auxProtocol(cfg config.Config) {
 	d.ok("CLI commit %s; image commit %s", shortCommit(version), shortCommit(labels[container.LabelCommit]))
 }
 
-// auxFiles checks the configured auxiliary files (design 02 §8.4): a
-// missing host file only warns (sessions skip it), but a present file
-// that is unusable or an invalid guest path fails.
-func (d *doctor) auxFiles(cfg config.Config) {
-	for _, f := range cfg.Session.Files {
-		if !auxfiles.ValidGuestPath(f.Guest) {
-			d.fail("session.files guest path %q is not a safe $HOME-relative path", f.Guest)
-			continue
-		}
-		host, err := auxfiles.ExpandHome(f.Host)
-		if err != nil {
-			d.fail("session.files: %v", err)
-			continue
-		}
-		fi, err := os.Stat(host)
+func (d *doctor) auxFiles(files []config.AuxFile) {
+	for _, f := range auxfiles.BuiltinFiles() {
+		d.checkAuxFile(config.AuxFile{Host: f.Host(), Guest: f.Guest, Optional: true}, f.Integration)
+	}
+	for i, f := range files {
+		builtin, duplicate, err := f.BuiltinDuplicate()
 		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			if f.Optional {
-				d.warn("%s not found; skipped in managed sessions", host)
-			} else {
-				d.fail("required auxiliary file %s not found", host)
-			}
 		case err != nil:
-			d.fail("cannot stat %s: %v", host, err)
-		case !fi.Mode().IsRegular():
-			d.fail("%s is not a regular file", host)
-		case fi.Size() > auxfiles.MaxFileSize:
-			d.fail("%s is larger than %d bytes", host, auxfiles.MaxFileSize)
+			d.fail("session.files[%d]: %v", i, err)
+		case duplicate:
+			d.info("session.files[%d] guest %q %s", i, f.Guest, config.DuplicateNote(builtin))
+			if builtin.CLI != "" {
+				d.checkAuxFile(f, "")
+			}
 		default:
-			d.ok("%s -> ~/%s will be snapshotted into sessions", host, f.Guest)
+			d.checkAuxFile(f, "")
 		}
 	}
+}
+
+func (d *doctor) checkAuxFile(f config.AuxFile, integration string) bool {
+	label := f.Host
+	if integration != "" {
+		label = integration + " (built-in) " + label
+	}
+	if !auxfiles.ValidGuestPath(f.Guest) {
+		d.fail("session.files guest path %q is not a safe $HOME-relative path", f.Guest)
+		return false
+	}
+	host, err := auxfiles.ExpandHome(f.Host)
+	if err != nil {
+		d.fail("%s: %v", label, err)
+		return false
+	}
+	fi, err := os.Stat(host)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		switch {
+		case integration != "":
+			d.info("%s not found; skipped in managed sessions", label)
+		case f.Optional:
+			d.warn("%s not found; skipped in managed sessions", label)
+		default:
+			d.fail("required auxiliary file %s not found", label)
+		}
+	case err != nil:
+		d.fail("cannot stat %s: %v", label, err)
+	case !fi.Mode().IsRegular():
+		d.fail("%s is not a regular file", label)
+	case fi.Size() > auxfiles.MaxFileSize:
+		d.fail("%s is larger than %d bytes", label, auxfiles.MaxFileSize)
+	default:
+		fh, err := os.Open(host)
+		if err != nil {
+			d.fail("cannot open %s: %v", label, err)
+			return false
+		}
+		fh.Close()
+		d.ok("%s -> ~/%s will be snapshotted into sessions", label, f.Guest)
+		return true
+	}
+	return false
 }
 
 func (d *doctor) environmentState(cfg config.Config) {

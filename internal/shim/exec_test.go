@@ -960,7 +960,7 @@ func TestManagedAuxFilesDelivered(t *testing.T) {
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfg := "[[session.files]]\nhost = \"~/cc.json\"\nguest = \".config/ccstatusline/settings.json\"\n"
+	cfg := "[[session.files]]\nhost = \"~/cc.json\"\nguest = \"custom/cc.json\"\n"
 	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1551,5 +1551,101 @@ func TestManagedUnrepairableRunDirFails(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(stubDir, "execargs")); err == nil {
 		t.Fatal("docker exec ran despite the unrepaired run directory")
+	}
+}
+
+func TestManagedAgyPowerline(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, name, stubDir := setupManaged(t, &h)
+	runExecDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "rw", "exec")
+	docker := filepath.Join(stubDir, "docker")
+	data, err := os.ReadFile(docker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const execArgs = `    echo "$@" > "$dir/execargs"`
+	capture := `    "$cat" "` + runExecDir + `"/*.files.json > "$dir/manifest"` + "\n" +
+		`    for settings in "` + runExecDir + `"/*.agy-settings.json; do
+      if [ -f "$settings" ]; then "$cat" "$settings" > "$dir/settings"; else : > "$dir/settings"; fi
+    done` + "\n" + execArgs
+	if err := os.WriteFile(docker, []byte(strings.Replace(string(data), execArgs, capture, 1)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(rel, body string) {
+		t.Helper()
+		path := filepath.Join(h.home, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	run := func(cli string, args ...string) {
+		t.Helper()
+		_, stderr, code := h.runCwd(t, ws, append([]string{cli}, args...), "AGENTBOX_TEST_ROLE="+cli, "GEMINI_API_KEY=gm-test")
+		if code != 0 {
+			t.Fatalf("%s exit %d: %s", cli, code, stderr)
+		}
+	}
+	script := filepath.Join(h.home, ".agy-powerline/statusline.js")
+	write(".agy-powerline/statusline.js", "console.log('test')")
+	write(".agy-powerline/statusline.config.json", "{}")
+	write(".gemini/antigravity-cli/settings.json", `{"model":"agy-test","statusLine":{"type":"command","command":"'/host/bin/node' '`+script+`'"}}`)
+	write(".config/ccstatusline/settings.json", "{}")
+	write("extra.json", "{}")
+	write(".config/agentbox/config.toml", "[[session.files]]\nhost = \"~/extra.json\"\nguest = \"extra.json\"\n"+
+		"[[session.files]]\nhost = \"~/.agy-powerline/statusline.config.json\"\nguest = \".agy-powerline/statusline.config.json\"\noptional = true\n")
+	manifest := filepath.Join(stubDir, "manifest")
+	settings := filepath.Join(stubDir, "settings")
+
+	run("claude", "hello")
+	// The repeated agy-powerline config is a user entry outside agy sessions.
+	if got := read(manifest); strings.Contains(got, ".agy-powerline/statusline.js") || !strings.Contains(got, ".agy-powerline/statusline.config.json") ||
+		!strings.Contains(got, ".config/ccstatusline/settings.json") || !strings.Contains(got, "extra.json") {
+		t.Fatalf("Claude manifest = %s", got)
+	}
+	run("agy", "hello")
+	if got := read(manifest); !strings.Contains(got, ".agy-powerline/statusline.js") ||
+		!strings.Contains(got, ".agy-powerline/statusline.config.json") ||
+		!strings.Contains(got, ".config/ccstatusline/settings.json") || !strings.Contains(got, "extra.json") {
+		t.Fatalf("Agy manifest = %s", got)
+	}
+	if got := read(settings); !strings.Contains(got, "node '"+script+"'") || strings.Contains(got, "/host/bin/node") {
+		t.Fatalf("Agy settings = %s", got)
+	}
+	run("agy", "--settings", "/caller.json", "hello")
+	if got := read(settings); got != "" {
+		t.Fatalf("Agy caller settings were overridden: %s", got)
+	}
+	if got := read(manifest); !strings.Contains(got, ".agy-powerline/statusline.js") {
+		t.Fatalf("Agy caller settings manifest = %s", got)
+	}
+	if got := read(h.logFile()); !strings.Contains(got, `"code":"agy-settings-skipped"`) || !strings.Contains(got, `"statusLine"`) {
+		t.Fatalf("missing statusLine skip notice: %s", got)
+	}
+
+	for _, rel := range []string{".agy-powerline/statusline.js", ".agy-powerline/statusline.config.json"} {
+		if err := os.Remove(filepath.Join(h.home, rel)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("agy", "hello")
+	if got := read(settings); strings.Contains(got, "statusLine") {
+		t.Fatalf("Agy settings reference missing script: %s", got)
+	}
+	if got := read(manifest); !strings.Contains(got, `"remove":[".agy-powerline/statusline.config.json",".agy-powerline/statusline.js"]`) {
+		t.Fatalf("Agy removal manifest = %s", got)
+	}
+	if got := read(h.logFile()); !strings.Contains(got, `"code":"statusline-dropped"`) || strings.Contains(got, "/host/bin/node") {
+		t.Fatalf("incorrect statusLine drop notice: %s", got)
 	}
 }

@@ -14,6 +14,22 @@ agentbox config apply    # 应用代理配置变更，见下文
 
 配置错误时 managed 会话以状态码 95 退出，并提示 `agentbox config check` 或 `agentbox status --details`。
 
+## 会话附属文件
+
+Agentbox 每次 managed exec 都会复制宿主的 `~/.config/ccstatusline/settings.json`。
+`agy` 会话还会复制 `~/.agy-powerline/statusline.js` 与 `statusline.config.json`。这些内置项保留相对于 HOME 的路径，宿主文件缺失时跳过，已投递的副本在对应的下一次会话中删除。
+
+用 `[[session.files]]` 追加自己的文件：
+
+```toml
+[[session.files]]
+host = "~/.config/example/settings.json"
+guest = ".config/example/settings.json"
+optional = true
+```
+
+`host` 使用绝对路径或 `~/` 路径，`guest` 相对于容器 HOME。`optional` 默认是 `false`。已有配置若重复声明相同的内置源和目标，`config check` 会提示该条目在内置项生效的会话中忽略；重复 agy-powerline 文件的条目在其他 CLI 会话中仍会投递。给内置目标指定其他来源会报错。`agentbox doctor` 的 Files 段显示各项状态。
+
 ## 工具层
 
 容器内的 Claude、Codex、Grok、Antigravity（`agy`）、ccstatusline、uv/uvx、gh 由统一工具层提供，不随镜像固定：
@@ -62,7 +78,8 @@ npm = "https://mirror.example/npm"
 
 ### 配置投影、路由与审批
 
-* **配置投影 `[session.agy_settings]`**：从宿主 `~/.gemini/antigravity-cli/settings.json` 按白名单投影顶层键，默认 `keys = ["model"]`。`modelProvider`、`toolPermission`、`permissions`、`sandbox`、`hooks`、`mcp`、`plugins` 等保留键不可列入白名单。调用者自带 `--settings` 时 Agentbox 整份让位（不写入宿主投影、审批默认与 `api-key` 模式的 `modelProvider`），并记录提示 `agy-settings-skipped`。
+* **配置投影 `[session.agy_settings]`**：从宿主 `~/.gemini/antigravity-cli/settings.json` 按白名单投影顶层键，默认 `keys = ["model", "statusLine"]`。`modelProvider`、`toolPermission`、`permissions`、`sandbox`、`hooks`、`mcp`、`plugins` 等保留键不可列入白名单。调用者自带 `--settings` 时 Agentbox 整份让位（不写入宿主投影、审批默认与 `api-key` 模式的 `modelProvider`），并记录提示 `agy-settings-skipped`。
+* **agy-powerline**：在宿主用安装器安装到默认位置 `~/.agy-powerline/`。宿主 `statusLine.command` 指向该脚本时，Agentbox 改用容器 PATH 上的 Node。下次 `agy` exec 会同步宿主配置，容器中的编辑、缓存和日志留在容器内。自定义 `AGY_POWERLINE_HOME` 安装路径不受支持。无法投递脚本或首词引用其他宿主路径时，Agentbox 丢弃该设置并记录 `statusline-dropped`。调用者自带 `--settings` 时仍照常复制文件。
 * **宿主白名单 `routing.host_commands.agy`**：默认在宿主直接执行 `update`、`install`、`changelog`、`help`、`--help`、`-h`、`--version`。
 * **审批默认**：在 workspace 文件（`agentbox grant edit .`）所有表之前设置顶层 `permission`：
   * `permission = "full"`（默认）：写入 `toolPermission = "always-proceed"`；
@@ -75,6 +92,7 @@ npm = "https://mirror.example/npm"
 managed 容器的 hostname 是 `managed-<project>`（非 default profile 时为 `managed-<project>-<profile>`）。在 statusline 里加一个显示 hostname 的部件，宿主会话显示真实主机名，managed 会话显示 `managed-<project>`，两边用同一份配置。此前创建的容器在 `list`、`status --details`、`doctor` 中标 `stale-hostname`，随下一次必要的换容器生效，不单独触发换容器。
 
 * **Claude（ccstatusline）**：在 ccstatusline TUI 中添加 Custom Command 部件，命令填 `hostname`；或在宿主 `~/.config/ccstatusline/settings.json` 的部件列表中加入 `{ "id": "9", "type": "custom-command", "commandPath": "hostname", "color": "red" }`（`id` 取未占用的值）。下次 exec 时自动复制进容器。
+* **Agy（agy-powerline）**：在宿主 agy-powerline 配置中添加 `exec` 部件，命令填 `hostname -s`。下一次 managed `agy` 会话将使用该配置。
 * **Codex**：宿主 `~/.codex/config.toml` 的 `[tui]` 下，在 `status_line` 中加入内置条目 `"hostname"`，例如 `status_line = ["hostname", "model-with-reasoning", "context-used"]`。
 * **Grok**：宿主 `~/.grok/config.toml` 中设置命令型 status line。命令型可能替换 builtin 部件，加入前请确认：
 

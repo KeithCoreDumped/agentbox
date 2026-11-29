@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -362,5 +363,33 @@ func TestLogsProxy(t *testing.T) {
 	}
 	if code := cmdLogs([]string{"--proxy", "abc"}, &out, &errb); code != 2 {
 		t.Fatalf("logs --proxy ID = %d", code)
+	}
+}
+
+func TestConfigCheckBuiltinAuxFiles(t *testing.T) {
+	verbEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	for _, tc := range []struct {
+		name, host, guest string
+		optional          bool
+		code              int
+		want              string
+	}{
+		{"legacy missing required", "~/.config/ccstatusline/settings.json", "./.config/ccstatusline/settings.json", false, 0, "repeats a built-in delivery; ignored\n"},
+		{"same absolute source", filepath.Join(home, ".config/ccstatusline/settings.json"), "./.config/ccstatusline/settings.json", false, 0, "repeats a built-in delivery; ignored\n"},
+		{"conflicting source", "~/alternate.json", "./.config/ccstatusline/settings.json", false, 95, "conflicts with built-in ccstatusline"},
+		{"agy-only repeat", "~/.agy-powerline/statusline.js", ".agy-powerline/statusline.js", true, 0, "ignored in agy sessions"},
+		// Other sessions still deliver it, so a required entry must exist.
+		{"agy-only required repeat", "~/.agy-powerline/statusline.js", ".agy-powerline/statusline.js", false, 95, "statusline.js"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeConfig(t, "[[session.files]]\nhost = \""+tc.host+"\"\nguest = \""+tc.guest+"\"\noptional = "+strconv.FormatBool(tc.optional)+"\n")
+			var out bytes.Buffer
+			if code := configCheck(&out, &out); code != tc.code || !strings.Contains(out.String(), tc.want) {
+				t.Fatalf("exit = %d, output = %s", code, out.String())
+			}
+		})
 	}
 }

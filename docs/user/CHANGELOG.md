@@ -4,6 +4,19 @@
 
 记录从下列版本开始，此前的版本不再补记。
 
+## 未发布
+
+### 新增
+
+* managed `agy` 会话开箱支持 agy-powerline：宿主按安装器默认位置 `~/.agy-powerline/` 安装时，脚本与配置每次 `agy` exec 复制进容器，`statusLine` 改用容器内的 `node` 运行同一脚本，`exec` 部件（如 `hostname -s`）可用。宿主卸载后，容器内副本在下一次 `agy` 会话中删除。自定义 `AGY_POWERLINE_HOME` 不受支持，`doctor` 会告警。详见 [配置](configuration.md#会话附属文件)。
+* `[session.agy_settings] keys` 默认加入 `statusLine`。首词引用宿主路径（含 `/`、`~`、`$`）且不是 agy-powerline 的命令被丢弃并记录 `statusline-dropped`，规则与 Claude、Grok 一致。
+
+### 变更
+
+* ccstatusline 配置改为内置投递，`[[session.files]]` 默认为空，用户条目追加在内置投递之后，不再替换默认值。此前写了其他 `[[session.files]]` 条目的配置现在也会投递 ccstatusline 配置（宿主文件存在时）。
+* 与内置目标和来源都相同的旧条目视为重复并忽略，`config check` 以 info 提示，无需迁移；给内置目标指定其他来源为配置错误（退出码 95）。
+* `doctor` 的 Files 段列出内置条目，Agy 段报告 `statusLine` 的投影结果与 agy-powerline 文件状态。
+
 ## v2.9.1-alpha.1
 
 ### 修复
