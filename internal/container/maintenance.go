@@ -72,14 +72,22 @@ func ApplyGrant(root, profile, imageTag string, opts Options, progress io.Writer
 		}
 	}
 	res.Container = c
-	if !plan.resumeOnly && len(plan.Actions) == 0 {
-		fmt.Fprintf(progress, "agentbox: grant %s: the container already matches; nothing to apply\n", filepath.Base(grants.FilePath(root, profile)))
-		return res, nil
-	}
 	for _, p := range plan.Prompts {
 		if err := confirmMaintenance(opts, p, progress); err != nil {
 			return nil, err
 		}
+	}
+	if plan.staleJournal != nil {
+		if st, err = discardStaleJournal(id, plan.staleJournal, progress); err != nil {
+			return nil, err
+		}
+		plan.staleJournal = nil
+		plan.Actions = plan.Actions[1:]
+		res.Changes = plan.Actions
+	}
+	if !plan.resumeOnly && len(plan.Actions) == 0 {
+		fmt.Fprintf(progress, "agentbox: grant %s: the container already matches; nothing to apply\n", filepath.Base(grants.FilePath(root, profile)))
+		return res, nil
 	}
 	// A HOME mount point conflict would otherwise surface only at create,
 	// after the container changes were saved. A resumed apply that already
@@ -129,6 +137,8 @@ func PlanApplyGrant(root, profile, imageTag string) (*Plan, error) {
 	return plan, err
 }
 
+const staleApplyAction = "discard the unfinished grant apply started by an earlier Agentbox CLI (the container is unchanged)"
+
 func planApplyLocked(root, profile, id, imageTag string) (*Plan, grants.Grant, error) {
 	plan := &Plan{Workspace: root, ref: imageTag}
 	st, err := envstate.Load(id)
@@ -141,6 +151,12 @@ func planApplyLocked(root, profile, id, imageTag string) (*Plan, grants.Grant, e
 	if err != nil {
 		return nil, grants.Grant{}, err
 	}
+	if stale := staleReplaceJournal(st, "grant apply"); stale != nil {
+		plan.staleJournal = stale
+		cp := *st
+		cp.Operation = nil
+		st = &cp
+	}
 	if st != nil && st.Operation != nil {
 		op := st.Operation
 		if op.Kind != envstate.OpReplace || op.Command != "grant apply" {
@@ -152,18 +168,6 @@ func planApplyLocked(root, profile, id, imageTag string) (*Plan, grants.Grant, e
 		plan.resumeOnly = true
 		plan.image = op.TargetImage
 		plan.Container = op.SourceName
-		if needsTmpMigration(op) {
-			source, err := inspectByNameOrID(op.SourceID)
-			if err != nil {
-				return nil, g, err
-			}
-			if source == nil {
-				return nil, g, fmt.Errorf("source container %s is missing", op.SourceName)
-			}
-			if err := addReplacementPrompt(plan, *source, st); err != nil {
-				return nil, g, err
-			}
-		}
 		return plan, g, nil
 	}
 	c, err := Find(id)
@@ -189,7 +193,10 @@ func planApplyLocked(root, profile, id, imageTag string) (*Plan, grants.Grant, e
 		return nil, g, fmt.Errorf("image %s is not present locally; run `agentbox upgrade`", imageTag)
 	}
 	plan.Actions = applyChanges(root, *c, g)
-	if len(plan.Actions) == 0 {
+	if plan.staleJournal != nil {
+		plan.Actions = append([]string{staleApplyAction}, plan.Actions...)
+	}
+	if len(plan.Actions) == 0 || plan.Actions[len(plan.Actions)-1] == staleApplyAction {
 		return plan, g, nil
 	}
 	if err := addReplacementPrompt(plan, *c, st); err != nil {

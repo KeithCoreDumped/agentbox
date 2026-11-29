@@ -80,6 +80,7 @@ type Plan struct {
 	overwrite      bool
 	resumeOnly     bool
 	restoreStopped bool
+	staleJournal   *envstate.Operation // discarded before executing
 	notCreated     bool
 	busy           bool         // planned while sessions held the workspace
 	replay         *replay.Plan // cross-epoch system changes to replay
@@ -121,10 +122,24 @@ func planUpgradeLocked(root, profile, id, imageTag string) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	if stale := staleReplaceJournal(st, "upgrade"); stale != nil {
+		// Plan from an in-memory state without the journal; execution
+		// discards it first.
+		plan.staleJournal = stale
+		cp := *st
+		cp.Operation = nil
+		st = &cp
+		plan.Actions = append(plan.Actions, "discard the unfinished upgrade started by an earlier Agentbox CLI (the container is unchanged) and start over")
+	}
+	pinnedByJournal := false
 	if st != nil && st.Operation != nil && st.Operation.TargetImage != "" && !legacyJournal(st.Operation) {
 		imageTag = st.Operation.TargetImage
+		pinnedByJournal = true
 	}
 	if err := RequireLocalImage(imageTag); err != nil {
+		if pinnedByJournal {
+			return nil, journalImageError(st.Operation, err)
+		}
 		return nil, err
 	}
 	// Freeze the local image ID for every step of this invocation and retries.
@@ -148,18 +163,6 @@ func planUpgradeLocked(root, profile, id, imageTag string) (*Plan, error) {
 		plan.resumeOnly = true
 		plan.Container = op.SourceName
 		plan.restoreStopped = op.Kind == envstate.OpReplace && !op.OldRunning
-		if needsTmpMigration(op) {
-			source, err := inspectByNameOrID(op.SourceID)
-			if err != nil {
-				return nil, err
-			}
-			if source == nil {
-				return nil, fmt.Errorf("source container %s is missing", op.SourceName)
-			}
-			if err := addReplacementPrompt(plan, *source, st); err != nil {
-				return nil, err
-			}
-		}
 		if crossEpochReplay(op) && op.Phase == envstate.PhaseRestoring {
 			plan.Actions = append(plan.Actions, "finish restoring the old container after a failed replay (nothing is upgraded)")
 		} else {
@@ -384,6 +387,12 @@ func componentPrompt(c Info, man *release.Manifest, chain []release.Migration, d
 }
 
 func executeUpgrade(root, profile, id string, plan *Plan, yes bool, progress io.Writer) (*Info, error) {
+	if plan.staleJournal != nil {
+		if _, err := discardStaleJournal(id, plan.staleJournal, progress); err != nil {
+			return nil, err
+		}
+		plan.staleJournal = nil
+	}
 	if plan.notCreated {
 		fmt.Fprintln(progress, "agentbox: container not created; it is created from the current image on first use")
 		return nil, nil
