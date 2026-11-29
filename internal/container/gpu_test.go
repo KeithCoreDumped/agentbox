@@ -86,7 +86,7 @@ func TestGPUGrantLifecycle(t *testing.T) {
 		t.Fatal("GPU change not evaluated")
 	}
 	var out bytes.Buffer
-	res, err := ApplyGrant(root, "default", "img:tag", Options{}, &out)
+	res, err := ApplyGrant(root, "default", "img:tag", Options{Yes: true}, &out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +423,7 @@ func TestGPUInspectJSONShape(t *testing.T) {
 	}
 }
 
-func TestGPUDisableRecoversWithoutStartingBrokenOldContainer(t *testing.T) {
+func TestGPUDisableKeepsDataWhenStoppedContainerCannotStart(t *testing.T) {
 	root, id, old := gpuFixture(t)
 	setImageVersion(t, 1)
 	st, _ := envstate.Load(id)
@@ -445,21 +445,20 @@ func TestGPUDisableRecoversWithoutStartingBrokenOldContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	setGPUGrant(t, root, false)
-	res, err := ApplyGrant(root, "default", testPublishedImage, Options{}, io.Discard)
-	if err != nil {
-		t.Fatal(err)
+	estimateReplacement = measureReplacement
+	_, err := ApplyGrant(root, "default", testPublishedImage, Options{Yes: true}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "starting stopped container") {
+		t.Fatalf("expected stopped GPU container error, got %v", err)
 	}
-	c := res.Container
-	if c.ID == old.ID || c.GPUState() != GPUOff {
-		t.Fatalf("new container %+v", c)
+	got := onlyContainer(t, root, id)
+	if got.ID != old.ID || got.Running() {
+		t.Fatalf("failed preflight changed container: %+v", got)
 	}
 	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
-	if strings.Contains(string(calls), "start "+old.ID) {
-		t.Fatalf("started broken GPU container: %s", calls)
+	if strings.Contains(string(calls), "commit ") {
+		t.Fatalf("failed preflight attempted a commit: %s", calls)
 	}
-	if !strings.Contains(string(calls), "commit --change LABEL io.agentbox.snapshot=true ") || !strings.Contains(string(calls), " "+old.ID+"\n") {
-		t.Fatal("writable layer not committed", string(calls))
-	}
+
 }
 
 func TestGPUDriverMissingRecordDoesNotRestart(t *testing.T) {
@@ -495,16 +494,12 @@ func TestGPUDisableThenRevisionMigration(t *testing.T) {
 	if err := Stop(old.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "fail-start-"+old.ID), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(filepath.Join(dir, "calls"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 	setGPUGrant(t, root, false)
-	// grant apply first: it saves the stopped container without starting
-	// it; upgrade then migrates the new container.
-	if _, err := ApplyGrant(root, "default", testPublishedImage, Options{}, io.Discard); err != nil {
+	// The grant replacement transfers /tmp before migrating the revision.
+	if _, err := ApplyGrant(root, "default", testPublishedImage, Options{Yes: true}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Upgrade(root, "default", testPublishedImage, Options{}, io.Discard)
@@ -519,8 +514,8 @@ func TestGPUDisableThenRevisionMigration(t *testing.T) {
 		t.Fatalf("state %+v", st)
 	}
 	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
-	if strings.Contains(string(calls), "start "+old.ID) {
-		t.Fatal(string(calls))
+	if !strings.Contains(string(calls), "start "+old.ID) {
+		t.Fatalf("old container was not started for /tmp transfer: %s", calls)
 	}
 }
 

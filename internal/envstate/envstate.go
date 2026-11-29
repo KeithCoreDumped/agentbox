@@ -126,6 +126,17 @@ type Operation struct {
 	TargetImage          string          `json:"targetImage,omitempty"`
 	TargetProtocol       int             `json:"targetProtocol,omitempty"`
 	TargetManifest       json.RawMessage `json:"targetManifest,omitempty"`
+	TmpToken             string          `json:"tmpToken,omitempty"`
+	TmpArchive           string          `json:"tmpArchive,omitempty"`
+	TmpSHA256            string          `json:"tmpSHA256,omitempty"`
+	TmpSize              int64           `json:"tmpSize,omitempty"`
+	TmpEntries           int64           `json:"tmpEntries,omitempty"`
+	TmpBytes             int64           `json:"tmpBytes,omitempty"`
+	TmpClearing          bool            `json:"tmpClearing,omitempty"`
+	TmpCleared           bool            `json:"tmpCleared,omitempty"`
+	TmpImported          bool            `json:"tmpImported,omitempty"`
+	TmpRestored          bool            `json:"tmpRestored,omitempty"`
+
 	// Command is the user command that resumes this operation, for
 	// example "grant apply" or "upgrade".
 	Command string `json:"command,omitempty"`

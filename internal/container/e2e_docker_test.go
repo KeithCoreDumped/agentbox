@@ -19,6 +19,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -598,7 +599,7 @@ func TestE2EAgentboxLifecycle(t *testing.T) {
 	mounts = append(mounts, e.mountDir("mount4"))
 	e.grant(root, mounts...)
 	realFlatten := flattenImage
-	flattenImage = func(string, []string, string, map[string]string) (string, error) {
+	flattenImage = func(string, []string, string, map[string]string, snapshotTransfer) (string, error) {
 		return "", fmt.Errorf("injected failure after commit")
 	}
 	_, err = ApplyGrant(root, "default", e.image, Options{Yes: true}, io.Discard)
@@ -922,5 +923,132 @@ func TestE2ELegacyStateMigration(t *testing.T) {
 	sort.Strings(names)
 	if len(names) != 0 {
 		t.Fatalf("legacy containers left: %v", names)
+	}
+}
+
+func TestE2EReplacementTransfersTmp(t *testing.T) {
+	e := e2eSetup(t)
+	root := e.agentbox()
+	id := workspace.ID(root, "default")
+	c, created, err := Ensure(root, "default", e.image, io.Discard)
+	if err != nil || !created {
+		t.Fatalf("creating workspace: %v", err)
+	}
+	e.py(c.ID, `
+import os, socket
+os.mkdir('/tmp/saved')
+p = '/tmp/saved/file'
+open(p, 'wb').write(b'payload')
+os.chown(p, 1234, 2345)
+os.chmod(p, 0o640)
+os.utime(p, ns=(100_000_000_000, 120_123_456_789))
+os.setxattr(p, 'user.binary', b'a\x00b')
+os.link(p, '/tmp/saved/hard')
+os.symlink('/opt', '/tmp/saved/sym')
+os.mkfifo('/tmp/saved/fifo')
+s = socket.socket(socket.AF_UNIX)
+s.bind('/tmp/saved/socket')
+`)
+	checkData := func(c string) {
+		t.Helper()
+		e.py(c, `
+import os, stat
+p = '/tmp/saved/file'
+s = os.stat(p)
+assert open(p,'rb').read() == b'payload'
+assert s.st_mode & 0o777 == 0o640 and s.st_uid == 1234 and s.st_gid == 2345
+assert s.st_mtime_ns == 120_123_456_789
+assert os.getxattr(p,'user.binary') == b'a\x00b'
+assert os.stat('/tmp/saved/hard').st_ino == s.st_ino
+assert os.readlink('/tmp/saved/sym') == '/opt'
+assert stat.S_ISFIFO(os.stat('/tmp/saved/fifo').st_mode)
+`)
+	}
+	mount := e.mountDir("change")
+	e.grant(root, mount)
+	if err := Stop(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = ApplyGrant(root, "default", e.image, Options{}, io.Discard)
+	var needsConfirmation *ConfirmationRequiredError
+	if !errors.As(err, &needsConfirmation) || needsConfirmation.Prompt.Estimate == nil {
+		t.Fatalf("expected size confirmation, got %v", err)
+	}
+	_, err = ApplyGrant(root, "default", e.image, Options{Confirm: func(Prompt) (bool, error) {
+		return false, nil
+	}}, io.Discard)
+	if !errors.Is(err, ErrDeclined) {
+		t.Fatalf("decline returned %v", err)
+	}
+	if cur := e.only(root); cur.ID != c.ID || cur.Running() {
+		t.Fatalf("decline changed container ID or running state: %s %s", cur.ID, cur.State)
+	}
+	if err := rawStart(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	realFlatten := flattenImage
+	t.Cleanup(func() { flattenImage = realFlatten })
+	flattenImage = func(string, []string, string, map[string]string, snapshotTransfer) (string, error) {
+		return "", errors.New("injected failure before save")
+	}
+	if _, err := ApplyGrant(root, "default", e.image, Options{Yes: true}, os.Stdout); err == nil {
+		t.Fatal("expected a save failure")
+	}
+	checkData(c.ID)
+	st, err := envstate.Load(id)
+	if err != nil || st.Operation == nil {
+		t.Fatalf("loading replacement journal: %v", err)
+	}
+	dir, err := tmpOperationDir(st.Operation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("temporary directory after rollback: %v", err)
+	}
+
+	flattenImage = realFlatten
+	if os.Getenv("ABX_E2E_TMP_LARGE") == "1" {
+		e.py(c.ID, `
+with open('/tmp/saved/large', 'wb') as f:
+    f.truncate(11 << 30)
+with open('/opt/saved-large', 'wb') as f:
+    f.truncate(1 << 30)
+`)
+		// Start a fresh snapshot for the large-file measurement.
+		if err := RemoveImage(st.Operation.CommitImageID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	flattenImage = func(commit string, base []string, tag string, labels map[string]string, transfer snapshotTransfer) (string, error) {
+		probe := e.run("commit-probe", commit)
+		e.docker("exec", probe, "test", "!", "-e", "/tmp/saved")
+		e.docker("rm", "-f", probe)
+		return realFlatten(commit, base, tag, labels, transfer)
+	}
+	start := time.Now()
+	res, err := ApplyGrant(root, "default", e.image, Options{Yes: true}, os.Stdout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("grant apply: %s", time.Since(start).Round(time.Millisecond))
+	got := e.only(root)
+	if got.ID == c.ID || !res.Replaced {
+		t.Fatal("workspace container was not replaced")
+	}
+	checkData(got.ID)
+	e.docker("exec", got.ID, "test", "!", "-S", "/tmp/saved/socket")
+	base, err := imageRootFS(e.image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.requireBasePlusOne(got.Image, base)
+	probe := e.run("snapshot-probe", got.Image)
+	e.docker("exec", probe, "test", "!", "-e", "/tmp/saved")
+	if os.Getenv("ABX_E2E_TMP_LARGE") == "1" {
+		e.docker("exec", got.ID, "sh", "-c", `test "$(stat -c %s /tmp/saved/large)" = 11811160064 && test "$(stat -c %s /opt/saved-large)" = 1073741824`)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("temporary directory after replacement: %v", err)
 	}
 }

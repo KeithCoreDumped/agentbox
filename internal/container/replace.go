@@ -1,13 +1,16 @@
 package container
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/envver"
@@ -81,6 +84,13 @@ func beginReplace(root, profile, id string, old Info, st *envstate.File, spec re
 		TargetRevision:        target.Revision,
 		TargetRef:             spec.ref,
 	}
+	if spec.kind == envstate.OpReplace {
+		token, err := newSnapshotToken()
+		if err != nil {
+			return err
+		}
+		st.Operation.TmpToken = token
+	}
 	return envstate.Save(id, st)
 }
 
@@ -100,12 +110,36 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 	if old != nil && (old.WorkspaceID() != id || old.Labels[LabelManaged] != "true") {
 		return nil, fmt.Errorf("container %s does not belong to this workspace", old.Name)
 	}
+	if needsTmpMigration(op) {
+		if old == nil {
+			return nil, fmt.Errorf("source container %s is missing", op.SourceName)
+		}
+		if err := migrateTmpJournal(id, st); err != nil {
+			return nil, err
+		}
+	}
+	ctx := context.Background()
+	if op.TmpToken != "" {
+		var cancel context.CancelFunc
+		ctx, cancel = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+	}
 	if crossEpochReplay(op) && op.Phase == envstate.PhaseRestoring {
 		// An interrupted restore after a failed replay: finish it.
 		return nil, restoreAfterReplay(id, st, old, nil, progress)
 	}
 	wasRunning := op.OldRunning
-	fail := func(err error) error { return failMaintenance(id, st, old, wasRunning, err) }
+	fail := func(err error) error {
+		if op.TmpImported {
+			// The candidate owns the imported data. Resume the switch
+			// without rolling back the source.
+			return failMaintenance(id, st, nil, false, err)
+		}
+		if restoreErr := restoreTmpSource(context.Background(), id, st, old, progress, false); restoreErr != nil {
+			return errors.Join(err, fmt.Errorf("restoring /tmp: %w; archive: %s; rerun agentbox %s %q to retry recovery", restoreErr, op.TmpArchive, op.Command, root))
+		}
+		return failMaintenance(id, st, old, wasRunning, err)
+	}
 	final := workspace.ContainerName(root, profile)
 	// The new container requests GPUs: check the host before saving the
 	// writable layer, the expensive step a missing driver would waste.
@@ -116,6 +150,24 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 	}
 
 	keep := op.Kind == envstate.OpReplace
+	if op.TmpToken != "" && !op.TmpImported {
+		if op.TmpClearing {
+			if err := restoreTmpSource(ctx, id, st, old, progress, true); err != nil {
+				return nil, fmt.Errorf("recovering /tmp from %s: %w; rerun agentbox %s %q", op.TmpArchive, err, op.Command, root)
+			}
+		}
+		if old == nil {
+			return nil, fail(fmt.Errorf("source container %s is missing", op.SourceName))
+		}
+		if err := prepareTmpTransfer(ctx, id, st, *old, progress); err != nil {
+			return nil, fail(err)
+		}
+		if wasRunning {
+			old.State = "running"
+		} else {
+			old.State = "exited"
+		}
+	}
 	if keep && !phaseAtLeast(op, envstate.PhaseCreating) {
 		if op.SnapshotImageID == "" {
 			if old == nil {
@@ -124,7 +176,7 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 			if err := setOpPhase(id, st, envstate.PhaseCommit); err != nil {
 				return nil, fail(err)
 			}
-			snap, err := saveContainerChanges(id, st, *old, progress)
+			snap, err := saveContainerChanges(ctx, id, st, *old, progress)
 			if err != nil {
 				return nil, fail(err)
 			}
@@ -166,6 +218,12 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 		if candidate == nil {
 			// The new container vanished before the switch completed;
 			// create it again on the next attempt.
+			if op.TmpImported {
+				if old == nil {
+					return nil, fmt.Errorf("new container %s is missing after source removal; /tmp archive: %s", op.CandidateName, op.TmpArchive)
+				}
+				op.TmpImported = false
+			}
 			op.CandidateID = ""
 			op.Phase = envstate.PhaseCreating
 			return nil, fail(fmt.Errorf("new container %s is missing", op.CandidateName))
@@ -174,6 +232,20 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 			o.Name = final
 		}
 		if err := validateCandidate(*candidate, o); err != nil {
+			return nil, fail(err)
+		}
+	}
+
+	if op.TmpToken != "" && !op.TmpImported {
+		if err := importTmpTransfer(ctx, *candidate, op, progress, "importing /tmp", false); err != nil {
+			return nil, fail(err)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, fail(err)
+		}
+		op.TmpImported = true
+		if err := envstate.Save(id, st); err != nil {
+			op.TmpImported = false
 			return nil, fail(err)
 		}
 	}
@@ -224,6 +296,15 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 	sourceRunDir := op.SourceRunDir
 	commitImage := op.CommitImageID
 	gen := op.CandidateGeneration
+	if op.TmpToken != "" && !wasRunning && candidate.Running() {
+		if err := Stop(candidate.ID); err != nil {
+			return nil, fail(fmt.Errorf("restoring stopped state of %s: %w", candidate.Name, err))
+		}
+		candidate.State = "exited"
+	}
+	if err := discardTmpFiles(op); err != nil {
+		return nil, err
+	}
 	if err := commitActive(id, st, gen, candidate, o); err != nil {
 		return nil, err
 	}

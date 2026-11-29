@@ -19,6 +19,7 @@
     release/manifest.json                缓存的 GHCR 环境 manifest
     empty/                               CLI 更新器目标上只读空挂载的源
     tools/versions/                      宿主工具 --version 结果,按源身份缓存
+    tmp/<operation-token>/               保存可写层时的 /tmp 归档(tmp.tar,0600)与压平临时文件;目录 0700,替换完成或回退后删除
     run/<container>/            run 目录本身不挂载(02 §6);旧布局容器(无 agentbox.run-layout label)整体挂到 /run/agentbox,rw/ 与 ro/ 的内容直接位于此处
         gpu-driver                            GPU 容器最近一次启动的宿主驱动版本首行;读取失败删除
         grants.json                           create 时的 grant(含 GPU 开关)与挂载源 (dev, inode),供 doctor 比对(02 §15.4)
@@ -254,6 +255,18 @@ agentbox logs --proxy [-f]       proxy sidecar 与 keeper 日志,不与上述选
 `upgrade` 自动拉取所需镜像，固定本地镜像 ID 与发布 manifest。同一 epoch 的组件和 helper 迁移在原容器内完成，保留容器 ID，镜像新增文件也由迁移交付；grant 或宿主派生资源（CUDA 路径、uv Python 目录、conda prefix、设备 gid、用户 uid）引起的创建参数变化由 `grant apply` 保存可写层后换容器。跨 epoch 与 unversioned 切换到发布环境时，`upgrade` 用新镜像创建容器，不合并旧可写层，执行前列出影响并询问 `Continue? [y/N]`；新挂载遮蔽已有文件时列出路径并询问 `Continue? [y/N]`，迁移会覆盖用户安装的较新组件时列出组件并询问 `Replace? [y/N]`；非交互时须 `--yes`，否则退出 2。hostname 不单独触发换容器。
 
 `reset` 用当前镜像和当前 grant 新建容器，丢弃可写层，经 y/N 确认（容器已不存在时不确认）；HOME、workspace 与 grant 保留。`grant apply`、`upgrade`、`reset` 成功后都删除旧容器和不再被引用的旧快照，不保留旧代，不提供 rollback 或 prune；失败时保留旧容器和 journal，重跑同一命令续做，旧容器在新容器就绪前保持原有运行状态。快照打 tag `agentbox-snapshot:<id12>`。任一 workspace 的状态文件无法读取时，无法判定的快照保留，status/doctor 报告数量和原因。snapshot 维护在 `docker commit` 之前生成 token 写入 operation 并保存，提交时附加 label `io.agentbox.operation=<token>`；commit 中崩溃后续做时，若 operation 尚无快照 ID，只接管 workspace 与 token 都匹配的镜像并跳过再次 commit。
+
+保存可写层的替换（`grant apply` 换容器、迁移旧布局的 `upgrade`）不把 `/tmp` 放进快照。规划阶段统计 `/tmp`（容器内 `du -x`，已停止的容器为此临时启动再停止）、其余可写层改动（`SizeRw` 减 `/tmp`）、已有快照层与所需宿主临时空间，空间不足时在确认前退出，否则询问 `Continue? [y/N]`；`--all` 汇总后统一确认，执行时重新统计并再次检查空间，数字变化不重复询问。执行时：
+
+1. 已停止的旧容器临时启动；目标镜像中的 `agentbox-exec` 经 run 目录 `rw/` 交付给旧容器，不写入可写层，也不依赖镜像中的 `tar`；
+2. helper 以容器 root 把 `/tmp` 打成不压缩的 tar，经 `docker exec` stdout 写到宿主 `tmp/<operation-token>/tmp.tar`，fsync 后在 operation 中记录大小、sha256、条目数与字节数；socket 与挂载点（含 grant 挂入 `/tmp` 的内容）跳过；
+3. 清空旧容器的 `/tmp`（跳过挂载点），再正常 commit、save、压平、load；压平丢弃 `/tmp` 的子条目，只保留删除基础镜像条目的 whiteout；
+4. 新容器启动后、接受前，helper 从 stdin 读取 tar 解到 `/tmp`，不覆盖已有条目，校验条目数与字节数后记录 `tmpImported`。解包只写 `/tmp` 之下，拒绝绝对路径与 `..`，路径解析不跟随软链接、不跨挂载点；
+5. 替换完成后删除临时目录，旧容器原先停止的新容器也停止。
+
+containerd image store（`docker info` 的 driver-type 为 `io.containerd.snapshotter.v1`）直接生成附带基础层的归档，只做一轮 save；其他存储保留被拒后附带基础层重试。只有基础层另写未压缩副本，上层直接以已解压的归档作为内容来源。各阶段输出开始提示，数据阶段每 30 秒输出已处理字节数与速率。
+
+失败、SIGINT 或 SIGTERM 时，`/tmp` 已清空而新容器尚未接受则把 tar 导回旧容器的 `/tmp`，恢复运行状态，删除新容器与临时目录；导回失败时保留 tar，错误给出路径与重跑命令。SIGKILL 后重跑同一命令按 operation 续做：先等待 Docker 结束被中断的 commit（旧容器解除暂停），再导回或复用已有归档与 commit。已导入新容器的按原流程续做接受与清理。旧版 CLI 留下的尚未进入 creating 的替换 journal，其中间镜像仍含 `/tmp`，续做时先删除这些镜像，再按上述流程从统计开始。跨 epoch 重放不保留 `/tmp`。
 
 容器在 Agentbox 之外被删除时，交互与非交互一样不询问、不自动重建：会话以非零退出码失败，提示该容器的可写层改动已丢失并运行 `agentbox reset`；status 显示 `Environment: unknown (container is missing)` 和同样的说明，不显示版本转换；daemon 错误与身份不符仍是硬错误。写入检查把 active 缺失视为没有容器，HOME 的数据安全仍由实际引用该 HOME 的容器判定。此时 `reset` 没有可丢失的内容，不需要确认。占用空间显示逻辑大小，多个镜像共享层可能重复计数。
 

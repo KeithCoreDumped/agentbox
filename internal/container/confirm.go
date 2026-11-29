@@ -10,17 +10,24 @@ import (
 // describe what will happen; Question is asked with "[y/N]" appended.
 type Prompt struct {
 	// Kind classifies the prompt: "shadow", "components", "cross-epoch",
-	// "old-containers" or "reset".
+	// "old-containers", "reset" or "save-container".
 	Kind      string
 	Workspace string
 	Summary   string
 	Items     []string
 	Question  string
+	Estimate  *ReplacementEstimate
 }
 
 // Key identifies a prompt so an `--all` run can confirm a summary once and
-// recognise the same prompt when each workspace is executed.
+// recognise the same prompt when each workspace is executed. A
+// replacement estimate is measured again at execution, where a running
+// container's /tmp may have changed size, so its numbers are not part of
+// the key; the free-space check is repeated with the new measurement.
 func (p Prompt) Key() string {
+	if p.Estimate != nil {
+		return p.Kind + "\x00" + p.Workspace
+	}
 	return p.Kind + "\x00" + p.Workspace + "\x00" + p.Summary + "\x00" + strings.Join(p.Items, "\x00")
 }
 

@@ -395,8 +395,8 @@ func TestApplyGrantShadowNeedsConfirmation(t *testing.T) {
 		t.Fatal("unconfirmed shadow changed state")
 	}
 	asked := 0
-	opts := Options{Confirm: func(p Prompt) (bool, error) { asked++; return p.Kind == "shadow", nil }}
-	if _, err := ApplyGrant(root, "default", "img:tag", opts, io.Discard); err != nil || asked != 1 {
+	opts := Options{Confirm: func(p Prompt) (bool, error) { asked++; return p.Kind == "shadow" || p.Kind == "save-container", nil }}
+	if _, err := ApplyGrant(root, "default", "img:tag", opts, io.Discard); err != nil || asked != 2 {
 		t.Fatalf("confirmed shadow: %v (asked %d)", err, asked)
 	}
 }
@@ -458,7 +458,7 @@ func crossEpochFixture(t *testing.T) (string, string, *Info) {
 	t.Helper()
 	root, id, old := unifiedFixture(t)
 	dir := filepath.Dir(dockerBin)
-	os.WriteFile(filepath.Join(dir, "image-labels.json"), []byte(`{"io.agentbox.helper-protocol":"7","io.agentbox.compat-epoch":"2","io.agentbox.revision":"1"}`), 0600)
+	os.WriteFile(filepath.Join(dir, "image-labels.json"), []byte(`{"io.agentbox.helper-protocol":"8","io.agentbox.compat-epoch":"2","io.agentbox.revision":"1"}`), 0600)
 	if err := cacheRelease(testPublishedImage, &release.Manifest{SchemaVersion: 1, CompatEpoch: 2, Revision: 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +469,7 @@ func TestCrossEpochUpgradeAsksBeforeDiscarding(t *testing.T) {
 	runs := stubReplay(t, false)
 	root, id, old := unifiedFixture(t)
 	dir := filepath.Dir(dockerBin)
-	os.WriteFile(filepath.Join(dir, "image-labels.json"), []byte(`{"io.agentbox.helper-protocol":"7","io.agentbox.compat-epoch":"2","io.agentbox.revision":"1"}`), 0600)
+	os.WriteFile(filepath.Join(dir, "image-labels.json"), []byte(`{"io.agentbox.helper-protocol":"8","io.agentbox.compat-epoch":"2","io.agentbox.revision":"1"}`), 0600)
 	if err := cacheRelease(testPublishedImage, &release.Manifest{SchemaVersion: 1, CompatEpoch: 2, Revision: 1}); err != nil {
 		t.Fatal(err)
 	}

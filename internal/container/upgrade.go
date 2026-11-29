@@ -48,11 +48,18 @@ func Upgrade(root, profile, imageTag string, opts Options, progress io.Writer) (
 		return nil, err
 	}
 	for _, p := range plan.Prompts {
-		if err := opts.confirm(p); err != nil {
+		if err := confirmMaintenance(opts, p, progress); err != nil {
 			return nil, err
 		}
 	}
-	return executeUpgrade(root, profile, id, plan, opts.Yes, progress)
+	c, err := executeUpgrade(root, profile, id, plan, opts.Yes, progress)
+	if err == nil && plan.restoreStopped && c != nil && c.Running() {
+		if err := Stop(c.ID); err != nil {
+			return c, fmt.Errorf("restoring stopped state of %s: %w", c.Name, err)
+		}
+		c.State = "exited"
+	}
+	return c, err
 }
 
 // Plan is what a maintenance command will do for one workspace and the
@@ -65,16 +72,17 @@ type Plan struct {
 	Prompts   []Prompt
 
 	// upgrade execution state
-	image      string // pinned image ID
-	ref        string // configured reference
-	decision   upgradeDecision
-	olds       []oldContainer
-	migrate    bool // replace a legacy-layout container
-	overwrite  bool
-	resumeOnly bool
-	notCreated bool
-	busy       bool         // planned while sessions held the workspace
-	replay     *replay.Plan // cross-epoch system changes to replay
+	image          string // pinned image ID
+	ref            string // configured reference
+	decision       upgradeDecision
+	olds           []oldContainer
+	migrate        bool // replace a legacy-layout container
+	overwrite      bool
+	resumeOnly     bool
+	restoreStopped bool
+	notCreated     bool
+	busy           bool         // planned while sessions held the workspace
+	replay         *replay.Plan // cross-epoch system changes to replay
 }
 
 // PlanUpgrade computes the upgrade plan without changing anything. A
@@ -139,6 +147,19 @@ func planUpgradeLocked(root, profile, id, imageTag string) (*Plan, error) {
 		// already be gone.
 		plan.resumeOnly = true
 		plan.Container = op.SourceName
+		plan.restoreStopped = op.Kind == envstate.OpReplace && !op.OldRunning
+		if needsTmpMigration(op) {
+			source, err := inspectByNameOrID(op.SourceID)
+			if err != nil {
+				return nil, err
+			}
+			if source == nil {
+				return nil, fmt.Errorf("source container %s is missing", op.SourceName)
+			}
+			if err := addReplacementPrompt(plan, *source, st); err != nil {
+				return nil, err
+			}
+		}
 		if crossEpochReplay(op) && op.Phase == envstate.PhaseRestoring {
 			plan.Actions = append(plan.Actions, "finish restoring the old container after a failed replay (nothing is upgraded)")
 		} else {
@@ -238,6 +259,10 @@ func planUpgradeLocked(root, profile, id, imageTag string) (*Plan, error) {
 	}
 	if c.LegacyLayout() || !c.SplitRun() {
 		plan.migrate = true
+		plan.restoreStopped = !c.Running()
+		if err := addReplacementPrompt(plan, *c, st); err != nil {
+			return nil, err
+		}
 		plan.Actions = append(plan.Actions, fmt.Sprintf("move to the container name %s and save container changes as base + 1 layer", workspace.ContainerName(root, profile)))
 		if sp, err := shadowPrompt(*c, g, root); err != nil {
 			return nil, err
@@ -750,24 +775,21 @@ func replaceHelper(containerName, srcImage, src, dest string) error {
 	}
 	sum := sha256.Sum256(data)
 	want := hex.EncodeToString(sum[:])
-	guestTmp := "/tmp/agentbox-exec.new"
-	if _, err := runDocker("cp", hostPath, containerName+":"+guestTmp); err != nil {
-		return fmt.Errorf("copy helper into container: %w", err)
-	}
 	script := `set -eu
-dest=$1; source=$2; want=$3
+dest=$1; want=$2
 dir=$(dirname "$dest")
 tmp=$(mktemp "$dir/.agentbox-exec.XXXXXXXX")
 trap 'rm -f "$tmp"' EXIT
-cp "$source" "$tmp"
+cat > "$tmp"
 chmod 0755 "$tmp"
 test -s "$tmp"
 actual=$(sha256sum "$tmp")
 test "${actual%% *}" = "$want"
-mv -f "$tmp" "$dest"
-rm -f "$source"`
-	if _, err := execRoot(containerName, []string{"sh", "-c", script, "sh", dest, guestTmp, want}); err != nil {
-		return fmt.Errorf("install helper: %w", err)
+mv -f "$tmp" "$dest"`
+	cmd := exec.Command(dockerBin, "exec", "-i", "-u", "0", containerName, "sh", "-c", script, "sh", dest, want)
+	cmd.Stdin = bytes.NewReader(data)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("install helper: %w", dockerError(err, string(out)))
 	}
 	return nil
 }

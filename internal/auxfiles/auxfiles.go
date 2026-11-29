@@ -34,7 +34,14 @@ import (
 // ProtocolVersion is the complete host↔agentbox-exec helper contract.
 // Increment only when helper arguments, files or output become incompatible.
 // Builds label images with this number; --aux-protocol self-reports it for CI.
-const ProtocolVersion = 7
+const ProtocolVersion = 8
+
+// ManifestVersion is unchanged by helper commands that do not alter the
+// per-session manifest format.
+const ManifestVersion = 7
+
+// CleanupProtocol first supports --cleanup-residual.
+const CleanupProtocol = 6
 
 // TunnelProtocol is the first helper protocol whose agentbox-exec serves
 // --tunnel, so host loopback proxies can be forwarded into the container.
@@ -301,7 +308,7 @@ func WriteManifestSpec(rw *rundir.Dir, execID string, spec Manifest) (string, er
 		return "", nil
 	}
 	m := Manifest{
-		Version:      ProtocolVersion,
+		Version:      ManifestVersion,
 		Install:      sortedCopy(spec.Install),
 		Remove:       sortedCopy(spec.Remove),
 		Required:     append([]RequiredFile(nil), spec.Required...),
@@ -368,7 +375,7 @@ func Install(manifestPath, execDir, srcDir, home string, warn func(string)) (Cle
 		warn(fmt.Sprintf("cannot parse %s", manifestPath))
 		return CleanupSpec{}, nil
 	}
-	if m.Version != ProtocolVersion {
+	if m.Version != ManifestVersion {
 		warn(fmt.Sprintf("auxiliary file protocol %d is not supported (wrapper %d); files not installed", m.Version, ProtocolVersion))
 		return CleanupSpec{}, nil
 	}

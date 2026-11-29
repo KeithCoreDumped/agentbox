@@ -36,6 +36,7 @@ type Stats struct {
 type dataRef struct {
 	off, size int64
 	ok        bool
+	source    *os.File
 }
 
 // rec is one ordinary entry of a parsed layer.
@@ -86,6 +87,9 @@ func (s *spool) add(r io.Reader) (dataRef, error) {
 }
 
 func (s *spool) reader(d dataRef) (io.Reader, error) {
+	if d.source != nil {
+		return io.NewSectionReader(d.source, d.off, d.size), nil
+	}
 	if err := s.w.Flush(); err != nil {
 		return nil, err
 	}
@@ -173,6 +177,10 @@ func normalizeHeader(h *tar.Header, p string) *tar.Header {
 // parseLayer reads one uncompressed layer tar. With sp nil, contents are
 // not kept (base layers are only walked for their paths).
 func parseLayer(r io.Reader, sp *spool) (*layer, error) {
+	return parseLayerWithSpool(r, sp, nil, nil)
+}
+
+func parseLayerWithSpool(r io.Reader, sp *spool, archive *os.File, offset *countWriter) (*layer, error) {
 	l := &layer{sp: sp}
 	tr := tar.NewReader(r)
 	for {
@@ -205,7 +213,11 @@ func parseLayer(r io.Reader, sp *spool) (*layer, error) {
 			hh := normalizeHeader(h, p)
 			var d dataRef
 			if hh.Typeflag == tar.TypeReg && sp != nil {
-				if d, err = sp.add(tr); err != nil {
+				if archive != nil && !sparseTarHeader(h) {
+					// tar.Reader consumes these bytes on the next Next call.
+					// They already belong to the uncompressed archive spool.
+					d = dataRef{off: offset.n, size: h.Size, ok: true, source: archive}
+				} else if d, err = sp.add(tr); err != nil {
 					return nil, fmt.Errorf("spooling %q: %w", p, err)
 				}
 				hh.Size = d.size
@@ -213,6 +225,18 @@ func parseLayer(r io.Reader, sp *spool) (*layer, error) {
 			l.entries = append(l.entries, rec{path: p, hdr: hh, data: d})
 		}
 	}
+}
+
+func sparseTarHeader(h *tar.Header) bool {
+	if h.Typeflag == tar.TypeGNUSparse {
+		return true
+	}
+	for key := range h.PAXRecords {
+		if strings.HasPrefix(key, "GNU.sparse.") {
+			return true
+		}
+	}
+	return false
 }
 
 // bnode is one path of the base view; only directories keep a header
@@ -615,6 +639,10 @@ func (w *layerWriter) writeFile(ino *inode, p string) error {
 // mergeParsed folds uppers (lowest first) onto each other relative to
 // the base and writes the single resulting layer to out.
 func mergeParsed(base, uppers []*layer, out io.Writer) (string, Stats, error) {
+	return mergeParsedWithOptions(base, uppers, out, false)
+}
+
+func mergeParsedWithOptions(base, uppers []*layer, out io.Writer, excludeTmp bool) (string, Stats, error) {
 	bv := newBaseView()
 	for _, l := range base {
 		bv.apply(l)
@@ -622,6 +650,20 @@ func mergeParsed(base, uppers []*layer, out io.Writer) (string, Stats, error) {
 	t := newTree()
 	for _, l := range uppers {
 		t.fold(l)
+	}
+	if excludeTmp {
+		if tmp := t.root.child("tmp"); tmp != nil && dirKind(tmp.kind) {
+			var whiteouts map[string]*node
+			if baseTmp := bv.lookup("tmp"); baseTmp != nil {
+				whiteouts = make(map[string]*node, len(baseTmp.children))
+				for name, child := range tmp.children {
+					if child.kind == kWhiteout && baseTmp.children[name] != nil {
+						whiteouts[name] = child
+					}
+				}
+			}
+			tmp.children = whiteouts
+		}
 	}
 	t.markEmits(t.root, "", bv)
 	h := sha256.New()

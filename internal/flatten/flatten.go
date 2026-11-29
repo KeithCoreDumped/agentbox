@@ -75,7 +75,9 @@ type Options struct {
 	// index.json is written as well.
 	IncludeBase bool
 	// TempDir holds spool files; "" is os.TempDir().
-	TempDir string
+	TempDir    string
+	ExcludeTmp bool
+	Merging    func() io.Writer
 }
 
 // Result describes the image Flatten wrote.
@@ -97,8 +99,9 @@ type blob struct {
 	layer    *layer
 	diffID   string
 	size     int64
-	raw      string // uncompressed layer tar, IncludeBase only
-	trusted  bool   // named by its diff ID and only header-walked
+	raw      string   // uncompressed base layer tar, IncludeBase only
+	spool    *os.File // uncompressed spool when a digest is unknown until decoding
+	trusted  bool     // named by its diff ID and only header-walked
 	parseErr error
 }
 
@@ -129,7 +132,10 @@ func Flatten(save io.Reader, out io.Writer, opts Options) (Result, error) {
 	links := map[string]string{}
 	defer func() {
 		for _, b := range blobs {
-			if b.raw != "" {
+			if b.spool != nil {
+				b.spool.Close()
+				os.Remove(b.spool.Name())
+			} else if b.raw != "" {
 				os.Remove(b.raw)
 			}
 		}
@@ -159,6 +165,9 @@ func Flatten(save io.Reader, out io.Writer, opts Options) (Result, error) {
 		case tar.TypeReg, '\x00':
 		default:
 			continue
+		}
+		if _, duplicate := blobs[name]; duplicate {
+			return res, fmt.Errorf("duplicate archive member %s", name)
 		}
 		b, err := readBlob(name, h.Size, tr, baseSet, sp, opts)
 		if err != nil {
@@ -252,7 +261,11 @@ func Flatten(save io.Reader, out io.Writer, opts Options) (Result, error) {
 	}
 	defer func() { merged.Close(); os.Remove(merged.Name()) }()
 	mw := bufio.NewWriterSize(merged, 1<<20)
-	diffID, stats, err := mergeParsed(bl, ul, mw)
+	var mergeOut io.Writer = mw
+	if opts.Merging != nil {
+		mergeOut = io.MultiWriter(mw, opts.Merging())
+	}
+	diffID, stats, err := mergeParsedWithOptions(bl, ul, mergeOut, opts.ExcludeTmp)
 	if err != nil {
 		return res, err
 	}
@@ -390,13 +403,22 @@ func readBlob(name string, size int64, r io.Reader, baseSet map[string]bool, sp 
 		ws = append(ws, hasher)
 	}
 	var raw *os.File
-	if opts.IncludeBase {
-		raw, err = os.CreateTemp(opts.TempDir, "agentbox-flatten-raw-*")
+	retained := false
+	if opts.IncludeBase && (b.trusted || !isBlob || gz || zs || len(hexName) != 64) {
+		name := "agentbox-flatten-data-*"
+		if b.trusted {
+			name = "agentbox-flatten-raw-*"
+		}
+		raw, err = os.CreateTemp(opts.TempDir, name)
 		if err != nil {
 			return nil, err
 		}
-		b.raw = raw.Name()
-		defer raw.Close()
+		defer func() {
+			if !retained {
+				raw.Close()
+				os.Remove(raw.Name())
+			}
+		}()
 		ws = append(ws, raw)
 	}
 	tee := io.TeeReader(lr, io.MultiWriter(ws...))
@@ -404,13 +426,10 @@ func readBlob(name string, size int64, r io.Reader, baseSet map[string]bool, sp 
 	if !b.trusted {
 		lsp = sp
 	}
-	l, err := parseLayer(tee, lsp)
+	l, err := parseLayerWithSpool(tee, lsp, raw, count)
 	if err != nil {
 		// Not a layer (for example the legacy VERSION file). It is an
 		// error only if the manifest references it as a layer.
-		if b.raw != "" {
-			os.Remove(b.raw)
-		}
 		_, derr := io.Copy(io.Discard, br)
 		return &blob{parseErr: err}, derr
 	}
@@ -428,6 +447,13 @@ func readBlob(name string, size int64, r io.Reader, baseSet map[string]bool, sp 
 		b.diffID = "sha256:" + hexName
 	} else {
 		b.diffID = "sha256:" + hex.EncodeToString(hasher.Sum(nil))
+	}
+	if raw != nil {
+		b.spool = raw
+		if baseSet[b.diffID] {
+			b.raw = raw.Name()
+		}
+		retained = true
 	}
 	return b, nil
 }

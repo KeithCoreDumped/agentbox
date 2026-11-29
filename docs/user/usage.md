@@ -51,7 +51,7 @@ agentbox grant check .    # 校验
 agentbox grant show .     # 显示内容
 ```
 
-`permission`、`gpu`、`shm_size`、`cuda`、`uv`、`conda`、`network` 等顶层键须写在所有 TOML 表之前。其中 `permission = "full"`（默认）或 `"ask"` 控制 Claude、Codex、Grok、Agy 的起始审批默认，每次会话直接读取，无需 `grant apply`。已有容器的 grant 或宿主派生资源（CUDA Toolkit、uv 托管 Python 目录、conda prefix 等）变化后运行 `agentbox grant apply`：保存当前可写层后换容器。新挂载遮蔽容器中已有文件时，会列出路径并询问 `Continue? [y/N]`。
+`permission`、`gpu`、`shm_size`、`cuda`、`uv`、`conda`、`network` 等顶层键须写在所有 TOML 表之前。其中 `permission = "full"`（默认）或 `"ask"` 控制 Claude、Codex、Grok、Agy 的起始审批默认，每次会话直接读取，无需 `grant apply`。已有容器的 grant 或宿主派生资源（CUDA Toolkit、uv 托管 Python 目录、conda prefix 等）变化后运行 `agentbox grant apply`：保存当前可写层后换容器。新挂载遮蔽容器中已有文件时，会列出路径并询问 `Continue? [y/N]`。保存可写层前会列出 `/tmp`、其他改动、已有快照层的大小与所需宿主临时空间，并询问 `Continue? [y/N]`；空间不足时直接退出，不做改动。`/tmp` 不进入保存的镜像，而是原样搬到新容器中，大量临时文件不再拖慢 commit 与 save。
 
 ## 状态与列表
 
@@ -93,6 +93,7 @@ agentbox grant show .     # 显示内容
 
 * `agentbox reset [PATH]` 用当前镜像和 grant 新建容器，放弃旧可写层，经 `[y/N]` 确认（容器已不存在时不确认）；HOME、workspace 和 grant 数据保留。
 * `grant apply`、`upgrade`、`reset` 成功后都删除旧容器和不再引用的快照，不保留旧代，也没有回滚。失败时旧容器保留，重试同一维护命令即可续做。
+* 保存可写层时 Ctrl-C 或失败，旧容器的 `/tmp` 与运行状态会恢复。临时文件放在 `~/.local/state/agentbox/tmp/` 下，完成或恢复后删除；`/tmp` 无法导回时保留归档，错误信息给出路径和重跑命令。
 * 容器在 Agentbox 之外被删除时，会话失败并提示运行 `agentbox reset`。
 * 重启容器：`agentbox stop` 后开始任意会话，或运行 `agentbox exec . -- true`。
 
