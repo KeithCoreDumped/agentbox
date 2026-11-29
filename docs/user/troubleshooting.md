@@ -30,6 +30,8 @@
 | GUI 首个会话超时 | 首次创建容器时在拉取镜像。先运行 `agentbox pull`，或运行 `agentbox exec . -- true` |
 | 会话提示容器不存在 | 容器在 Agentbox 之外被删除，运行 `agentbox reset` |
 | 维护命令（grant apply、upgrade、reset）中途失败 | 旧容器保留；`agentbox status` 显示阶段、原因和恢复命令，重试同一维护命令即可续做 |
+| 保存可写层时提示 `requires ... of temporary host space` | `~/.local/state/agentbox` 所在磁盘空间不足，清理后重试；也可先在容器内清理 `/tmp` |
+| 旧版本中断替换后，宿主临时目录残留 `agentbox-flatten-*` | 旧版本 CLI 的压平临时文件，确认没有正在运行的维护命令后手动删除 |
 | managed 调用因 helper / 附属文件协议版本被阻断（退出码 92，如升级至支持 `agy` 的协议 6） | 运行 `agentbox pull` 后执行 `agentbox upgrade` 更新容器 helper |
 | `agy` 以退出码 95 失败（未登录 / 凭证不可用 / 不支持的账号类型） | 在宿主完成个人 Google 账号的 `agy` 登录，或改用 `GEMINI_API_KEY`；企业/WIF/ADC/轮换 refresh token 账号不支持 OAuth 透传；Linux 使用 Secret Service 时确认已安装 `secret-tool`（或改用文件存储），可运行 `agentbox doctor` 核查 |
 | `agy` 以退出码 95 失败并提示 `GEMINI_API_KEY is withheld by the credential gateway` | 凭据网关不接入 `agy`，开启时不转发 `GEMINI_API_KEY`；取消该变量改用宿主 OAuth 登录，或关闭 `[proxy.gateway]` |

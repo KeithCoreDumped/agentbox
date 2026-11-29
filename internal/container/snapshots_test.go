@@ -4,7 +4,9 @@ package container
 
 import (
 	"bytes"
+	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +17,34 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
+
+func TestTmpRecoveryWaitsForInterruptedCommit(t *testing.T) {
+	fakeDocker(t, `#!/bin/sh
+state=running
+if [ ! -f "$0.inspected" ]; then
+    touch "$0.inspected"
+    state=paused
+fi
+printf '[{"Id":"source","State":{"Status":"%s"},"Config":{"Labels":{"agentbox.home-volume":"%s"}}}]\n' "$state" "$ABX_TEST_HOME_VOLUME"
+`)
+	t.Setenv("ABX_TEST_HOME_VOLUME", homes.VolumeName)
+	var progress bytes.Buffer
+	current, err := inspectTmpRestoreSource(context.Background(), "source", true, &progress)
+	if err != nil || current == nil || !current.Running() {
+		t.Fatalf("source after interrupted commit = %+v, %v", current, err)
+	}
+	if !strings.Contains(progress.String(), "waiting for Docker to finish") {
+		t.Fatalf("missing progress while source was paused: %q", progress.String())
+	}
+	if err := os.Remove(dockerBin + ".inspected"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := inspectTmpRestoreSource(ctx, "source", true, io.Discard); err != context.Canceled {
+		t.Fatalf("canceling the wait = %v", err)
+	}
+}
 
 // fakeSnapshots makes the stub list snapshot images with per-image labels.
 func fakeSnapshots(t *testing.T, id string, images map[string]string) {

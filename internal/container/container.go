@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
@@ -608,6 +609,11 @@ func runDocker(args ...string) ([]byte, error) {
 	cmd := exec.Command(dockerBin, args...)
 	if len(args) > 0 && args[0] == "create" {
 		cmd.Env = withoutClearedEnv(os.Environ())
+	}
+	if len(args) > 0 && args[0] == "commit" {
+		// Let dockerd finish committing before restoring the source
+		// after a terminal interrupt.
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -1897,10 +1903,10 @@ var EphemeralCredentialPaths = map[string][]string{
 
 // cleanupEphemeralCredentials best-effort removes residual ephemeral
 // credentials on container start. Skipped for containers running a helper
-// older than ProtocolVersion (which predate --cleanup-residual).
+// older than CleanupProtocol (which predate --cleanup-residual).
 func cleanupEphemeralCredentials(c Info) {
 	p, err := AppliedProtocol(c)
-	if err != nil || p < auxfiles.ProtocolVersion {
+	if err != nil || p < auxfiles.CleanupProtocol {
 		return
 	}
 	id := c.ID

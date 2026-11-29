@@ -217,7 +217,7 @@ func TestManifestRoundTripAndInstall(t *testing.T) {
 	}
 	var m Manifest
 	data, _ := os.ReadFile(manifest)
-	if err := json.Unmarshal(data, &m); err != nil || m.Version != ProtocolVersion {
+	if err := json.Unmarshal(data, &m); err != nil || m.Version != ManifestVersion {
 		t.Fatalf("manifest body = %s, %v", data, err)
 	}
 
@@ -352,7 +352,7 @@ func TestWriteManifestSpecAndReadManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Version != ProtocolVersion || got.CleanupCLI != "agy" {
+	if got.Version != ManifestVersion || got.CleanupCLI != "agy" {
 		t.Fatalf("ReadManifest = %+v", got)
 	}
 	if strings.Join(got.Install, ",") != "a.json,b.json" ||

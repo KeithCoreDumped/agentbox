@@ -77,7 +77,7 @@ func ApplyGrant(root, profile, imageTag string, opts Options, progress io.Writer
 		return res, nil
 	}
 	for _, p := range plan.Prompts {
-		if err := opts.confirm(p); err != nil {
+		if err := confirmMaintenance(opts, p, progress); err != nil {
 			return nil, err
 		}
 	}
@@ -152,6 +152,18 @@ func planApplyLocked(root, profile, id, imageTag string) (*Plan, grants.Grant, e
 		plan.resumeOnly = true
 		plan.image = op.TargetImage
 		plan.Container = op.SourceName
+		if needsTmpMigration(op) {
+			source, err := inspectByNameOrID(op.SourceID)
+			if err != nil {
+				return nil, g, err
+			}
+			if source == nil {
+				return nil, g, fmt.Errorf("source container %s is missing", op.SourceName)
+			}
+			if err := addReplacementPrompt(plan, *source, st); err != nil {
+				return nil, g, err
+			}
+		}
 		return plan, g, nil
 	}
 	c, err := Find(id)
@@ -180,10 +192,13 @@ func planApplyLocked(root, profile, id, imageTag string) (*Plan, grants.Grant, e
 	if len(plan.Actions) == 0 {
 		return plan, g, nil
 	}
+	if err := addReplacementPrompt(plan, *c, st); err != nil {
+		return nil, g, err
+	}
 	if sp, err := shadowPrompt(*c, g, root); err != nil {
 		return nil, g, err
 	} else if sp != nil {
-		plan.Prompts = append(plan.Prompts, *sp)
+		plan.Prompts = append([]Prompt{*sp}, plan.Prompts...)
 	}
 	return plan, g, nil
 }

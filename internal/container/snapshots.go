@@ -1,6 +1,7 @@
 package container
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -296,12 +297,18 @@ func baseLayersOf(commitID, baseImage string, commitLabels map[string]string) ([
 // flattenImage turns the `docker commit` result into base + 1 layer and
 // loads it under tag, returning the loaded image ID. It is a variable so
 // tests can stub the docker save/load round trip.
-var flattenImage = func(commitID string, baseLayers []string, tag string, labels map[string]string) (string, error) {
-	_, err := flattenRoundTrip(commitID, baseLayers, tag, labels, false)
-	if errors.Is(err, errLoadRejected) {
-		// Stores that refuse an archive without the base layers (the
-		// containerd image store) need every layer in the archive.
-		_, err = flattenRoundTrip(commitID, baseLayers, tag, labels, true)
+type snapshotTransfer struct {
+	ctx        context.Context
+	dir        string
+	excludeTmp bool
+	progress   io.Writer
+}
+
+var flattenImage = func(commitID string, baseLayers []string, tag string, labels map[string]string, transfer snapshotTransfer) (string, error) {
+	includeBase := containerdStore()
+	_, err := flattenRoundTripWithTransfer(commitID, baseLayers, tag, labels, includeBase, transfer)
+	if !includeBase && errors.Is(err, errLoadRejected) {
+		_, err = flattenRoundTripWithTransfer(commitID, baseLayers, tag, labels, true, transfer)
 	}
 	if err != nil {
 		return "", err
@@ -309,17 +316,38 @@ var flattenImage = func(commitID string, baseLayers []string, tag string, labels
 	return ImageDigest(tag), nil
 }
 
+func containerdStore() bool {
+	out, err := runDocker("info", "--format", "{{json .DriverStatus}}")
+	if err != nil {
+		return false
+	}
+	var status [][2]string
+	if json.Unmarshal(out, &status) != nil {
+		return false
+	}
+	for _, pair := range status {
+		if pair[0] == "driver-type" && pair[1] == "io.containerd.snapshotter.v1" {
+			return true
+		}
+	}
+	return false
+}
+
 var errLoadRejected = errors.New("docker load rejected the archive")
 
 func flattenRoundTrip(commitID string, baseLayers []string, tag string, labels map[string]string, includeBase bool) (flatten.Result, error) {
-	tmp, err := os.CreateTemp("", "agentbox-flatten-*.tar")
+	return flattenRoundTripWithTransfer(commitID, baseLayers, tag, labels, includeBase, snapshotTransfer{ctx: context.Background(), progress: io.Discard})
+}
+
+func flattenRoundTripWithTransfer(commitID string, baseLayers []string, tag string, labels map[string]string, includeBase bool, transfer snapshotTransfer) (flatten.Result, error) {
+	tmp, err := os.CreateTemp(transfer.dir, "agentbox-flatten-*.tar")
 	if err != nil {
 		return flatten.Result{}, err
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
 	var stderr strings.Builder
-	save := exec.Command(dockerBin, "save", commitID)
+	save := exec.CommandContext(transfer.ctx, dockerBin, "save", commitID)
 	save.Stderr = &stderr
 	stdout, err := save.StdoutPipe()
 	if err != nil {
@@ -328,15 +356,28 @@ func flattenRoundTrip(commitID string, baseLayers []string, tag string, labels m
 	if err := save.Start(); err != nil {
 		return flatten.Result{}, dockerError(err, "")
 	}
-	res, ferr := flatten.Flatten(stdout, tmp, flatten.Options{
+	saveCount, finishSave := transferProgress(transfer.progress, "docker save")
+	finishMerge := func() {}
+	res, ferr := flatten.Flatten(io.TeeReader(stdout, saveCount), tmp, flatten.Options{
 		BaseDiffIDs: baseLayers,
 		RepoTag:     tag,
 		Labels:      labels,
 		CreatedBy:   "agentbox: saved container changes",
 		IncludeBase: includeBase,
+		TempDir:     transfer.dir,
+		ExcludeTmp:  transfer.excludeTmp,
+		Merging: func() io.Writer {
+			finishSave()
+			finishSave = func() {}
+			var counter *progressCounter
+			counter, finishMerge = transferProgress(transfer.progress, "merging snapshot layers")
+			return contextWriter{transfer.ctx, counter}
+		},
 	})
+	finishSave()
+	finishMerge()
 	if ferr != nil {
-		_, _ = io.Copy(io.Discard, stdout)
+		_ = save.Process.Kill()
 	}
 	if werr := save.Wait(); werr != nil {
 		return res, fmt.Errorf("docker save: %w", dockerError(werr, stderr.String()))
@@ -344,14 +385,21 @@ func flattenRoundTrip(commitID string, baseLayers []string, tag string, labels m
 	if ferr != nil {
 		return res, fmt.Errorf("saving container changes: %w", ferr)
 	}
-	if err := tmp.Close(); err != nil {
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return res, err
 	}
-	if _, err := runDocker("load", "-q", "-i", tmp.Name()); err != nil {
-		if !includeBase {
-			return res, fmt.Errorf("%w: %v", errLoadRejected, err)
+	loadCount, finishLoad := transferProgress(transfer.progress, "docker load")
+	load := exec.CommandContext(transfer.ctx, dockerBin, "load", "-q")
+	stderr.Reset()
+	load.Stderr = &stderr
+	load.Stdin = io.TeeReader(tmp, loadCount)
+	err = load.Run()
+	finishLoad()
+	if err != nil {
+		if !includeBase && transfer.ctx.Err() == nil {
+			return res, fmt.Errorf("%w: %v", errLoadRejected, dockerError(err, stderr.String()))
 		}
-		return res, fmt.Errorf("loading saved container changes: %w", err)
+		return res, fmt.Errorf("loading saved container changes: %w", dockerError(err, stderr.String()))
 	}
 	if got := ImageDigest(tag); !matchesFlattenedImage(got, res) {
 		return res, fmt.Errorf("loaded image %s is %s, want %s", tag, shortImageID(got), shortImageID(res.ImageID))
@@ -362,7 +410,7 @@ func flattenRoundTrip(commitID string, baseLayers []string, tag string, labels m
 // saveContainerChanges commits source and flattens the result to base + 1
 // layer tagged SnapshotTag(id); it returns the new image ID. Interrupted
 // attempts are adopted through the operation token.
-func saveContainerChanges(id string, st *envstate.File, source Info, progress io.Writer) (string, error) {
+func saveContainerChanges(ctx context.Context, id string, st *envstate.File, source Info, progress io.Writer) (string, error) {
 	op := st.Operation
 	if snap, err := adoptFlattened(id, op.SnapshotToken); err != nil {
 		return "", err
@@ -378,6 +426,7 @@ func saveContainerChanges(id string, st *envstate.File, source Info, progress io
 		}
 	}
 	if op.CommitImageID == "" {
+		fmt.Fprintln(progress, "agentbox: docker commit")
 		commitID, err := commitSnapshot(id, st, source.ID)
 		if err != nil {
 			return "", err
@@ -405,7 +454,17 @@ func saveContainerChanges(id string, st *envstate.File, source Info, progress io
 		labelSnapshotOperation: "",
 		labelBaseLayers:        strconv.Itoa(len(baseLayers)),
 	}
-	snap, err := flattenImage(op.CommitImageID, baseLayers, SnapshotTag(id), labels)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	transfer := snapshotTransfer{ctx: ctx, progress: progress, excludeTmp: op.TmpCleared}
+	if op.TmpToken != "" {
+		transfer.dir, err = tmpOperationDir(op)
+		if err != nil {
+			return "", err
+		}
+	}
+	snap, err := flattenImage(op.CommitImageID, baseLayers, SnapshotTag(id), labels, transfer)
 	if err != nil {
 		return "", err
 	}

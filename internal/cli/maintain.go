@@ -213,6 +213,23 @@ func maintainAll(command, verb string, yes bool, opts container.Options, stdout,
 		}
 		prompts = append(prompts, plan.Prompts...)
 	}
+	var estimate container.ReplacementEstimate
+	for _, p := range prompts {
+		if e := p.Estimate; e != nil {
+			estimate.Tmp += e.Tmp
+			estimate.Other += e.Other
+			estimate.Snapshot += e.Snapshot
+			estimate.Space = max(estimate.Space, e.Space)
+			estimate.Free = max(estimate.Free, e.Free)
+		}
+	}
+	if estimate.Space > 0 {
+		fmt.Fprintln(stdout, "Total data for container replacements (temporary space is peak):")
+		for _, line := range estimate.Items() {
+			fmt.Fprintf(stdout, "  %s\n", line)
+		}
+	}
+
 	keys := map[string]bool{}
 	if len(prompts) > 0 && !yes {
 		summary := container.Prompt{Kind: "all", Summary: "The " + command + " needs these confirmations:", Question: fmt.Sprintf("%s %d workspaces?", verb, len(plans))}

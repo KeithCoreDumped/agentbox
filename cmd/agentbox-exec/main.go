@@ -76,6 +76,8 @@ func main() {
 		return
 	}
 	switch {
+	case len(args) == 1 && strings.HasPrefix(args[0], "--tmp-"):
+		os.Exit(tmpMain(args[0]))
 	case len(args) == 1 && args[0] == "--uv-check":
 		os.Exit(checkUV())
 	case len(args) == 1 && args[0] == auxfiles.ProtocolFlag:

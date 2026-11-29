@@ -1,6 +1,6 @@
 # Workspace 与容器
 
-Linux rootless 的 `uv = true` 容器自 helper 协议 5 起支持 uv 链接(当前 helper 协议为 7)。`tools/bin/uv`、`uvx` 指向镜像内 `/usr/local/bin/agentbox-exec` 的启动器角色，再执行宿主工具层映射的 uv。启动器以 seccomp 用户态通知代办缓存到 workspace、同路径 rw grant 或 HOME volume 的链接；宿主代办按登记范围校验真实源与目标。每容器 socket 发布在 run 目录中容器可见的读写部分(`rw/`;旧布局为 run 目录根)的 `uv-link.sock`，容器内路径均为 `/run/agentbox/uv-link.sock`。宿主 `uv python dir` 在创建时记录于 label `agentbox.uv-python`（不入 grant digest），以同路径只读挂载；启动器把显式 `uv python install`、`upgrade` 经同一 socket 转交宿主代办，以宿主 uv 安装到该目录，`uninstall` 在容器内拒绝（计划 261029）。旧容器须经 `agentbox upgrade` 原地升级 helper；协议错位拒绝 managed 调用，包括未授权 uv 的容器。
+Linux rootless 的 `uv = true` 容器自 helper 协议 5 起支持 uv 链接(当前 helper 协议为 8)。`tools/bin/uv`、`uvx` 指向镜像内 `/usr/local/bin/agentbox-exec` 的启动器角色，再执行宿主工具层映射的 uv。启动器以 seccomp 用户态通知代办缓存到 workspace、同路径 rw grant 或 HOME volume 的链接；宿主代办按登记范围校验真实源与目标。每容器 socket 发布在 run 目录中容器可见的读写部分(`rw/`;旧布局为 run 目录根)的 `uv-link.sock`，容器内路径均为 `/run/agentbox/uv-link.sock`。宿主 `uv python dir` 在创建时记录于 label `agentbox.uv-python`（不入 grant digest），以同路径只读挂载；启动器把显式 `uv python install`、`upgrade` 经同一 socket 转交宿主代办，以宿主 uv 安装到该目录，`uninstall` 在容器内拒绝（计划 261029）。旧容器须经 `agentbox upgrade` 原地升级 helper；协议错位拒绝 managed 调用，包括未授权 uv 的容器。
 
 ## 1. 路径一致
 
@@ -269,7 +269,7 @@ optional = true                                  # 默认 false
 * `optional = true`:宿主文件不存在按设计不投递,不提示;存在但不可读仍失败;
 * 内置默认条目(ccstatusline)为 `optional = true`,多数用户没有该文件。
 
-宿主每次 exec 前把文件快照到 `run/<container>/rw/files/snapshots/<exec-id>/`,并写版本化清单 `exec/<exec-id>.files.json`(`version` 与 `agentbox-exec --aux-protocol` 对齐;当前协议为 7)。容器内 `agentbox-exec` 在启动 CLI 前原子复制到 `$HOME/<guest>`。会话结束后清理该次快照,shim 意外退出时由 reaper 清理。`guest` 必须是相对路径且不得用 `..` 逃逸;若 `$HOME` 内的父目录是符号链接,复制与删除会按正常文件系统语义跟随它。
+宿主每次 exec 前把文件快照到 `run/<container>/rw/files/snapshots/<exec-id>/`,并写版本化清单 `exec/<exec-id>.files.json`(`version` 为清单格式版本,当前为 7;helper 协议 8 只新增 `/tmp` 转移子命令,清单格式不变)。容器内 `agentbox-exec` 在启动 CLI 前原子复制到 `$HOME/<guest>`。会话结束后清理该次快照,shim 意外退出时由 reaper 清理。`guest` 必须是相对路径且不得用 `..` 逃逸;若 `$HOME` 内的父目录是符号链接,复制与删除会按正常文件系统语义跟随它。
 
 清单除普通 `install`/`remove`(best-effort,失败只告警继续启动)外,协议 6 支持两类会话期控制字段:
 
@@ -483,7 +483,7 @@ docker exec
 * 容器长期存在,会话退出不删除,idle 时保持 running;
 * workspace 只有三种状态:`not created`(已登记,容器尚未创建)、`stopped`、`running`;登记与容器一体,不存在"已 unmanage 但容器还在"或"已登记但容器被删除"的状态;
 * 暂无自动 GC,用户手动 `agentbox stop`;重启容器用 `agentbox stop` 后任意会话或 `agentbox exec PATH -- true`;
-* `agentbox grant apply [PATH]` 在维护独占锁内保存可写层、用当前 grant/create 参数创建新容器并验证后删除旧容器;只涉及会话级项时不动容器。活动会话时拒绝。新增或改变的挂载会遮蔽已有文件时列出被遮蔽的路径并询问 `Continue? [y/N]`,非交互时须 `--yes`;HOME 内的其他子路径同样按此处理,目标在旧容器中不存在或为空目录时直接通过。替换 HOME、覆盖上述 HOME 保留路径或 `/run/agentbox` 的挂载始终拒绝。创建参数更新本身不推进 revision。hostname 是可延后的显示变化，不单独触发换容器，随下一次必要的换容器应用;
+* `agentbox grant apply [PATH]` 在维护独占锁内保存可写层、用当前 grant/create 参数创建新容器并验证后删除旧容器;只涉及会话级项时不动容器。活动会话时拒绝。新增或改变的挂载会遮蔽已有文件时列出被遮蔽的路径并询问 `Continue? [y/N]`,非交互时须 `--yes`;HOME 内的其他子路径同样按此处理,目标在旧容器中不存在或为空目录时直接通过。保存可写层前列出 `/tmp`、其他改动、已有快照层与所需宿主临时空间并询问 `Continue? [y/N]`;`/tmp` 不进入快照,由 helper 转移到新容器(`04`「统一维护」一节)。替换 HOME、覆盖上述 HOME 保留路径或 `/run/agentbox` 的挂载始终拒绝。创建参数更新本身不推进 revision。hostname 是可延后的显示变化，不单独触发换容器，随下一次必要的换容器应用;
 * 同一 epoch 的 `agentbox upgrade` 在原容器内迁移,保留 apt 包、`/etc`、`/usr/local`、`/opt`;跨 epoch 的 `upgrade` 从新镜像创建容器,不合并旧可写层,经 y/N 确认。`agentbox reset [PATH]` 用当前镜像和 grant 新建容器并丢弃可写层,经 y/N 确认(容器已不存在时不确认)。三个维护命令成功后都删除旧容器和不再被引用的旧快照,不保留旧代,不提供 rollback;失败时保留旧容器和 journal,重跑同一命令续做;
 * 容器在 Agentbox 之外被删除时,会话以非零退出码失败并提示 `agentbox reset`,status 显示同样的说明,不自动重建(见 04 第 3.3 节);
 * 保留:workspace、grant 挂载源内容、`agentbox-homes-v1` 中该 workspace 的 HOME 子目录(CLI 配置与会话历史)、grant 文件;
