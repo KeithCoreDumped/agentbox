@@ -14,6 +14,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 )
 
 // DeviceRequest is Docker's GPU device authorization, read independently of labels.
@@ -97,7 +98,8 @@ func GPUDriverState(c Info) string {
 	if err != nil || v == "" {
 		return GPUUnknown
 	}
-	recorded, err := os.ReadFile(driverPath(c))
+	// Older containers see the run dir root: never follow a planted link.
+	recorded, err := rundir.ReadRegularFile(c.RunDir(), filepath.Base(driverPath(c)), 4096)
 	if err != nil || strings.TrimSpace(string(recorded)) == "" {
 		return GPUUnknown
 	}
@@ -139,7 +141,7 @@ func recoverGPUDriver(c *Info, w io.Writer) error {
 			source = g.SnapshotSource
 		}
 	}
-	if err := writeRunMetadata(c.RunDir(), c.Workspace(), c.Profile(), c.WorkspaceID(), image, c.Generation(), ver, source); err != nil {
+	if err := writeRunMetadata(c.RunDir(), c.SplitRun(), c.Workspace(), c.Profile(), c.WorkspaceID(), image, c.Generation(), ver, source); err != nil {
 		return err
 	}
 	if err := startContainer(*c, w); err != nil {

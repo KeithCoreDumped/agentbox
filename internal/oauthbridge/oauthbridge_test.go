@@ -3,6 +3,7 @@ package oauthbridge
 import (
 	"encoding/base64"
 	"errors"
+	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -416,11 +417,17 @@ func TestProbeDoesNotReadSecrets(t *testing.T) {
 func TestWriteExecFile(t *testing.T) {
 	runDir := t.TempDir()
 	data := []byte(`{"token":"secret"}`)
+	rw, err := rundir.Open(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
 
-	hostPath, fileName, err := WriteExecFile(runDir, "exec-123", "agy-oauth.json", data)
+	rel, fileName, err := WriteExecFile(rw, "exec-123", "agy-oauth.json", data)
 	if err != nil {
 		t.Fatalf("WriteExecFile failed: %v", err)
 	}
+	hostPath := filepath.Join(runDir, rel)
 	if fileName != "exec-123.agy-oauth.json" {
 		t.Errorf("fileName = %q, want %q", fileName, "exec-123.agy-oauth.json")
 	}
@@ -455,8 +462,36 @@ func TestWriteExecFile(t *testing.T) {
 		{"a/b", "c"},
 		{"a", "b/c"},
 	} {
-		if _, _, err := WriteExecFile(runDir, tc.execID, tc.name, data); err == nil {
+		if _, _, err := WriteExecFile(rw, tc.execID, tc.name, data); err == nil {
 			t.Errorf("WriteExecFile(%q, %q) expected error, got nil", tc.execID, tc.name)
 		}
+	}
+}
+
+// A container that replaced exec/ with a link to a host directory must not
+// get the credential written there: the link is replaced by a real
+// directory inside the run directory.
+func TestWriteExecFileDoesNotFollowPlantedExecLink(t *testing.T) {
+	runDir, outside := t.TempDir(), t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(runDir, "exec")); err != nil {
+		t.Fatal(err)
+	}
+	rw, err := rundir.Open(runDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	rel, _, err := WriteExecFile(rw, "e1", "agy-oauth-token", []byte("secret"))
+	if err != nil {
+		t.Fatalf("WriteExecFile: %v", err)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Fatalf("credential written outside the run directory: %v", entries)
+	}
+	if fi, err := os.Lstat(filepath.Join(runDir, "exec")); err != nil || !fi.IsDir() {
+		t.Fatalf("exec not repaired into a directory: %v, %v", fi, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(runDir, rel)); err != nil || string(b) != "secret" {
+		t.Fatalf("staged = %q, %v", b, err)
 	}
 }

@@ -15,17 +15,17 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
-	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 	"golang.org/x/term"
 )
 
@@ -74,28 +74,44 @@ func NewExecID() string {
 // which is what the per-container reaper blocks on. On TERM/INT/HUP the
 // shim additionally runs the reverse-kill fast path before exiting.
 func Exec(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvPassthrough, extraEnv []string) (int, error) {
-	return execSession(c, execID, cwd, argv, environ, wl, extraEnv, false)
+	return execSession(c, execID, cwd, argv, environ, wl, extraEnv, false, nil)
 }
 func ExecHeld(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvPassthrough, extraEnv []string) (int, error) {
-	return execSession(c, execID, cwd, argv, environ, wl, extraEnv, true)
+	return execSession(c, execID, cwd, argv, environ, wl, extraEnv, true, nil)
 }
 func LockExec(runDir, id string) (func(), error) { return LockExecAs(runDir, id, "") }
 
 // LockExecAs is LockExec recording the CLI name in the lock file, so
 // commands refused by an active session can list it (CLI, exec ID and
 // start time from the file's mtime).
-func LockExecAs(runDir, id, cli string) (func(), error) {
-	path := filepath.Join(paths.RunExecDir(runDir), id+".lock")
-	unlock, e := fslock.Lock(path)
+//
+// runRW is the container-writable run directory (container.Info.RunRW);
+// the lock file is reached only through a handle confined to it, and a
+// link or special file planted at exec/ or the lock name is replaced.
+func LockExecAs(runRW, id, cli string) (func(), error) {
+	// runRW itself is a host-made directory (its parent is host-only),
+	// so creating it by path is safe; everything below goes through d.
+	if e := os.MkdirAll(runRW, 0o700); e != nil {
+		return nil, e
+	}
+	d, e := rundir.Open(runRW)
 	if e != nil {
 		return nil, e
 	}
-	if cli != "" {
-		_ = os.WriteFile(path, []byte(cli+"\n"), 0o600)
+	rel := paths.GuestExecDirName + "/" + id + ".lock"
+	f, e := d.Lock(rel)
+	if e != nil {
+		d.Close()
+		return nil, e
 	}
-	return func() { _ = unlock(); _ = os.Remove(path) }, nil
+	if cli != "" {
+		if f.Truncate(0) == nil {
+			_, _ = f.WriteAt([]byte(cli+"\n"), 0)
+		}
+	}
+	return func() { _ = rundir.Unlock(f); _ = d.Remove(rel); _ = d.Close() }, nil
 }
-func execSession(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvPassthrough, extraEnv []string, held bool) (int, error) {
+func execSession(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvPassthrough, extraEnv []string, held bool, report *ExecReport) (int, error) {
 	if len(argv) == 0 || argv[0] == "" {
 		return 0, &ProvisionError{Cause: "empty command"}
 	}
@@ -119,7 +135,7 @@ func execSession(c container.Info, execID, cwd string, argv, environ []string, w
 	// file is removed; on SIGKILL only the kernel release remains, which
 	// is precisely what the reaper needs to observe (design 03 §4).
 	if !held {
-		unlock, e := LockExec(c.RunDir(), execID)
+		unlock, e := LockExec(c.RunRW(), execID)
 		if e != nil {
 			return 0, &ProvisionError{Cause: "exec lock: " + e.Error()}
 		}
@@ -129,7 +145,15 @@ func execSession(c container.Info, execID, cwd string, argv, environ []string, w
 	// Values never enter docker argv, which any local process can read:
 	// argv carries only -e NAME and the docker client resolves each value
 	// from its own environment (design 03 §2.1).
-	forwarded := append(passthroughEnv(environ, wl), extraEnv...)
+	if report == nil {
+		report = &ExecReport{}
+	}
+	proxyEnv, e := forwardedProxyEnv(c, environ, wl, report)
+	if e != nil {
+		return 0, e
+	}
+	forwarded := append(passthroughEnv(environ, wl), proxyEnv...)
+	forwarded = append(forwarded, extraEnv...)
 	if c.Labels[container.LabelNetwork] == "proxy" {
 		forwarded = FilterProxyEnv(forwarded)
 	}
@@ -400,6 +424,9 @@ func FilterProxyEnv(environ []string) []string {
 }
 func DroppedProxyEnv(c container.Info, environ []string, wl config.EnvPassthrough) []string {
 	if c.Labels[container.LabelNetwork] != "proxy" {
+		if proto, e := container.AppliedProtocol(c); e == nil && proto >= auxfiles.TunnelProtocol {
+			return nil
+		}
 		return DroppedLoopbackProxies(environ, wl)
 	}
 	var names []string
@@ -411,4 +438,8 @@ func DroppedProxyEnv(c container.Info, environ []string, wl config.EnvPassthroug
 	}
 	sort.Strings(names)
 	return names
+}
+
+func ExecHeldReport(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvPassthrough, extraEnv []string, report *ExecReport) (int, error) {
+	return execSession(c, execID, cwd, argv, environ, wl, extraEnv, true, report)
 }

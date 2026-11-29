@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 )
 
 func envOf(m map[string]string) func(string) string {
@@ -198,10 +199,16 @@ func TestArgWarnings(t *testing.T) {
 
 func TestWriteFileAndGuestPath(t *testing.T) {
 	runDir := t.TempDir()
-	p, err := WriteFile(runDir, "exec1", []byte("x = 1\n"))
+	rw, err := rundir.Open(runDir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer rw.Close()
+	rel, err := WriteFile(rw, "exec1", []byte("x = 1\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(runDir, rel)
 	if filepath.Base(p) != "exec1.grok-config.toml" {
 		t.Errorf("name: %s", p)
 	}

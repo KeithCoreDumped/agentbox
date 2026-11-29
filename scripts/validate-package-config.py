@@ -49,7 +49,7 @@ def main():
     try:
         home = str(Path.home())
         (temp / "home").mkdir()
-        (temp / "run/config").mkdir(parents=True)
+        (temp / "run/ro/config").mkdir(parents=True)
         # `conda config --show custom_channels --json` expands channel values
         # into structured objects, which are not valid input .condarc values.
         # Production pkgcfg copies the raw .condarc; exercise that same shape.
@@ -58,7 +58,7 @@ def main():
         config = json.loads(raw_config) or {}
         config["pkgs_dirs"] = [home + "/.cache/agentbox/conda-pkgs", str(lower)]
         config["envs_dirs"] = [home + "/.conda/envs"]
-        config_file = temp / "run/config/condarc"
+        config_file = temp / "run/ro/config/condarc"
         def write_config(path):
             rendered = subprocess.check_output([str(prefix / "bin/python"), "-c",
                 "import json,sys; from ruamel.yaml import YAML; YAML().dump(json.load(sys.stdin),sys.stdout)"],
@@ -75,7 +75,7 @@ def main():
                 "--mount", f"type=bind,src={temp / 'run'},dst=/run/agentbox",
                 "--mount", f"type=bind,src={prefix},dst={prefix},readonly",
                 "--mount", f"type=bind,src={lower},dst={lower},readonly",
-                "--env", "HOME=" + home, "--env", "CONDARC=/run/agentbox/config/condarc", args.image]
+                "--env", "HOME=" + home, "--env", "CONDARC=/run/agentbox/ro/config/condarc", args.image]
 
         # Keep one container alive so atomic config replacement is checked on
         # the same mount instance, without a stop, restart or container rebuild.

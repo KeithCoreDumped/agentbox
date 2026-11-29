@@ -368,7 +368,7 @@ if [ "$1" = info ] && [ "$3" = '{{json .SecurityOptions}}' ]; then echo '[]'; ex
 if [ "$1" = image ] && [ "$4" = '{{.Architecture}}' ]; then echo ` + runtime.GOARCH + `; exit 0; fi
 case "$1" in
   ps) [ -f "$dir/created" ] && echo "cid123" ;;
-  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; else echo '{"io.agentbox.helper-protocol":"6"}'; fi ;;
+  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; else echo '{"io.agentbox.helper-protocol":"7"}'; fi ;;
   version) echo "27.1.0" ;;
   volume)
     printf '%s\n' '[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]' ;;
@@ -401,7 +401,7 @@ PY
     if [ "$4" = "--aux-protocol" ]; then
       echo probe >> "$dir/auxprobes"
       [ -f "$dir/auxold" ] && { echo "agentbox-exec: usage: ..." >&2; exit 90; }
-      echo 6; exit 0
+      echo 7; exit 0
     fi
     echo "$@" > "$dir/execargs"
     echo "key:${AGENTBOX_CODEX_API_KEY:-unset}" > "$dir/execkey"
@@ -662,7 +662,7 @@ func TestManagedGrokSession(t *testing.T) {
 		t.Errorf("docker exec forwarded GROK_HOME:\n%s", got)
 	}
 	matches, err := filepath.Glob(filepath.Join(
-		h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "exec", "*.grok-config.toml"))
+		h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "rw", "exec", "*.grok-config.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -788,7 +788,7 @@ func TestManagedClaudeSettingsProjection(t *testing.T) {
 	}
 	// The projection file must be removed once the session ends.
 	matches, err := filepath.Glob(filepath.Join(
-		h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "exec", "*.claude-settings.json"))
+		h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "rw", "exec", "*.claude-settings.json"))
 	if err != nil || len(matches) != 0 {
 		t.Fatalf("settings file not cleaned up: %v (err %v)", matches, err)
 	}
@@ -827,7 +827,7 @@ func TestManagedClaudeSettingsCallerWins(t *testing.T) {
 		t.Fatalf("caller's --settings must pass through untouched:\n%s", execArgs)
 	}
 	matches, err := filepath.Glob(filepath.Join(
-		h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "exec", "*.claude-settings.json"))
+		h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "rw", "exec", "*.claude-settings.json"))
 	if err != nil || len(matches) != 0 {
 		t.Fatalf("projection file must not be written when caller yields: %v (err %v)", matches, err)
 	}
@@ -864,7 +864,7 @@ func TestManagedClaudeSettingsBadJSONBlocks(t *testing.T) {
 		t.Fatal("docker exec ran despite invalid settings")
 	}
 	matches, err := filepath.Glob(filepath.Join(
-		h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "exec", "*.claude-settings.json"))
+		h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "rw", "exec", "*.claude-settings.json"))
 	if err != nil || len(matches) != 0 {
 		t.Fatalf("projection file written from bad JSON: %v (err %v)", matches, err)
 	}
@@ -969,7 +969,7 @@ func TestManagedAuxFilesDelivered(t *testing.T) {
 	if code != 0 || !strings.Contains(stdout, "in-container") {
 		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
 	}
-	runDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1")
+	runDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "rw")
 	if matches, err := filepath.Glob(filepath.Join(runDir, "files", "snapshots", "*")); err != nil || len(matches) != 0 {
 		t.Fatalf("per-exec snapshots not cleaned up: %v (err %v)", matches, err)
 	}
@@ -1019,7 +1019,7 @@ func TestManagedAuxRemoveConfirmed(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
 	ws, _, _, name, stubDir := setupManaged(t, &h)
 	hostFile := writeAuxConfig(t, &h)
-	runDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1")
+	runDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "rw")
 
 	if _, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"}); code != 0 {
 		t.Fatalf("first session: exit %d, stderr %s", code, stderr)
@@ -1054,7 +1054,7 @@ func TestManagedAuxOldWrapperKeepsMarker(t *testing.T) {
 	if _, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"}); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
-	runDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1")
+	runDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "rw")
 	t.Setenv("XDG_STATE_HOME", filepath.Join(h.home, "state"))
 	st, err := envstate.Load(id)
 	if err != nil {
@@ -1172,7 +1172,7 @@ exit 0
 	if err != nil {
 		t.Fatal(err)
 	}
-	runDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "exec")
+	runDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "rw", "exec")
 	capture := `    "$cat" "` + runDir + `"/*.claude-settings.json > "$dir/settings"` + "\n" + `    echo "$@" > "$dir/execargs"`
 	patched := strings.Replace(string(stub), `    echo "$@" > "$dir/execargs"`, capture, 1)
 	if err := os.WriteFile(filepath.Join(stubDir, "docker"), []byte(patched), 0o755); err != nil {
@@ -1313,7 +1313,7 @@ func TestManagedAgyOAuthAndAPIKeySession(t *testing.T) {
 	t.Run("oauth", func(t *testing.T) {
 		h := setupHelper(t, fakeCLI)
 		ws, _, _, name, stubDir := setupManaged(t, &h)
-		runExecDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "exec")
+		runExecDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "rw", "exec")
 		stub, err := os.ReadFile(filepath.Join(stubDir, "docker"))
 		if err != nil {
 			t.Fatal(err)
@@ -1349,7 +1349,7 @@ func TestManagedAgyOAuthAndAPIKeySession(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, want := range []string{
-			`"version":6`,
+			`"version":7`,
 			`"required":[`,
 			`.agy-oauth-token"`,
 			`"guest":".gemini/antigravity-cli/antigravity-oauth-token"`,
@@ -1383,7 +1383,7 @@ func TestManagedAgyOAuthAndAPIKeySession(t *testing.T) {
 	t.Run("api-key with caller settings yield", func(t *testing.T) {
 		h := setupHelper(t, fakeCLI)
 		ws, _, _, name, stubDir := setupManaged(t, &h)
-		runExecDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "exec")
+		runExecDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "rw", "exec")
 		stub, err := os.ReadFile(filepath.Join(stubDir, "docker"))
 		if err != nil {
 			t.Fatal(err)
@@ -1450,4 +1450,106 @@ func TestManagedAgyOAuthAndAPIKeySession(t *testing.T) {
 			t.Errorf("log leaked GEMINI_API_KEY:\n%s", logStr)
 		}
 	})
+}
+
+// TestManagedRunningContainerTamperRepaired: a running container replaced
+// exec/ and files/snapshots with links to host directories. The next
+// session repairs both in place and proceeds; nothing is staged into, or
+// removed from, the link targets — including the agy OAuth credential.
+func TestManagedRunningContainerTamperRepaired(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, name, stubDir := setupManaged(t, &h)
+	writeAuxConfig(t, &h)
+	env := []string{"AGENTBOX_TEST_ROLE=agy", "AGENTBOX_TEST_AGY_OAUTH=valid"}
+	if _, stderr, code := h.runCwd(t, ws, []string{"agy", "chat"}, env...); code != 0 {
+		t.Fatalf("initial session: exit %d, stderr %s", code, stderr)
+	}
+	rw := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "rw")
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "victim"), []byte("host"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plant := func(rel string) {
+		t.Helper()
+		p := filepath.Join(rw, rel)
+		if err := os.RemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plant("exec")
+	plant("files/snapshots")
+	_ = os.Remove(filepath.Join(stubDir, "execargs"))
+
+	stdout, stderr, code := h.runCwd(t, ws, []string{"agy", "chat"}, env...)
+	if code != 0 || !strings.Contains(stdout, "in-container") {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 1 {
+		t.Fatalf("session staged into a link target: %v", entries)
+	}
+	if b, _ := os.ReadFile(filepath.Join(outside, "victim")); string(b) != "host" {
+		t.Fatalf("link target file changed: %q", b)
+	}
+	for _, rel := range []string{"exec", "files/snapshots"} {
+		if fi, err := os.Lstat(filepath.Join(rw, rel)); err != nil || !fi.IsDir() {
+			t.Fatalf("%s not repaired: %v, %v", rel, fi, err)
+		}
+	}
+
+	// Claude's settings projection is staged the same way.
+	plant("exec")
+	settingsDir := filepath.Join(h.home, ".claude")
+	if err := os.MkdirAll(settingsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(settingsDir, "settings.json"), []byte(`{"model":"claude-opus"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if stdout, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"}); code != 0 || !strings.Contains(stdout, "in-container") {
+		t.Fatalf("claude exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 1 {
+		t.Fatalf("claude session staged into a link target: %v", entries)
+	}
+}
+
+// TestManagedUnrepairableRunDirFails: when a planted entry cannot be
+// removed, the session fails with 92 naming only the entry.
+func TestManagedUnrepairableRunDirFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, name, stubDir := setupManaged(t, &h)
+	if _, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"}); code != 0 {
+		t.Fatalf("initial session: exit %d, stderr %s", code, stderr)
+	}
+	rw := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "rw")
+	outside := t.TempDir()
+	snap := filepath.Join(rw, "files", "snapshots")
+	if err := os.RemoveAll(snap); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, snap); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(rw, "files"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(rw, "files"), 0o700) })
+	_ = os.Remove(filepath.Join(stubDir, "execargs"))
+
+	stdout, stderr, code := h.runCwd(t, ws, []string{"claude", "--print", "hi"})
+	if code != exitProvisioning || stdout != "" {
+		t.Fatalf("exit = %d (want %d), stdout = %q, stderr = %s", code, exitProvisioning, stdout, stderr)
+	}
+	if !strings.Contains(stderr, "run directory entry files/snapshots is not a directory") || strings.Contains(stderr, outside) {
+		t.Fatalf("stderr = %s", stderr)
+	}
+	if _, err := os.Stat(filepath.Join(stubDir, "execargs")); err == nil {
+		t.Fatal("docker exec ran despite the unrepaired run directory")
+	}
 }

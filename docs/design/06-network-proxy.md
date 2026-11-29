@@ -2,6 +2,8 @@
 
 ## 1. 启用与平台
 
+默认网络已支持宿主 loopback 环境代理（`03` §2.2），不需要配置本章的强制代理。`network = "proxy"` 用于强制与隔离，行为不变。
+
 代理按 workspace grant 启用。在 `agentbox manage` 生成的 grant 文件(`agentbox grant edit <workspace>`)中增加顶层 `network = "proxy"`,然后执行 `agentbox grant apply <workspace>`(edit 会询问是否立即应用)。省略或写 `"default"` 维持 Docker 默认网络,旧 grant digest 不变。网络选择进 grant digest;切换需要换容器(保留可写层),不能原地改已有容器。
 
 当前支持 Linux Docker Engine,包括能从宿主进程访问 Windows loopback 代理的 WSL2 mirrored。Docker Desktop / OrbStack 的 relay 与网关拓扑尚未验证,本次明确拒绝代理启动。普通 workspace 继续支持原有平台。

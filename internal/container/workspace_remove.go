@@ -208,20 +208,14 @@ func ActiveSessions(res WorkspaceResources) []Session {
 }
 
 func containerSessions(c Info) []Session {
-	held, err := heldExecLocks(c)
+	held, info, err := execLocks(c, true)
 	if err != nil {
 		return nil
 	}
 	var out []Session
 	for _, file := range held {
 		s := Session{Container: c.Name, ExecID: strings.TrimSuffix(file, ".lock")}
-		path := filepath.Join(paths.RunExecDir(c.RunDir()), file)
-		if fi, err := os.Stat(path); err == nil {
-			s.Started = fi.ModTime()
-		}
-		if b, err := os.ReadFile(path); err == nil {
-			s.CLI = strings.TrimSpace(string(b))
-		}
+		s.Started, s.CLI = info[file].started, info[file].cli
 		out = append(out, s)
 	}
 	return out

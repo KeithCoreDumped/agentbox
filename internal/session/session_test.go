@@ -189,7 +189,7 @@ func TestLoopbackProxyWithheld(t *testing.T) {
 		t.Errorf("DroppedLoopbackProxies = %v", dropped)
 	}
 	// Not whitelisted: neither forwarded nor reported.
-	if d := DroppedLoopbackProxies([]string{"ALL_PROXY=http://127.0.0.1:1"}, testWhitelist()); len(d) != 0 {
+	if d := DroppedLoopbackProxies([]string{"FTP_PROXY=http://127.0.0.1:1"}, testWhitelist()); len(d) != 0 {
 		t.Errorf("reported non-whitelisted var: %v", d)
 	}
 }

@@ -323,7 +323,7 @@ func TestEnsureRewritesMetadataFromState(t *testing.T) {
 	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	meta, err := os.ReadFile(filepath.Join(c.RunDir(), "container.json"))
+	meta, err := os.ReadFile(filepath.Join(c.RunRO(), "container.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

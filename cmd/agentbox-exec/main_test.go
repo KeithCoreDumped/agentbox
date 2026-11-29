@@ -121,7 +121,7 @@ func TestRunWrappedInstallsAuxFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(pidDir, "inst1.files.json"),
-		[]byte(`{"version":6,"install":[".config/x/s.json"]}`), 0o600); err != nil {
+		[]byte(`{"version":7,"install":[".config/x/s.json"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if code := runWrapped([]string{"sh", "-c", `test -f "$HOME/.config/x/s.json"`}); code != 0 {
@@ -130,7 +130,7 @@ func TestRunWrappedInstallsAuxFiles(t *testing.T) {
 }
 
 func TestAuxProtocolContract(t *testing.T) {
-	if auxfiles.ProtocolFlag != "--aux-protocol" || auxfiles.ProtocolVersion != 6 {
+	if auxfiles.ProtocolFlag != "--aux-protocol" || auxfiles.ProtocolVersion != 7 {
 		t.Fatalf("protocol contract drifted: %s %d", auxfiles.ProtocolFlag, auxfiles.ProtocolVersion)
 	}
 }
@@ -142,7 +142,7 @@ func TestRunWrappedRequiredFileFailureAborts(t *testing.T) {
 	t.Setenv("HOME", home)
 
 	if err := os.WriteFile(filepath.Join(pidDir, "reqfail1.files.json"),
-		[]byte(`{"version":6,"required":[{"source":"reqfail1.missing","guest":".gemini/tok"}]}`), 0o600); err != nil {
+		[]byte(`{"version":7,"required":[{"source":"reqfail1.missing","guest":".gemini/tok"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ranMarker := filepath.Join(home, "cli-ran")
@@ -168,7 +168,7 @@ func TestRunWrappedRequiredFileInstallsAndCleansUpOnExit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(pidDir, "reqok1.agy-oauth-token"), []byte("tok-body"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	manifest := `{"version":6,"required":[{"source":"reqok1.agy-oauth-token","guest":"` + guest + `"}],"cleanupCli":"agy","cleanupPaths":["` + guest + `"]}`
+	manifest := `{"version":7,"required":[{"source":"reqok1.agy-oauth-token","guest":"` + guest + `"}],"cleanupCli":"agy","cleanupPaths":["` + guest + `"]}`
 	if err := os.WriteFile(filepath.Join(pidDir, "reqok1.files.json"), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestRunWrappedCleanupConcurrentSessions(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(pidDir, "cur1.tok"), []byte("tok"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		manifest := `{"version":6,"required":[{"source":"cur1.tok","guest":"` + guest + `"}],"cleanupCli":"agy","cleanupPaths":["` + guest + `"]}`
+		manifest := `{"version":7,"required":[{"source":"cur1.tok","guest":"` + guest + `"}],"cleanupCli":"agy","cleanupPaths":["` + guest + `"]}`
 		if err := os.WriteFile(filepath.Join(pidDir, "cur1.files.json"), []byte(manifest), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -259,7 +259,7 @@ func TestRunWrappedCleanupConcurrentSessions(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(pidDir, "cur2.tok"), []byte("tok"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		manifest := `{"version":6,"required":[{"source":"cur2.tok","guest":"` + guest + `"}],"cleanupCli":"agy","cleanupPaths":["` + guest + `"]}`
+		manifest := `{"version":7,"required":[{"source":"cur2.tok","guest":"` + guest + `"}],"cleanupCli":"agy","cleanupPaths":["` + guest + `"]}`
 		if err := os.WriteFile(filepath.Join(pidDir, "cur2.files.json"), []byte(manifest), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -279,7 +279,7 @@ func TestRunWrappedCleanupConcurrentSessions(t *testing.T) {
 // session of the same CLI still uses the file.
 func TestRunWrappedPreStartCleanup(t *testing.T) {
 	const guest = ".gemini/antigravity-cli/antigravity-oauth-token"
-	manifest := `{"version":6,"cleanupCli":"agy","cleanupPaths":["` + guest + `"]}`
+	manifest := `{"version":7,"cleanupCli":"agy","cleanupPaths":["` + guest + `"]}`
 	setup := func(t *testing.T, id string) (string, string) {
 		pidDir = t.TempDir()
 		home := t.TempDir()

@@ -77,7 +77,7 @@ def validate_upgrade(ctx):
               docker('exec', cid, '/usr/local/bin/agentbox-exec', '--aux-protocol').stdout.strip() == str(HELPER_PROTOCOL))
         ctx['managed'](ws)
         output = ctx['guest'](cid, 'cat', '/etc/uv/uv.toml').stdout
-        entry = ctx['guest'](cid, 'readlink', '/run/agentbox/tools/bin/uv').stdout.strip()
+        entry = ctx['guest'](cid, 'readlink', '/run/agentbox/ro/tools/bin/uv').stdout.strip()
         check('i18_launcher_config_'+str(enabled), ('agentbox-exec' in entry) == enabled and
               ('link-mode = "hardlink"' in output) == enabled)
         check('i18_uv_runs_after_upgrade_'+str(enabled),
@@ -88,7 +88,7 @@ def validate_broker_protocol(ctx):
     base, ca, wa, env = (ctx[k] for k in ('base', 'ca', 'wa', 'env'))
     guest, check, managed = (ctx[k] for k in ('guest', 'check', 'managed'))
     info = ctx['current'](wa)
-    run_dir = base/'state/agentbox/run'/info['Name'].lstrip('/')
+    run_dir = Path(next(m['Source'] for m in info['Mounts'] if m['Destination'] == '/run/agentbox'))  # holds uv-link.sock
     # Other workspace calls may retire this workspace's idle broker socket.
     # Re-establish its real wiring before replacing it for this fault probe.
     managed(wa)
@@ -329,7 +329,7 @@ for q in REQUESTS:
         # Socket removal must fail an invocation, doctor must report it, and a
         # non-uv managed session must recover it without replacing the container.
         info = ctx['current'](wa)
-        run_dir = base/'state/agentbox/run'/info['Name'].lstrip('/')
+        run_dir = Path(next(m['Source'] for m in info['Mounts'] if m['Destination'] == '/run/agentbox'))  # holds uv-link.sock
         (run_dir/'uv-link.sock').unlink()
         check('i17_missing_socket_uv_fails', guest(ca, 'uv', '--version', check=False).returncode != 0)
         doctor = ab(wa, 'doctor', check=False)
@@ -350,7 +350,7 @@ for q in REQUESTS:
         validate_broker_protocol(ctx)
         listener_checks(ctx, root)
         ready = root/'running-uv'
-        argv = [ctx['docker_bin'], 'exec', ca, '/run/agentbox/tools/bin/uv', 'run', '--offline', '--no-project',
+        argv = [ctx['docker_bin'], 'exec', ca, '/run/agentbox/ro/tools/bin/uv', 'run', '--offline', '--no-project',
                 '--python', str(p)+'/bin/python', 'python', '-c',
                 'import pathlib,time;pathlib.Path('+repr(str(ready))+').write_text("ready");time.sleep(60)']
         running = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -390,7 +390,7 @@ def listener_checks(ctx, root):
         start = time.monotonic()
         # The regular session wrapper supplies a same-executable ancestor that
         # does not supervise seccomp. Only the sentinel can authorize nesting.
-        p = guest(ctx['ca'], str(binary), mode, '/run/agentbox/tools/bin/uv', '--version', check=False)
+        p = guest(ctx['ca'], str(binary), mode, '/run/agentbox/ro/tools/bin/uv', '--version', check=False)
         check('i11_foreign_listener_'+mode, p.returncode != 0 and
               'uv-link-unavailable' in p.stderr and 'uv 0.9.7' not in p.stdout and time.monotonic()-start < 10)
     p = guest(ctx['ca'], str(binary), 'deny', '/usr/local/bin/agentbox-exec', '--uv-check', check=False)

@@ -15,9 +15,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/reserved"
+	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 )
 
 // maxSettingsSize bounds the host settings.json read; a real file is far
@@ -192,16 +192,17 @@ func GuestFile(execID string) string {
 }
 
 // WriteFile atomically writes the projection JSON (mode 0600) to
-// runDir/exec/<execID>.claude-settings.json and returns the host path;
-// the caller removes it when the session ends.
-func WriteFile(runDir, execID string, projection map[string]any) (string, error) {
+// exec/<execID>.claude-settings.json of the container-writable run
+// directory rw and returns its rw-relative name; the caller removes it
+// when the session ends.
+func WriteFile(rw *rundir.Dir, execID string, projection map[string]any) (string, error) {
 	data, err := json.Marshal(projection)
 	if err != nil {
 		return "", fmt.Errorf("cannot encode Claude settings projection: %v", err)
 	}
-	dst := filepath.Join(runDir, paths.GuestExecDirName, FileName(execID))
-	if err := atomicfile.Write(dst, data, 0o600); err != nil {
+	rel := paths.GuestExecDirName + "/" + FileName(execID)
+	if err := rw.WriteFile(rel, data, 0o600); err != nil {
 		return "", err
 	}
-	return dst, nil
+	return rel, nil
 }

@@ -50,7 +50,7 @@ docker exec
 keys = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
         "GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL",
         "NO_COLOR", "TERM", "LANG", "LC_ALL", "http_proxy", "https_proxy", "no_proxy",
-        "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]
+        "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "all_proxy"]
 prefixes = ["ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_", "GROK_", "XAI_", "AGY_CLI_"]
 ```
 
@@ -58,7 +58,7 @@ Grok 的 key 与 endpoint(`XAI_API_KEY`、`GROK_XAI_API_BASE_URL` 等)与 Claude
 
 环境变量只是三类透传项目之一,CLI 配置键与附属配置文件见 `02` 第 8 节。
 
-不转发(`envNever` / `envNeverPrefixes`):`PATH`、`HOME`、`USER`、`LOGNAME`、`NODE_OPTIONS`、`SHELL`、指向 loopback 的代理变量(见 2.2)、前缀 `AGENTBOX_` / `ANTIGRAVITY_` / `AGY_LLM_GATEWAY_`、其他未列出的变量。`HOME`、`USER` 在容器 create 时已固化,不可由会话环境覆盖。转发的值不进日志。
+不转发(`envNever` / `envNeverPrefixes`):`PATH`、`HOME`、`USER`、`LOGNAME`、`NODE_OPTIONS`、`SHELL`、前缀 `AGENTBOX_` / `ANTIGRAVITY_` / `AGY_LLM_GATEWAY_`、其他未列出的变量。`HOME`、`USER` 在容器 create 时已固化,不可由会话环境覆盖。转发的值不进日志。
 
 `CODEX_HOME`、`CODEX_API_KEY`、`CODEX_ACCESS_TOKEN` 即使被 `CODEX_` 前缀命中也必须拒绝转发;`CLAUDE_CONFIG_DIR` 即使被 `CLAUDE_` 前缀命中也必须拒绝转发;`GROK_HOME`、`GROK_CONFIG`、`GROK_CONFIG_PATH`、`GROK_AUTH_PROVIDER_COMMAND`、`GROK_LOG_FILE` 即使被 `GROK_` 前缀命中也必须拒绝转发;`AGY_CLI_FORCE_FILE_TOKEN_STORAGE`、`AGY_CLI_DISABLE_AUTO_UPDATE`、`AGY_ACCOUNT`、`AGY_ADC_AUTH`、`GOOGLE_APPLICATION_CREDENTIALS`、`GOOGLE_GENAI_USE_VERTEXAI`,以及前缀 `ANTIGRAVITY_`(宿主路径与控制通道)和 `AGY_LLM_GATEWAY_`(企业模型网关)即使被前缀或手工白名单命中也必须拒绝转发。其中 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 与 `AGY_CLI_DISABLE_AUTO_UPDATE=true` 由 Agentbox 在 `agy` 会话中固定注入,不转发调用者值。`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 与 `GROK_HOME` / `GROK_CONFIG_PATH` / `GROK_LOG_FILE` / `GROK_AUTH_PROVIDER_COMMAND` 会把宿主路径或宿主命令错误带入 Linux 容器(宿主 Claude settings 由 `02` 第 8.3 节投影,宿主 Grok config 由 `02` 第 8.5 节投影,不靠这些变量);`GROK_CONFIG` 是调用者 overlay,managed 会话不支持;`CODEX_API_KEY` / `CODEX_ACCESS_TOKEN` 会绕过单一凭据桥。`AGENTBOX_CODEX_BASE_URL` 与 `AGENTBOX_CODEX_API_KEY` 是 Codex 配置桥的可选输入(`02` 第 8.1 节凭据来源),由 shim 消费,不作为普通 passthrough 变量进入容器。
 
@@ -82,21 +82,27 @@ Grok 的 key 与 endpoint(`XAI_API_KEY`、`GROK_XAI_API_BASE_URL` 等)与 Claude
 * 客户端 environment 不存在 `NAME` 时,容器内该变量不存在,而不是空字符串;
 * 宿主进程列表只显示 `docker exec -e NAME ...`,不显示值。
 
-### 2.2 不转发 loopback 代理
+### 2.2 宿主 loopback 代理转发
 
-容器位于 Docker 默认 bridge 网络,容器内的 `127.0.0.1` / `localhost` 是容器自身的 loopback,而不是宿主。宿主常见的代理设置(如 `http_proxy=http://127.0.0.1:7890`)原样转发后,容器内 CLI 的所有请求都会被拒绝连接。2026-09 在 WSL2 mirrored 网络 + Docker Engine 上实测:代理实际监听在 Windows loopback,bridge 容器无论用 `127.0.0.1` 还是 `host.docker.internal`(`host-gateway`)都连不上,只有 `--network host` 可达;同一环境下 bridge 容器不经代理可直连 API endpoint。
+默认网络 workspace 的受管会话和 `agentbox exec` 将白名单中的 loopback
+代理经 `docker exec -i` stdio 隧道转发。宿主 reaper 拨号宿主 loopback，
+容器 helper 在 127.0.0.1 及尽力在 ::1 监听；宿主不新增网络监听。
 
-以下规则适用于默认网络 workspace:
+* `localhost`、`*.localhost`、`0.0.0.0`、`::` 规范化为 127.0.0.1；
+  其他 loopback IP 保持目标，不做 DNS 查询。HTTP/HTTPS 默认端口为 80/443，
+  SOCKS4/4a/5/5h 为 1080；未知 scheme 缺省端口无法确定时原样转发。
+* 优先保留宿主端口。目标冲突或端口无法绑定时分配随机端口，改写该会话的
+  host:port，保留 userinfo、path、query，并给出 `proxy-forward-port` 提示。
+* 每容器最多 8 个上游，监听只增不减，容器停止后清空。超过上限返回 95，
+  提示 `agentbox stop` 后重试。隧道准备失败返回 92，不退回直连。
+* 旧 helper（协议低于 7）继续丢弃 loopback 代理，提示 `agentbox upgrade`；
+  `network = "proxy"` 仍丢弃全部代理变量，包括 NO_PROXY。
+* 默认白名单包含 ALL_PROXY/all_proxy。NO_PROXY 按通常白名单规则转发。
+  不读取环境代理的程序仍可直连；不支持 UDP；endpoint 变量原样转发。
+* 日志 `proxyForward` 只含变量名和容器端口，不记录 URL、用户名或密码。
 
-1. 名字以 `_proxy` 结尾(大小写不敏感,`NO_PROXY` / `no_proxy` 除外)且已通过白名单的变量,若值的 host 是 loopback 字面量,则**不转发**,容器内该变量不存在,CLI 直连;
-2. loopback 判定仅看字面量,不做 DNS 解析:`127.0.0.0/8`、`::1`(含 IPv4-mapped)、`localhost`、`*.localhost`、`0.0.0.0` / `::`。无 scheme 的值(`127.0.0.1:7890`)按 `http://` 解析;无法解析的值原样转发;
-3. 逐变量判定:同一环境中非 loopback 的代理变量照常转发;`NO_PROXY` 永远照常转发;
-4. 不以错误结束会话。被丢弃的变量**名**记为提示(第 6 节)并记入执行日志 `droppedEnv` 字段(`04` 第 4 节),`agentbox doctor` 给出 warning;值不进日志、不进提示、不进 doctor 输出。不想看到该提示的用户可从 `[session.env_passthrough] keys` 中移除对应变量;
-5. 需要让容器走代理的用户,应把代理变量写成容器可达的非 loopback 地址(宿主局域网 IP 且代理允许 LAN 连接;Docker Desktop / OrbStack 上可用 `host.docker.internal`,Linux Docker Engine 上 Agentbox 不添加 `--add-host`,该名字不可解析)。可达性由用户负责。
-
-同类问题 `ANTHROPIC_BASE_URL` 等 endpoint 变量指向 loopback 时同样不可达,但它们不是代理变量,本节不处理,原样转发。
-
-grant 选择 `network = "proxy"` 后,宿主 loopback 代理通过 keeper relay 提供给 sidecar,ws 经 TUN 出站,无需转发上述代理变量。见 [06 第 2 节](06-network-proxy.md#2-拓扑与内核边界)。
+隧道采用独立的简单分帧，多路复用 TCP 流，每流 256 KiB 字节窗口，支持 TCP
+半关闭。全部流共用一条 `docker exec` stdio，吞吐受其限制，低于宿主直连。
 
 ## 3. 退出码
 
@@ -129,7 +135,7 @@ AionCore 取消会话的方式是协议内 interrupt,超时后对 shim 的**进�
 
 **shim 侧**
 
-1. 生成 `exec-id`,在 `~/.local/state/agentbox/run/<container>/exec/<exec-id>.lock` 上持有 `LOCK_EX` flock,进程存活期间不释放;
+1. 生成 `exec-id`,在 `~/.local/state/agentbox/run/<container>/rw/exec/<exec-id>.lock` 上持有 `LOCK_EX` flock,进程存活期间不释放;
 2. 以 `docker exec` 启动 wrapper,等待其退出并转发 exit code;
 3. 收到 SIGTERM/SIGINT/SIGHUP 时,先执行反向 kill(`docker exec <container> agentbox-exec --kill <exec-id>`),再退出;这是快速路径,SIGKILL 场景由 reaper 兜底。
 
@@ -143,9 +149,17 @@ AionCore 取消会话的方式是协议内 interrupt,超时后对 shim 的**进�
 
 **宿主侧 reaper**
 
+reaper 同时维护 `reaper.sock`（0600）和 `proxy-forward.json`（0600），
+二者位于 run 目录根，该目录本身不挂进容器；容器只见读写的 `rw/`（`/run/agentbox`）与只读的 `ro/`（`/run/agentbox/ro`，见 `02` 第 6 节），uv broker socket 位于 `rw/uv-link.sock`。整体挂载 run 目录的旧布局容器不创建 `reaper.sock`，转发以 92 拒绝并提示 `agentbox upgrade`。登记非空时保持运行，持有一条隧道 exec；断开时退避重连，
+按原登记端口重建。登记为空时保留原有 5 分钟空闲退出规则。
+`tunnel.log` 按 1 MiB 轮转保留一份，只记端口及错误类别。
+会话结束不会撤销登记，因此后台进程继续可用。容器 create/start 前及停止后清空。
+Linux `setsid` 不脱离 cgroup；systemd 停服务或 logind 清理会话可能杀死 reaper，
+下一次会话或 `agentbox exec` 恢复，doctor 报告登记非空而隧道异常。
+
 1. 每个容器一个 reaper 进程,首次创建容器或发现 reaper 不在时由 shim 启动:双重 fork 加 `setsid`,父进程变为 launchd/init,因而不在任何后续 shim 的进程组与 AionCore 的后代快照中,不会被一并清扫;
 2. reaper 对 `run/<container>/reaper.lock` 持 flock 保证单例,shim 用 `LOCK_NB` 试锁判断其是否存活;
-3. reaper 监视 `run/<container>/exec/` 目录,对每个 `<exec-id>.lock` 在独立 goroutine 中做**阻塞式** flock。shim 死亡(正常或 SIGKILL)时内核释放锁,flock 立即返回,无需轮询;
+3. reaper 监视 `run/<container>/rw/exec/` 目录,对每个 `<exec-id>.lock` 在独立 goroutine 中做**阻塞式** flock。shim 死亡(正常或 SIGKILL)时内核释放锁,flock 立即返回,无需轮询;
 4. 拿到锁后检查 pid 文件是否仍存在,存在则执行 `docker exec <container> agentbox-exec --kill <exec-id>`,然后清理 lock 与 pid 文件;
 5. 容器停止、被删除,或 exec 目录空闲超过一段时间后 reaper 自行退出。
 
@@ -189,7 +203,8 @@ details: agentbox logs a1b2c3d4
 | `stale-image` | 容器镜像 label 与当前配置不一致(`02` 第 5 节) |
 | `stale-grant` | 容器 grant 摘要与当前文件不一致(`02` 第 15.4 节) |
 | `grant-error` | 已有容器复用时 grant 文件无效(`02` 第 15.4 节) |
-| `dropped-proxy` | loopback 代理变量未转发(第 2.2 节) |
+| `dropped-proxy` | 旧 helper 或 proxy workspace 丢弃代理变量(第 2.2 节) |
+| `proxy-forward-port` | 容器端口冲突，已改写代理变量端口 |
 | `settings-skipped` | 调用者自带 `--settings`,投影整份让位,8.6 节的审批默认也不写入(`02` 第 8.3、8.6 节) |
 | `statusline-dropped` | 宿主 Claude `statusLine` 或 Grok `ui.status_line` 引用宿主路径,未投影(`02` 第 8.3、8.5 节) |
 | `codex-key-unsupported` | 宿主 Codex 白名单键的值类型不受支持(`02` 第 8.1 节) |

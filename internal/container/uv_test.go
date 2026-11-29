@@ -328,6 +328,16 @@ esac
 	if !found {
 		t.Fatal("HOME subpath mapping missing", r.Targets)
 	}
+	// The endpoint publishes uv-link.sock in the directory the container sees
+	// at /run/agentbox: the run root for whole-directory mounts, rw/ for split.
+	if r.RunDir != c.RunDir() {
+		t.Fatalf("legacy registration dir %s, want run root %s", r.RunDir, c.RunDir())
+	}
+	split := c
+	split.Labels = map[string]string{LabelWorkspace: "/ws", LabelWorkspaceID: id, LabelRunLayout: RunLayoutSplit}
+	if r, e = linkRegistration(split, uvcache.State{Lower: "/lower", LowerID: "0123456789abcdef"}); e != nil || r.RunDir != paths.RunRWDir(split.RunDir()) {
+		t.Fatalf("split registration dir %s (%v), want %s", r.RunDir, e, paths.RunRWDir(split.RunDir()))
+	}
 	// A broad initial-namespace map must never be accepted as rootless credentials.
 	os.WriteFile(filepath.Join(proc, "uid_map"), []byte("0 0 4294967295\n"), 0600)
 	if _, e := linkRegistration(c, uvcache.State{}); e == nil {

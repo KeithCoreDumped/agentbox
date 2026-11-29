@@ -53,7 +53,7 @@ shim 用 symlink 或 hardlink 指向 Agentbox binary(Windows 用 `.exe` 副本)�
 | `AGENTBOX_SHIM_DEPTH` | 每经过一次 shim 加一,超过 3 直接报错退出,防止死循环 |
 | `AGENTBOX_MANAGED=1` | 容器内环境变量;shim 检测到它时无条件 host passthrough |
 
-镜像不得安装 `claude`、`codex`、`grok` 或其 shim；它们由只读统一工具层提供。`docker exec` 使用具体版本的绝对路径 `/opt/agentbox/tools/<tool>/<version>-<identity>/bin/<cmd>`（不经 `current`，避免刷新与启动之间被并发发布切换），Grok 为 native ELF。容器终端 PATH 中的 `/run/agentbox/tools/bin/<cmd>` 指向 `/opt/agentbox/tools/<tool>/current/bin/<cmd>`。
+镜像不得安装 `claude`、`codex`、`grok` 或其 shim；它们由只读统一工具层提供。`docker exec` 使用具体版本的绝对路径 `/opt/agentbox/tools/<tool>/<version>-<identity>/bin/<cmd>`（不经 `current`，避免刷新与启动之间被并发发布切换），Grok 为 native ELF。容器终端 PATH 中的 `/run/agentbox/ro/tools/bin/<cmd>` 指向 `/opt/agentbox/tools/<tool>/current/bin/<cmd>`。
 
 `AGENTBOX_MODE` 在 exec 真实 CLI 前从环境中删除,不向下传递;`AGENTBOX_SHIM_DEPTH` 相反——每次经过 shim 时加一并**替换写入**子进程环境(不产生重复变量)。若在进入真实 CLI 前删除该计数,每层 shim 看到的都是 0,递归护栏永远无法触发;传播后,一旦 shim 意外再次命中自身(如布局被破坏、存在 agentbox 副本),嵌套调用在超过 3 层时报错退出。
 

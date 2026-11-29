@@ -14,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/KeithCoreDumped/agentbox/internal/mountspec"
+	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
 const CondaLabel = "agentbox.conda"
@@ -210,7 +211,7 @@ func (c *CondaInfo) DockerArgs() []string {
 	for _, m := range c.Mounts {
 		args = append(args, "--mount", mountspec.Bind(m.Path, m.Path, true))
 	}
-	return append(args, "--env", "CONDARC=/run/agentbox/config/condarc", "--label", CondaLabel+"="+c.Label())
+	return append(args, "--env", "CONDARC="+paths.GuestConfigDir+"/condarc", "--label", CondaLabel+"="+c.Label())
 }
 
 // CompareConda reports recorded mounts whose host directory was removed or

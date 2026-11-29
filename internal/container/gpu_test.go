@@ -142,7 +142,7 @@ func TestGPUDriverRecordAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	version = "driver 2"
-	lock, err := fslock.Lock(filepath.Join(paths.RunExecDir(c.RunDir()), "busy.lock"))
+	lock, err := fslock.Lock(filepath.Join(paths.RunExecDir(c.RunRW()), "busy.lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestGPUDriverRegistrationSerialized(t *testing.T) {
 			close(registered)
 			<-allow
 			var err error
-			releaseRegistration, err = fslock.Lock(filepath.Join(paths.RunExecDir(c.RunDir()), "registration.lock"))
+			releaseRegistration, err = fslock.Lock(filepath.Join(paths.RunExecDir(c.RunRW()), "registration.lock"))
 			return err
 		})
 		first <- err

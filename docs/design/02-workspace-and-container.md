@@ -1,6 +1,6 @@
 # Workspace 与容器
 
-Linux rootless 的 `uv = true` 容器使用 helper 协议 5。`tools/bin/uv`、`uvx` 指向镜像内 `/usr/local/bin/agentbox-exec` 的启动器角色，再执行宿主工具层映射的 uv。启动器以 seccomp 用户态通知代办缓存到 workspace、同路径 rw grant 或 HOME volume 的链接；宿主代办按登记范围校验真实源与目标。每容器 socket 位于宿主 RunDir 的 `uv-link.sock`，随该目录挂到 `/run/agentbox/uv-link.sock`。宿主 `uv python dir` 在创建时记录于 label `agentbox.uv-python`（不入 grant digest），以同路径只读挂载；启动器把显式 `uv python install`、`upgrade` 经同一 socket 转交宿主代办，以宿主 uv 安装到该目录，`uninstall` 在容器内拒绝（计划 261029）。旧容器须经 `agentbox upgrade` 原地升级 helper；协议错位拒绝 managed 调用，包括未授权 uv 的容器。
+Linux rootless 的 `uv = true` 容器自 helper 协议 5 起支持 uv 链接(当前 helper 协议为 7)。`tools/bin/uv`、`uvx` 指向镜像内 `/usr/local/bin/agentbox-exec` 的启动器角色，再执行宿主工具层映射的 uv。启动器以 seccomp 用户态通知代办缓存到 workspace、同路径 rw grant 或 HOME volume 的链接；宿主代办按登记范围校验真实源与目标。每容器 socket 发布在 run 目录中容器可见的读写部分(`rw/`;旧布局为 run 目录根)的 `uv-link.sock`，容器内路径均为 `/run/agentbox/uv-link.sock`。宿主 `uv python dir` 在创建时记录于 label `agentbox.uv-python`（不入 grant digest），以同路径只读挂载；启动器把显式 `uv python install`、`upgrade` 经同一 socket 转交宿主代办，以宿主 uv 安装到该目录，`uninstall` 在容器内拒绝（计划 261029）。旧容器须经 `agentbox upgrade` 原地升级 helper；协议错位拒绝 managed 调用，包括未授权 uv 的容器。
 
 ## 1. 路径一致
 
@@ -60,6 +60,8 @@ agentbox.created-by=agentbox
 agentbox.home-layout=shared-volume-subpath-v1
 agentbox.home-volume=agentbox-homes-v1
 agentbox.home-id=<full-workspace-id>
+agentbox.run-serial=<n>
+agentbox.run-layout=2
 ```
 
 容器发现一律用:
@@ -107,7 +109,8 @@ docker create
   -e AGENTBOX_HOST_PLATFORM=darwin|linux
   -e AGENTBOX_GUEST_PLATFORM=linux
   --mount type=bind,src=<canonical>,dst=<canonical>
-  --mount type=bind,src=<host-run-dir>,dst=/run/agentbox
+  --mount type=bind,src=<host-run-dir>/rw,dst=/run/agentbox
+  --mount type=bind,src=<host-run-dir>/ro,dst=/run/agentbox/ro,readonly
   --mount type=volume,src=agentbox-homes-v1,dst=<host-home>,volume-subpath=homes/<workspace-id>/home,volume-nocopy
   --mount type=bind,src=<mount>,dst=<mount>[,readonly]   每个 workspace grant 挂载(第 15 节)
   --device <dev>                每个 workspace grant 设备,仅 Linux 宿主
@@ -123,7 +126,9 @@ docker create
 * **PID 1**:`--init` 提供 tini 收割孤儿;主进程 `sleep infinity` 保持容器 running 以供 exec;
 * **运行用户**:镜像构建时删除继承的 `node` 用户、组及 `/home/node`,不设置 `USER` 或 `ENV HOME`。rootful Docker 以 `--user <host-uid>:<host-gid>` 运行 CLI;rootless 使用 `0:0`,映射当前宿主用户。两者 `USER`、`HOME` 均为宿主值。模式按进程缓存,由 `docker info.SecurityOptions` 的 `name=rootless` 判定,检测失败报错;rootless 要求当前 Docker 端点为当前 uid 拥有的 unix socket,SSH/TCP 或他人的 daemon 拒绝。容器用户比对随模式改变而要求重建;status/doctor 检测失败时仅标用户项未知。宿主 uid 为 0 仍拒绝 manage 与 create;
 * **rootless Claude**:`agentbox-exec --` 在 euid 为 0 且环境未设置 `IS_SANDBOX` 时注入 `1`,已有值保留,非 root 不注入。所有 CLI 会话都经 wrapper,包括 AionCore 的 `--allow-dangerously-skip-permissions`。该开关未文档化,Claude 升级须复验;失败直接报错。create 不写该变量,避免 commit 后跨模式残留,评估也不比较该变量;
-* **`/run/agentbox`** 是宿主目录 `~/.local/state/agentbox/run/<container>/` 的 bind mount,不是 tmpfs,内容随容器 stop/start 保留;`container.json` 在每次 create 与 start 前由宿主写入;
+* **`/run/agentbox`**:宿主 run 目录 `~/.local/state/agentbox/run/<id12>/<serial>/` 本身不挂载,label `agentbox.run-layout=2` 标记以下布局。容器可写的放 `rw/`,挂到 `/run/agentbox`(`exec/`、`files/`、`uv-link.sock`);容器只读的放 `ro/`,只读挂到 `/run/agentbox/ro`(`tools/`、`config/`、`tools.json`、`container.json`),挂载点 `rw/ro` 由宿主创建;其余为宿主专用文件,留在根目录(`reaper.lock`、`reaper.sock`、`proxy-forward.json`、`tunnel.log`、`gpu-driver`、`aux-protocol`、`proxy-route`、`resolv.conf`、`grants.json` 等),不进入容器。两部分均为目录挂载,宿主以 rename 原子替换的文件容器立即可见。不是 tmpfs,内容随容器 stop/start 保留;`container.json` 在每次 create 与 start 前由宿主写入。宿主同时在 `rw/` 写入 `tools`、`config`、`tools.json`、`container.json` 指向 `ro/` 的相对软链接,使旧路径 `/run/agentbox/tools/bin`、`/run/agentbox/config/*` 等在容器内继续可用:`agentbox upgrade` 迁入新布局的容器保留旧镜像层中的 `/etc/uv/uv.toml`、`/etc/pip.conf` 与 profile.d,并可能仍运行协议 6 helper。软链接位于容器可写部分,只影响容器自身视图,宿主不跟随;
+* **容器可写部分的宿主访问**:容器可把 `rw/` 内任意条目(`exec/`、`files/`、`files/snapshots`、`exec/<exec-id>.lock` 等)换成指向任意宿主路径的软链接或 FIFO、设备。宿主对 `rw/` 的一切读写、加锁、列目录与删除都经限定在 `rw/` 上的目录句柄(`os.Root`)以相对名进行,任何软链接都不能离开 `rw/`;该句柄只开在 `rw/` 上,不开在 run 目录根上,因此 `rw/exec -> ..` 之类的相对链接也到不了宿主专用文件。会话期发现条目类型不对(软链接,包括指向 `rw/` 内部的;FIFO;设备;该是目录处为文件)时就地修复:只删除条目本身(从不跟随,不递归删除),再重建目录或文件,会话照常进行,不停止容器;容器抢先重新放置时操作仍受句柄限定。修复后仍失败,或该是文件处是真实目录(不删除其内容),会话以 92 失败,原因只给出条目名。容器启动前 `prepareRunDir` 同样修复 `exec/`、`files/`、`files/snapshots`、`ro` 挂载点与兼容软链接;reaper 不修复,遇到非真实目录的 `exec/` 或非普通文件的锁直接跳过;
+* **旧布局**:没有 `agentbox.run-layout` label 的容器把整个 run 目录可写挂到 `/run/agentbox`。宿主对其继续把 `exec/`、`files/`、`tools/`、`config/`、`tools.json`、`container.json` 写在 run 目录根,会话照常运行;此时整个 run 目录都按上一条的容器可写部分对待,根目录的宿主文件(`reaper.lock`、`aux-protocol`、`gpu-driver`、`proxy-route`、`grants.json`、`proxy-forward.json`)同样经句柄读写,不跟随链接、不在 FIFO 上阻塞;代理 workspace 的 `resolv.conf` 由 dockerd 在每次启动时解析为挂载源,因此启动前若它不是普通文件则拒绝启动并提示 `agentbox upgrade`;不为其创建 `reaper.sock`,loopback 代理转发以 92 拒绝并提示 `agentbox upgrade`。`agentbox upgrade` 以新 generation 的 run 目录替换容器,迁入新布局;
 * **容器内 root**:镜像安装 `sudo`,`/etc/sudoers.d/agentbox` 为 `ALL ALL=(ALL:ALL) NOPASSWD: ALL`,默认开启、不提供开关。rootful 主进程是非 root 用户;rootless 主进程已是容器 UID 0,sudo 不增加宿主权限。安全含义见 `00` 第 5 节;
 * **passwd 条目**:sudo 要求当前 uid 存在于 `/etc/passwd`。Linux 与 macOS 均在每次 create 后、首个会话前,以 `docker exec -u 0 <container> agentbox-exec --ensure-user <uid> <gid>` 补齐 passwd/group 条目。wrapper 从 create 时固化的 `USER`、`HOME` 读取用户名和 home;gid 已存在时沿用组,否则新增组,但组名被其他 gid 占用时报错;uid 已存在时只有用户名与 home 均匹配才视为幂等,uid 或用户名冲突也报错。wrapper 创建 HOME 并在属主不符时将目录本身改为目标 uid:gid,不递归修改 volume 内容。rootless 的目标为 `0:0`,将宿主用户名的 UID 0 条目插入 passwd 首行,保留原 root 条目,补齐禁用密码的 shadow 条目;按 UID 查询返回宿主名与 HOME,按名查询 root 仍可用。首个 UID 0 条目已是其他名称或 HOME 则拒绝,相同内容幂等。条目位于容器可写层,stop/start 保留,recreate 后重新补齐。任何 ensure-user 失败都删除刚创建的容器并报错;
 * **rootless 限制**:重复 UID 0 会令 `pwck`、`useradd` 等账户工具告警;假定 UID 0 名为 root 或拒绝 root 的工具需自行处理。切换其他 UID 的进程可能在宿主挂载生成 subuid 属主文件,由容器内 root 清理。不递归 chown workspace 或开放全局权限。HOME 初始化和辅助容器也使用 `0:0`;helper 协议升级要求重建镜像。
@@ -134,7 +139,7 @@ rootless 的 `network = "proxy"` 在创建、维护与 `agentbox proxy` 子命�
 
 ## 7. 文件系统模型
 
-默认只 bind mount workspace root 与 `/run/agentbox`。容器 `$HOME` 的路径与宿主 HOME 相同,但内容来自共享 named volume `agentbox-homes-v1` 的子路径 `homes/<workspace-id>/home`,**不**自动挂载宿主 HOME、SSH 目录、cloud credentials、browser profile、keychain,也**不**把卷根或 `homes/` 挂给普通 workspace 容器。workspace root 不得等于宿主 HOME 或为其祖先,也不得覆盖该 workspace 的 CLI 状态路径(`~/.claude`、`~/.claude.json`、`~/.codex`、`~/.grok`、`~/.gemini/antigravity-cli`)。容器自身的 Linux root filesystem 正常可见。
+默认 bind mount workspace root,以及 run 目录的 `rw/`(读写,`/run/agentbox`)与 `ro/`(只读,`/run/agentbox/ro`)两部分,不挂载 run 目录本身(第 6 节)。`proxy-forward.json`、`reaper.sock`、`tunnel.log` 等宿主专用文件不进入容器。容器 `$HOME` 的路径与宿主 HOME 相同,但内容来自共享 named volume `agentbox-homes-v1` 的子路径 `homes/<workspace-id>/home`,**不**自动挂载宿主 HOME、SSH 目录、cloud credentials、browser profile、keychain,也**不**把卷根或 `homes/` 挂给普通 workspace 容器。workspace root 不得等于宿主 HOME 或为其祖先,也不得覆盖该 workspace 的 CLI 状态路径(`~/.claude`、`~/.claude.json`、`~/.codex`、`~/.grok`、`~/.gemini/antigravity-cli`)。容器自身的 Linux root filesystem 正常可见。
 
 卷由 Agentbox 打标签(`agentbox.managed`、`agentbox.home-layout=shared-volume-subpath-v1`、`agentbox.created-by=agentbox`);已存在的同名卷若缺这些标签则拒绝接管。创建 workspace 容器前,短命 root 辅助操作初始化卷顶层 `homes/` 的属主,随后宿主 UID/GID 的辅助容器把整卷挂在 `/agentbox-homes`,创建并校验 `homes/<id>/home` 与 `identity.json`(不含凭据或对话)。`volume-subpath` 要求该子目录预先存在;当前 Docker Engine 不支持此参数时创建前失败,不回退到共享 HOME 或宿主 bind mount。缺 `agentbox.home-layout` 的旧容器显示 `legacy-shared-home`,继续使用旧的 `agentbox-home-<profile>` 卷。`upgrade` 后改用新 HOME,旧历史不会随之转移;确认不再使用后按计划文档第 5 节显式清理旧卷。
 
@@ -245,7 +250,7 @@ Codex 本身需要该变量,但它启动的 shell/tool 子进程不应继承它�
 * 输入:宿主 `$CLAUDE_CONFIG_DIR/settings.json`,未设置时 `~/.claude/settings.json`;缺失即空投影。存在但不可读或 JSON 解析失败时会话以退出码 95 失败:宿主 Claude 读同一文件同样会出错,空投影只会掩盖问题。错误信息与日志只含文件路径与行列位置,不含原文片段(文件的 `env` 键可能含 key,`04` 第 5 节);
 * 只取 `[session.claude_settings] keys` 列出的顶层键,默认 `model`、`statusLine`、`theme`;宿主 settings 中不存在的白名单键按设计不投影,不提示;
 * 保留键:`env`、`hooks` 及 hook 相关键、`permissions`、`apiKeyHelper`、`awsAuthRefresh`、`awsCredentialExport`、`otelHeadersHelper`。保留键不得列入白名单,列入即为 Agentbox 配置错误,`config check` 与 managed 调用均失败(`04` 第 3.2 节)。`permissions` 由 8.6 节作为 Agentbox 自有对象写入同一 `--settings` 文件,不从宿主投影。被丢弃的 `statusLine`(见下)记为提示(`03` 第 6 节);
-* 投影写入宿主 `run/<container>/exec/<exec-id>.claude-settings.json`,以 `--settings /run/agentbox/exec/<exec-id>.claude-settings.json` 前置于调用者参数;会话结束后删除,reaper 按 `<exec-id>.*` 兜底清理。内容不进 Docker argv。`permission = "full"`(默认)时即使宿主投影为空也生成该文件,以便写入 8.6 节的 `permissions`;
+* 投影写入宿主 `run/<container>/rw/exec/<exec-id>.claude-settings.json`,以 `--settings /run/agentbox/exec/<exec-id>.claude-settings.json` 前置于调用者参数;会话结束后删除,reaper 按 `<exec-id>.*` 兜底清理。内容不进 Docker argv。`permission = "full"`(默认)时即使宿主投影为空也生成该文件,以便写入 8.6 节的 `permissions`;
 * 调用者 argv 自带 `--settings`(扫描到 `--` 为止)时调用者优先:不读宿主 settings 文件、不注入投影、也不写入 8.6 节的 `permissions`,整份让位,被跳过的白名单键名(不含值)记为提示(`03` 第 6 节)并记入日志 `configSkipped`。按 `05` 第 2 节记录,AionCore 的 Claude argv 不含 `--settings`(待按 AionCore 源码复核);
 * `--settings` 层高于容器内用户/项目 settings、深度合并;模型优先级为 `/model` > `--model` > `ANTHROPIC_MODEL` > settings `model`,因此透传 `model` 不覆盖 AionUI 显式指定的模型;
 * `statusLine.command` 首个 token 必须是镜像内可解析的裸命令名;引用宿主路径(含 `/`、`~`、`$`)时丢弃 `statusLine`。
@@ -264,7 +269,7 @@ optional = true                                  # 默认 false
 * `optional = true`:宿主文件不存在按设计不投递,不提示;存在但不可读仍失败;
 * 内置默认条目(ccstatusline)为 `optional = true`,多数用户没有该文件。
 
-宿主每次 exec 前把文件快照到 `run/<container>/files/snapshots/<exec-id>/`,并写版本化清单 `exec/<exec-id>.files.json`(`version` 与 `agentbox-exec --aux-protocol` 对齐;当前协议为 6)。容器内 `agentbox-exec` 在启动 CLI 前原子复制到 `$HOME/<guest>`。会话结束后清理该次快照,shim 意外退出时由 reaper 清理。`guest` 必须是相对路径且不得用 `..` 逃逸;若 `$HOME` 内的父目录是符号链接,复制与删除会按正常文件系统语义跟随它。
+宿主每次 exec 前把文件快照到 `run/<container>/rw/files/snapshots/<exec-id>/`,并写版本化清单 `exec/<exec-id>.files.json`(`version` 与 `agentbox-exec --aux-protocol` 对齐;当前协议为 7)。容器内 `agentbox-exec` 在启动 CLI 前原子复制到 `$HOME/<guest>`。会话结束后清理该次快照,shim 意外退出时由 reaper 清理。`guest` 必须是相对路径且不得用 `..` 逃逸;若 `$HOME` 内的父目录是符号链接,复制与删除会按正常文件系统语义跟随它。
 
 清单除普通 `install`/`remove`(best-effort,失败只告警继续启动)外,协议 6 支持两类会话期控制字段:
 
@@ -333,7 +338,7 @@ permission_mode = "always-approve"
 
 **投递:**
 
-1. 桥生成 TOML(生成块 + 投影键),写入 `run/<container>/exec/<exec-id>.grok-config.toml`(0600,原子写);
+1. 桥生成 TOML(生成块 + 投影键),写入 `run/<container>/rw/exec/<exec-id>.grok-config.toml`(0600,原子写);
 2. shim 把它列入本次 aux 清单的 `install`,guest 为 `.grok/config.toml`(相对容器 `$HOME`);不占用用户 `[[session.files]]`;
 3. `agentbox-exec` 按现有协议原子安装,整文件覆盖容器内该路径;
 4. 会话结束删除宿主投影文件,reaper 按 `<exec-id>.*` 兜底。
@@ -391,7 +396,7 @@ host passthrough、版本探测、host-management 子命令不走这一层。
 * **Linux Secret Service**:调用 `secret-tool lookup service <service> username <account>`(不引入 D-Bus 依赖);未安装 `secret-tool` 或无会话总线时回落到受检文件,两者均不可用时给出可操作错误;
 * **受检文件回落**:沿用 8.1 节 `auth.json` 同等级校验——拒绝 symlink、当前用户所有的 regular file、限制大小,权限宽于 `0600` 告警不阻断;
 * **内存与隐私**:读取结果只在内存中组装,不缓存到宿主其他位置;所有错误均脱敏,不含 token 或载荷;`doctor` 只做条目存在性探测(macOS 不带 `-w`),不读取值;
-* **会话期投递与清理**:生成的凭证文件以 `0600` 原子写入宿主 `run/<container>/exec/<exec-id>.*`,经 8.4 节 aux 清单的 `required` 条目安装到容器 `$HOME`(安装失败即中止 CLI 启动,协议不一致以退出码 92 失败)。每次 exec 以宿主为准整文件覆盖;容器内续期写回的新 token 不回传宿主。CLI 退出后由 `agentbox-exec` 经 `cleanupCli`/`cleanupPaths` 尽力删除,并发同 CLI 会话存活时不误删;不投递凭证的会话(如 `agy` 的 `api-key` 模式)也声明同一路径,只在启动前清理残留,同样不删除存活会话正在使用的文件;容器启动与 reaper 兜底清理残留。
+* **会话期投递与清理**:生成的凭证文件以 `0600` 原子写入宿主 `run/<container>/rw/exec/<exec-id>.*`,经 8.4 节 aux 清单的 `required` 条目安装到容器 `$HOME`(安装失败即中止 CLI 启动,协议不一致以退出码 92 失败)。每次 exec 以宿主为准整文件覆盖;容器内续期写回的新 token 不回传宿主。CLI 退出后由 `agentbox-exec` 经 `cleanupCli`/`cleanupPaths` 尽力删除,并发同 CLI 会话存活时不误删;不投递凭证的会话(如 `agy` 的 `api-key` 模式)也声明同一路径,只在启动前清理残留,同样不删除存活会话正在使用的文件;容器启动与 reaper 兜底清理残留。
 
 #### `agy` 配置桥(`internal/agybridge`)
 
@@ -412,7 +417,7 @@ host passthrough、版本探测、host-management 子命令不走这一层。
 * 输入:宿主 `~/.gemini/antigravity-cli/settings.json`;缺失即空投影;存在但不可读或 JSON 损坏以退出码 95 失败,错误只含路径与行列;
 * 白名单:`config.toml` 的 `[session.agy_settings] keys`,默认 `["model"]`;
 * 保留键(含点分子路径,列入白名单即配置错误):`modelProvider`、`agentMode`、`toolPermission`、`permissions`、`permissionPreset`、`permissionPresetLocked`、`sandbox`、`hooks`、`mcp`、`plugins`、`customEndpoints`、`gcp`、`allowedDomains`、`adcAuthMode`、`authProviderType`;
-* 投递:生成 `run/<container>/exec/<exec-id>.agy-settings.json`(`0600`),前置 `--settings /run/agentbox/exec/<exec-id>.agy-settings.json`,会话结束清理;`permission = "full"` 或 `api-key` 模式下即使投影为空也生成;
+* 投递:生成 `run/<container>/rw/exec/<exec-id>.agy-settings.json`(`0600`),前置 `--settings /run/agentbox/exec/<exec-id>.agy-settings.json`,会话结束清理;`permission = "full"` 或 `api-key` 模式下即使投影为空也生成;
 * 让位:调用者 argv 已含 `--settings`(扫描到 `--`)时整份让位,不读宿主 settings、不写审批默认与 `modelProvider`,记提示 `agy-settings-skipped`(含被跳过键名)与日志 `configSkipped`。
 
 **Grant、HOME 与不支持参数:**
@@ -454,7 +459,7 @@ docker exec
 
 ## 10. Container metadata
 
-`/run/agentbox/container.json`:
+`/run/agentbox/ro/container.json`(宿主 `run/<container>/ro/container.json`;旧布局为 `/run/agentbox/container.json`):
 
 ```json
 {

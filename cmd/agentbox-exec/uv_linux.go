@@ -61,7 +61,7 @@ func uvError(e error) int {
 }
 func uvRole(argv0 string) bool { n := filepath.Base(argv0); return n == "uv" || n == "uvx" }
 func uvExecutable(role string) (string, error) {
-	f, e := os.Open(filepath.Join(paths.GuestRunDir, "tools.json"))
+	f, e := os.Open(paths.GuestToolsJSON)
 	if e != nil {
 		return "", e
 	}

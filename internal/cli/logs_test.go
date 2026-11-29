@@ -61,6 +61,7 @@ func TestLogAdviceConfigSources(t *testing.T) {
 		{"cannot parse /home/alice/.gemini/antigravity-cli/settings.json:1:5 as JSON", "host Agy settings.json"},
 		{"GEMINI_API_KEY is withheld by the credential gateway; agy API key mode cannot start", "[proxy.gateway]"},
 		{"/tmp/agentbox/config.toml:2: unknown key image.tagg", "agentbox config check"},
+		{"proxy registration limit reached: at most 8 distinct proxy targets per container; run agentbox stop and retry", "agentbox stop"},
 	} {
 		got := logAdvice(logging.Event{ErrorCategory: &cat, Error: tc.message})
 		if !strings.Contains(got, tc.want) {

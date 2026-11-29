@@ -32,7 +32,8 @@ func TestCreateArgsQuoteCommaPaths(t *testing.T) {
 	for _, want := range []string{
 		`type=bind,"src=/ws/a,b","dst=/ws/a,b"`,
 		`type=bind,"src=/opt/x,y","dst=/opt/x,y",readonly`,
-		"type=bind,src=/run,dst=" + paths.GuestRunDir,
+		"type=bind,src=/run/rw,dst=" + paths.GuestRunDir,
+		"type=bind,src=/run/ro,dst=" + paths.GuestRODir + ",readonly",
 	} {
 		found := false
 		for _, m := range mounts {

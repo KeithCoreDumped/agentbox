@@ -236,7 +236,7 @@ func planUpgradeLocked(root, profile, id, imageTag string) (*Plan, error) {
 		}
 		return plan, nil
 	}
-	if c.LegacyLayout() {
+	if c.LegacyLayout() || !c.SplitRun() {
 		plan.migrate = true
 		plan.Actions = append(plan.Actions, fmt.Sprintf("move to the container name %s and save container changes as base + 1 layer", workspace.ContainerName(root, profile)))
 		if sp, err := shadowPrompt(*c, g, root); err != nil {
@@ -627,7 +627,7 @@ func runUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, m
 			return nil, err
 		}
 		source := metadataSource(st.Version(), c.SnapshotImage())
-		if err := writeRunMetadata(c.RunDir(), root, profile, id, st.BaseImage, c.Generation(), st.Version(), source); err != nil {
+		if err := writeRunMetadata(c.RunDir(), c.SplitRun(), root, profile, id, st.BaseImage, c.Generation(), st.Version(), source); err != nil {
 			return nil, err
 		}
 		fmt.Fprintf(progress, "agentbox: migrated to e%d-r%d\n", st.CompatEpoch, st.Revision)
@@ -641,7 +641,7 @@ func runUpgrade(root, profile, id, imageTag string, c Info, st *envstate.File, m
 		return nil, err
 	}
 	source := metadataSource(target, c.SnapshotImage())
-	if err := writeRunMetadata(c.RunDir(), root, profile, id, st.BaseImage, c.Generation(), target, source); err != nil {
+	if err := writeRunMetadata(c.RunDir(), c.SplitRun(), root, profile, id, st.BaseImage, c.Generation(), target, source); err != nil {
 		return nil, err
 	}
 	fmt.Fprintf(progress, "agentbox: environment is %s; migrated in the existing container\n", target)

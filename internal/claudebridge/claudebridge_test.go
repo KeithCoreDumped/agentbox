@@ -11,6 +11,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 )
 
 func testKeys() []string { return config.Default().Session.ClaudeSettings.Keys }
@@ -181,10 +182,16 @@ func TestProjectableKeysOmitsDenied(t *testing.T) {
 
 func TestWriteFile(t *testing.T) {
 	runDir := t.TempDir()
-	p, err := WriteFile(runDir, "exec1", map[string]any{"model": "m"})
+	rw, err := rundir.Open(runDir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer rw.Close()
+	rel, err := WriteFile(rw, "exec1", map[string]any{"model": "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(runDir, rel)
 	if filepath.Base(p) != "exec1.claude-settings.json" {
 		t.Errorf("path = %q", p)
 	}

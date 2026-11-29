@@ -49,7 +49,7 @@ func TestCreateArgsMountsCondaAndOverridesLabel(t *testing.T) {
 	for _, want := range []string{
 		"--mount\x00type=bind,src=/opt/conda,dst=/opt/conda,readonly",
 		"--mount\x00type=bind,src=/data/pkgs,dst=/data/pkgs,readonly",
-		"--env\x00CONDARC=/run/agentbox/config/condarc",
+		"--env\x00CONDARC=/run/agentbox/ro/config/condarc",
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %q in %v", want, args)

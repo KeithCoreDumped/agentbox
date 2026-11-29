@@ -29,7 +29,9 @@ import (
 )
 
 const GuestRoot = "/opt/agentbox/tools"
-const GuestBin = "/run/agentbox/tools/bin"
+
+// GuestBin is the container PATH entry of the tool layer (layout 2).
+const GuestBin = paths.GuestToolsBin
 
 var Names = []string{"claude", "codex", "grok", "agy", "ccstatusline", "uv", "gh"}
 
@@ -562,6 +564,8 @@ func Prepare(o Options) error {
 // Tools are prepared (and on macOS downloaded) before the per-RunDir lock is
 // taken, so network I/O never blocks other refreshes of the workspace; the
 // per-tool locks and atomic publish keep concurrent callers consistent.
+// runDir is the host directory holding the container's read-only part
+// (container.Info.RunRO): tools/bin and tools.json are written there.
 func Refresh(runDir string, o Options) (map[string]Entry, error) {
 	if err := o.defaults(); err != nil {
 		return nil, err
@@ -638,7 +642,7 @@ func Refresh(runDir string, o Options) (map[string]Entry, error) {
 		root.Remove(p)
 		return nil, err
 	}
-	if err = root.Rename(p, "tools.json"); err != nil {
+	if err = root.Rename(p, paths.ToolsJSONName); err != nil {
 		root.Remove(p)
 		return nil, err
 	}

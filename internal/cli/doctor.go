@@ -314,9 +314,29 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	d.begin("Network")
-	if dropped := session.DroppedLoopbackProxies(os.Environ(), cfg.Session.EnvPassthrough); len(dropped) > 0 && hasDefaultWorkspace() {
-		d.warn("%s point at loopback and are not forwarded; managed sessions connect directly (use a non-loopback proxy address to proxy them)",
-			strings.Join(dropped, ", "))
+	for _, p := range session.ProbeLoopbackProxies(os.Environ(), cfg.Session.EnvPassthrough) {
+		if p.Reachable {
+			d.ok("%s: host loopback proxy reachable", p.Name)
+		} else {
+			d.warn("%s: host loopback proxy unreachable", p.Name)
+		}
+	}
+	if infos, e := container.List(); e == nil {
+		for _, c := range infos {
+			if c.State != "running" {
+				continue
+			}
+			state, ports := container.ProxyTunnelStatus(c.RunDir())
+			if state == "down" {
+				d.warn("%s: proxy tunnel down for ports %v; start a session or agentbox exec to recover", c.Name, ports)
+			}
+			proto, _ := container.AppliedProtocol(c)
+			if c.Labels[container.LabelNetwork] == "proxy" {
+				d.info("%s: proxy workspace does not forward proxy variables", c.Name)
+			} else if proto < auxfiles.TunnelProtocol {
+				d.info("%s: old helper drops loopback proxies; run agentbox upgrade", c.Name)
+			}
+		}
 	}
 
 	d.summary()

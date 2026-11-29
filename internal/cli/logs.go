@@ -289,6 +289,9 @@ func logAdvice(e logging.Event) string {
 	if e.ErrorCategory != nil {
 		switch *e.ErrorCategory {
 		case "config":
+			if strings.Contains(e.Error, "proxy registration limit") {
+				return "run `agentbox stop` and retry"
+			}
 			if strings.Contains(e.Error, "workspace grant") || strings.Contains(e.Error, "/workspaces/") {
 				return "run `agentbox grant check` and fix the workspace grant"
 			}
@@ -315,6 +318,9 @@ func logAdvice(e logging.Event) string {
 			}
 			return "run `agentbox config check`"
 		case "docker", "provisioning":
+			if strings.Contains(e.Error, "proxy tunnel") {
+				return "run agentbox doctor; verify the host proxy and retry the session"
+			}
 			return "run `agentbox doctor`"
 		}
 	}
@@ -350,7 +356,7 @@ func logAdvice(e logging.Event) string {
 		case "agy-arg-unsupported":
 			return "run the invocation outside the managed workspace"
 		case "dropped-proxy":
-			return "use a proxy reachable from the container"
+			return "run agentbox upgrade for loopback forwarding; proxy workspaces do not forward proxy variables"
 		}
 	}
 	return ""

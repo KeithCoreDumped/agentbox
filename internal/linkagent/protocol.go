@@ -17,6 +17,8 @@ const WarningPrefix = "uv-link-unavailable: "
 type Mapping struct{ Guest, Host string }
 type IDRange struct{ Start, Count uint64 }
 type Registration struct {
+	// RunDir is the host directory the container sees at /run/agentbox
+	// (container.Info.RunRW); the endpoint publishes SocketName in it.
 	RunDir, Lower, Upper, SourcePrefix string
 	ContainerID, ContainerName         string
 	Targets                            []Mapping

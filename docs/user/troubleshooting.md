@@ -50,3 +50,21 @@
 * 重启容器：`agentbox stop` 后开始任意会话，或 `agentbox exec . -- true`。
 * 以当前镜像和 grant 重建容器，放弃可写层但保留 HOME、workspace 与 grant：`agentbox reset .`。
 * `grant apply`、`upgrade`、`reset` 成功后都删除旧容器，不保留旧代，也没有回滚。需要保留数据时先 `agentbox export`，见 [使用](usage.md#备份与恢复)。
+
+## Loopback 代理隧道
+
+`agentbox status` 显示 `proxy tunnel` 的 up/down/none 与容器端口。
+`agentbox doctor` 仅按变量名报告宿主代理 TCP 可达性，以及运行容器的隧道异常。
+准备失败以 92 结束，不静默直连；检查宿主代理并再次运行会话或 `agentbox exec`。
+登记上限为 8，达到上限以 95 结束，执行 `agentbox stop` 后重试。
+
+旧镜像显示 `dropped-proxy` 时执行 `agentbox upgrade`。需要必需附属文件的会话
+可能因协议 6/7 不一致返回 92，升级环境后重试。
+
+Linux 上 reaper 经 setsid 脱离进程组，但仍在原 cgroup；systemd 服务停止、
+logind 的 KillUserProcesses 可能结束隧道。下一次会话会恢复，期间后台请求会失败。
+容器外部 restart 后 reaper 会退避重建。隧道诊断在 run 目录的 `tunnel.log`，
+1 MiB 轮转一份，不含代理 URL、用户名和密码。
+
+隧道的全部连接共用一条 `docker exec` 标准输入输出，吞吐低于宿主直连；
+大流量下载变慢属于该限制。

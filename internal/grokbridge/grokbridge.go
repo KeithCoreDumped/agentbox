@@ -17,9 +17,9 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/reserved"
+	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 )
 
 const (
@@ -334,12 +334,13 @@ func GuestFile() string {
 }
 
 // WriteFile atomically writes the projection TOML (mode 0600) to
-// runDir/exec/<execID>.grok-config.toml and returns the host path;
-// the caller removes it when the session ends.
-func WriteFile(runDir, execID string, data []byte) (string, error) {
-	dst := filepath.Join(runDir, paths.GuestExecDirName, FileName(execID))
-	if err := atomicfile.Write(dst, data, 0o600); err != nil {
+// exec/<execID>.grok-config.toml of the container-writable run directory
+// rw and returns its rw-relative name; the caller removes it when the
+// session ends.
+func WriteFile(rw *rundir.Dir, execID string, data []byte) (string, error) {
+	rel := paths.GuestExecDirName + "/" + FileName(execID)
+	if err := rw.WriteFile(rel, data, 0o600); err != nil {
 		return "", err
 	}
-	return dst, nil
+	return rel, nil
 }

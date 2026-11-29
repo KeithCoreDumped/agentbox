@@ -31,7 +31,7 @@ agentbox config apply    # 应用代理配置变更，见下文
 
 ### 登录 shell 的 PATH
 
-容器 `/etc/profile` 会为登录 shell（如 `bash -lc`）重设 PATH；镜像的 `/etc/profile.d/agentbox.sh` 随后把工具层目录 `/run/agentbox/tools/bin` 加回 PATH 开头，已存在时不重复。旧镜像创建的容器缺少该文件时的处理见 [GPU](gpu.md#旧容器缺少镜像文件)。
+容器 `/etc/profile` 会为登录 shell（如 `bash -lc`）重设 PATH；镜像的 `/etc/profile.d/agentbox.sh` 随后把工具层目录 `/run/agentbox/ro/tools/bin` 加回 PATH 开头，已存在时不重复。旧镜像创建的容器缺少该文件时的处理见 [GPU](gpu.md#旧容器缺少镜像文件)。
 
 Codex 的 shell 快照保存在 HOME 的 `~/.codex/shell_snapshots/`，换容器或 reset 后仍保留：处理后请开启新会话；恢复的旧会话若仍找不到工具，删除该目录下的旧快照再开启新会话。Agentbox 不自动删除或改写快照。
 
@@ -166,3 +166,16 @@ managed 容器的 hostname 是 `managed-<project>`（非 default profile 时为 
 | `agentbox logs --proxy [-f]` | sidecar 与 keeper 日志 |
 
 `list`、`status`、`doctor` 显示 `network: proxy`、`proxy-down`、`route-missing`、`stale-proxy`。代理配置错误退出 95，代理准备失败退出 92。卸载使用过代理的安装时的注意事项见 [全新安装迁移](migration/fresh-install.md#workspace-代理的清理)。
+
+## 默认网络的宿主 loopback 代理
+
+在宿主设置 `HTTP_PROXY`、`HTTPS_PROXY` 或 `ALL_PROXY`（及小写形式），例如
+`http://127.0.0.1:7890`，受管会话与 `agentbox exec` 会经 stdio 隧道访问宿主代理。
+代理只需监听 loopback，无需开启 LAN 或添加防火墙规则，无新增 grant/config 开关。
+需要包含 helper 协议 7 的环境；旧镜像请执行 `agentbox upgrade`。
+
+端口通常保持原值；冲突时显示 `proxy-forward-port` 并改写本次会话变量。
+每容器最多登记 8 个目标，超过时执行 `agentbox stop` 后重试。会话退出后后台
+进程仍可使用已经登记的代理，容器停止后登记清空。无代理变量的会话不自动注入。
+NO_PROXY 按白名单转发；SOCKS 仅支持 TCP。程序不读取代理变量时仍可直连。
+`network = "proxy"` 不转发这些变量，继续使用它自己的强制代理配置。

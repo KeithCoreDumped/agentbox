@@ -133,7 +133,7 @@ func Default() Config {
 					"GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL",
 					"NO_COLOR", "TERM", "LANG", "LC_ALL",
 					"http_proxy", "https_proxy", "no_proxy",
-					"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+					"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "all_proxy",
 				},
 				// Codex credentials do not ride the passthrough: they come
 				// from the host auth.json via the config bridge (design 02 §8).

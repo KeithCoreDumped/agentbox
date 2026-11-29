@@ -25,10 +25,10 @@ import (
 	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
-	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/proxy"
+	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 )
 
 // GuestExecBin is the in-container wrapper baked into the managed image
@@ -60,13 +60,27 @@ const reaperLockFD = 3
 // reaperLockFDEnv marks the inherited fd for the spawn chain.
 const reaperLockFDEnv = "AGENTBOX_REAPER_LOCK_FD"
 
-// execDir returns the host dir bind-mounted at GuestExecDir.
-func execDir(runDir string) string {
-	return paths.RunExecDir(runDir)
+const reaperLockName = "reaper.lock"
+
+// openHostDir opens a handle on the run directory root for host-only files
+// such as reaper.lock. In layout 2 the root is not mounted; an older
+// container sees the whole root, so the handle keeps a link it planted
+// there from being followed.
+func openHostDir(c Info) (*rundir.Dir, error) {
+	if err := os.MkdirAll(c.RunDir(), 0o700); err != nil {
+		return nil, err
+	}
+	return rundir.Open(c.RunDir())
 }
 
-func reaperLockPath(runDir string) string {
-	return filepath.Join(runDir, "reaper.lock")
+// tryReaperLock probes reaper.lock in the run directory root.
+func tryReaperLock(c Info) (*os.File, bool, error) {
+	d, err := openHostDir(c)
+	if err != nil {
+		return nil, false, err
+	}
+	defer d.Close()
+	return d.TryLock(reaperLockName)
 }
 
 // reaperTarget resolves the container a reaper watches. The reaper is
@@ -116,7 +130,7 @@ var spawnReaper = func(containerID string, lockFile *os.File) error {
 // fd is passed to the spawned chain rather than released first, so the
 // lock is never free between "no reaper found" and "reaper running".
 func ensureReaper(c Info) error {
-	f, acquired, err := fslock.TryLockFile(reaperLockPath(c.RunDir()))
+	f, acquired, err := tryReaperLock(c)
 	if err != nil {
 		return err
 	}
@@ -197,7 +211,7 @@ func RunReaper(containerID string) int {
 	runDir := target.RunDir()
 	lockFile := inheritedReaperLock()
 	if lockFile == nil {
-		f, acquired, err := fslock.TryLockFile(reaperLockPath(runDir))
+		f, acquired, err := tryReaperLock(target)
 		if err != nil {
 			return 1
 		}
@@ -208,7 +222,19 @@ func RunReaper(containerID string) int {
 	}
 	defer lockFile.Close()
 
-	dir := execDir(runDir)
+	forwarder, err := newForwardService(target)
+	if err != nil {
+		return 1
+	}
+	defer forwarder.close()
+	// exec/ is container-writable: it is reached only through a handle
+	// confined to RunRW, and an exec/ that is not a real directory is
+	// skipped rather than followed.
+	rw, err := rundir.Open(target.RunRW())
+	if err != nil {
+		return 1
+	}
+	defer rw.Close()
 	var mu sync.Mutex
 	tracked := map[string]bool{}
 	idleSince := time.Now()
@@ -216,11 +242,17 @@ func RunReaper(containerID string) int {
 	for {
 		// A stopped/removed container (or an unreachable daemon) ends
 		// the reaper; the next provisioning call respawns it.
-		if running, err := Running(containerID); err != nil || !running {
+		live, err := inspectByNameOrID(containerID)
+		if err != nil {
+			return 0
+		} // daemon failure is not proof of container deletion
+		if live == nil || !live.Running() {
+			_ = os.Remove(forwardPath(runDir))
 			return 0
 		}
+		forwarder.maintain()
 		empty := true
-		if entries, err := os.ReadDir(dir); err == nil {
+		if entries, err := rw.ReadDir(paths.GuestExecDirName); err == nil {
 			for _, e := range entries {
 				id, ok := strings.CutSuffix(e.Name(), ".lock")
 				if !ok || id == "" {
@@ -231,7 +263,7 @@ func RunReaper(containerID string) int {
 				if !tracked[id] {
 					tracked[id] = true
 					go func(id string) {
-						reapExec(containerID, dir, id)
+						reapExec(containerID, rw, id)
 						mu.Lock()
 						delete(tracked, id)
 						mu.Unlock()
@@ -240,7 +272,7 @@ func RunReaper(containerID string) int {
 				mu.Unlock()
 			}
 		}
-		if empty {
+		if empty && !forwarder.active() {
 			if time.Since(idleSince) > reaperIdleTimeout {
 				return 0
 			}
@@ -257,33 +289,43 @@ func RunReaper(containerID string) int {
 // kill always goes through --kill, which waits out the publish window
 // in-container rather than concluding "no pid file" means "ended". Both
 // files are cleaned up afterwards (design 03 §4).
-func reapExec(containerID, dir, execID string) {
-	lockPath := filepath.Join(dir, execID+".lock")
-	unlock, err := fslock.Lock(lockPath)
+//
+// Every access goes through rw, confined to the container-writable run
+// directory; a lock entry that is not a regular file is skipped.
+func reapExec(containerID string, rw *rundir.Dir, execID string) {
+	dir := paths.GuestExecDirName + "/"
+	lockPath := dir + execID + ".lock"
+	if fi, err := rw.Lstat(lockPath); err != nil || !fi.Mode().IsRegular() {
+		return
+	}
+	lock, err := rw.Lock(lockPath)
 	if err != nil {
 		return
 	}
 	// Read manifest before removing <execID>.* so we know if ephemeral
 	// credentials need residual cleanup after the session is killed.
-	manifest, _ := auxfiles.ReadManifest(filepath.Join(dir, auxfiles.ManifestName(execID)))
+	manifest, _ := auxfiles.ReadManifest(rw, execID)
 
 	// Proxy grants are keyed by the container name at session time.
 	if c, err := reaperTarget(containerID); err == nil {
 		proxy.NewStore(paths.ProxyDir()).Revoke(c.Name, execID)
 	}
 	_ = KillExec(containerID, execID)
-	_ = unlock()
-	_ = os.Remove(lockPath)
-	_ = os.Remove(filepath.Join(dir, execID+".pid"))
+	_ = rundir.Unlock(lock)
+	_ = rw.Remove(lockPath)
+	_ = rw.Remove(dir + execID + ".pid")
 	// Any other per-exec file (settings projection, file manifest, …)
 	// is named <execID>.* so a rename of one producer cannot leave the
-	// reaper silently skipping it (design 02 §§8.3–8.4, 03 §4).
-	if matches, err := filepath.Glob(filepath.Join(dir, execID+".*")); err == nil {
-		for _, p := range matches {
-			_ = os.Remove(p)
+	// reaper silently skipping it (design 02 §§8.3–8.4, 03 §4). Remove
+	// deletes a planted link itself, never its target.
+	if entries, err := rw.ReadDir(paths.GuestExecDirName); err == nil {
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), execID+".") {
+				_ = rw.Remove(dir + e.Name())
+			}
 		}
 	}
-	auxfiles.CleanupSnapshot(filepath.Dir(dir), execID)
+	auxfiles.CleanupSnapshot(rw, execID)
 	if len(manifest.CleanupPaths) > 0 && manifest.CleanupCLI != "" {
 		_ = CleanupResidualExec(containerID, manifest.CleanupCLI, manifest.CleanupPaths)
 	}

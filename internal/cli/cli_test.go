@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +16,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
+	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
@@ -149,45 +151,7 @@ func TestExecUsesRequestedSubdirectoryAsWorkingDirectory(t *testing.T) {
 	}
 
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-
-	root := t.TempDir()
-	subdir := filepath.Join(root, "subdir")
-	if err := os.Mkdir(subdir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	canonicalRoot, err := workspace.Canonicalize(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	canonicalSubdir, err := workspace.Canonicalize(subdir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := workspace.Manage(canonicalRoot, workspace.DefaultProfile); err != nil {
-		t.Fatal(err)
-	}
-
-	dockerDir := t.TempDir()
-	execArgs := filepath.Join(dockerDir, "execargs")
-	id := workspace.ID(canonicalRoot, workspace.DefaultProfile)
-	name := workspace.ContainerName(canonicalRoot, workspace.DefaultProfile)
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"6","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
-		name, id, id, canonicalRoot, cliHostHome(t), "homes/"+id+"/home")
-	stub := fmt.Sprintf(`#!/bin/sh
-if [ "$1" = info ] && [ "$3" = '{{json .SecurityOptions}}' ]; then echo '[]'; exit 0; fi
-case "$1" in
-  ps) printf 'cid123\n' ;;
-  inspect) printf '%%s\n' '%s' ;;
-  exec) printf '%%s\n' "$*" > '%s' ;;
-esac
-`, inspect, execArgs)
-	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(scopedFixture(stub)), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dockerDir)
-	if err := envstate.SeedActive(id, "cid123", name, 1); err != nil {
-		t.Fatal(err)
-	}
+	subdir, canonicalSubdir, execArgs, _ := execFixture(t)
 
 	var out, errb bytes.Buffer
 	if code := Run([]string{"exec", subdir, "--", "/bin/true"}, &out, &errb); code != 0 {
@@ -222,6 +186,134 @@ esac
 			t.Fatal("command executed after refresh failure")
 		}
 	}
+}
+
+// TestExecForwardFailureReportsCause serves the reaper control socket with
+// a failure reply: exec must surface the reaper's reason on stderr and in
+// the log, categorize the target limit as config, and never leak the
+// proxy value.
+func TestExecForwardFailureReportsCause(t *testing.T) {
+	originalRefresh := refreshExecRuntime
+	t.Cleanup(func() { refreshExecRuntime = originalRefresh })
+	refreshExecRuntime = func(container.Info) (map[string]tools.Entry, pkgcfg.Report, error) {
+		return nil, pkgcfg.Report{}, nil
+	}
+	// Unix socket paths are limited to about 100 bytes.
+	state, err := os.MkdirTemp("/tmp", "abfwd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(state) })
+	t.Setenv("XDG_STATE_HOME", state)
+	subdir, _, execArgs, runDir := execFixture(t)
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A held reaper lock means a live reaper; nothing is spawned.
+	unlock, err := fslock.Lock(filepath.Join(runDir, "reaper.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	l, err := net.Listen("unix", filepath.Join(runDir, "reaper.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	reply := make(chan string, 1)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			var target string
+			json.NewDecoder(c).Decode(&target)
+			fmt.Fprintln(c, <-reply)
+			c.Close()
+		}
+	}()
+	t.Setenv("HTTP_PROXY", "http://user:secret@127.0.0.1:7890")
+	for _, tc := range []struct {
+		code       int
+		cause, cat string
+	}{
+		{92, "cannot connect proxy tunnel to the container", "provisioning"},
+		{95, "at most 8 distinct proxy targets per container", "config"},
+	} {
+		reply <- fmt.Sprintf(`{"port":0,"code":%d,"error":%q}`, tc.code, tc.cause)
+		var out, errb bytes.Buffer
+		if code := Run([]string{"exec", subdir, "--", "/bin/true"}, &out, &errb); code != tc.code {
+			t.Fatalf("exit = %d, want %d; stderr = %s", code, tc.code, errb.String())
+		}
+		if _, err := os.Stat(execArgs); !os.IsNotExist(err) {
+			t.Fatal("command executed after forward failure")
+		}
+		if !strings.Contains(errb.String(), tc.cause) {
+			t.Fatalf("stderr lacks cause: %s", errb.String())
+		}
+		lines, err := readLogs()
+		if err != nil || len(lines) == 0 {
+			t.Fatalf("logs: %v", err)
+		}
+		e := lines[len(lines)-1].event
+		if e.CLI != "exec" || e.ErrorCategory == nil || *e.ErrorCategory != tc.cat || !strings.Contains(e.Error, tc.cause) {
+			t.Fatalf("log event %+v", e)
+		}
+		raw, _ := os.ReadFile(paths.LogFile())
+		for _, leak := range []string{"secret", "7890"} {
+			if strings.Contains(errb.String(), leak) || strings.Contains(string(raw), leak) {
+				t.Errorf("proxy value %q leaked", leak)
+			}
+		}
+	}
+}
+
+// execFixture manages a workspace with a running protocol-7 container
+// served by a stub docker. It returns the requested subdirectory, its
+// canonical form, the file recording docker exec arguments and the
+// container run directory.
+func execFixture(t *testing.T) (subdir, canonicalSubdir, execArgs, runDir string) {
+	t.Helper()
+	root := t.TempDir()
+	subdir = filepath.Join(root, "subdir")
+	if err := os.Mkdir(subdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	canonicalRoot, err := workspace.Canonicalize(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonicalSubdir, err = workspace.Canonicalize(subdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := workspace.Manage(canonicalRoot, workspace.DefaultProfile); err != nil {
+		t.Fatal(err)
+	}
+
+	dockerDir := t.TempDir()
+	execArgs = filepath.Join(dockerDir, "execargs")
+	id := workspace.ID(canonicalRoot, workspace.DefaultProfile)
+	name := workspace.ContainerName(canonicalRoot, workspace.DefaultProfile)
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"7","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.run-layout":"2","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+		name, id, id, canonicalRoot, cliHostHome(t), "homes/"+id+"/home")
+	stub := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = info ] && [ "$3" = '{{json .SecurityOptions}}' ]; then echo '[]'; exit 0; fi
+case "$1" in
+  ps) printf 'cid123\n' ;;
+  inspect) printf '%%s\n' '%s' ;;
+  exec) printf '%%s\n' "$*" > '%s' ;;
+esac
+`, inspect, execArgs)
+	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(scopedFixture(stub)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dockerDir)
+	if err := envstate.SeedActive(id, "cid123", name, 1); err != nil {
+		t.Fatal(err)
+	}
+	return subdir, canonicalSubdir, execArgs, paths.RunDir(name)
 }
 
 func TestListShowsOneRowPerWorkspace(t *testing.T) {
@@ -438,7 +530,7 @@ func TestUpgradeCurrentDoesNotSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"6","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"7","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
 		name, id, id, canonical, id, home, "homes/"+id+"/home")
 	inspect = addToolMountFixtures(t, inspect, home)
 	stub := fmt.Sprintf(`#!/bin/sh
@@ -461,7 +553,7 @@ case "$1" in
       "$sed" 's/^\[//;s/\]$//' "$file"
     done
     printf ']\n' ;;
-  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; elif [ "$4" = "{{.Architecture}}" ]; then echo `+runtime.GOARCH+`; else echo '{"io.agentbox.helper-protocol":"6"}'; fi ;;
+  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; elif [ "$4" = "{{.Architecture}}" ]; then echo `+runtime.GOARCH+`; else echo '{"io.agentbox.helper-protocol":"7"}'; fi ;;
   version) echo 27.1.0 ;;
   volume) printf '[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]\n' ;;
   run) : ;;
@@ -558,7 +650,7 @@ func TestStatusCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	dockerDir := t.TempDir()
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"6","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"7","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
 		name, id, id, canonical, cliHostHome(t), "homes/"+id+"/home")
 	stub := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\n  ps) echo cid123 ;;\n  exec) echo /etc/profile.d/agentbox.sh ;;\n  inspect) printf '%%s\\n' '%s' ;;\nesac\n", inspect)
 	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(scopedFixture(stub)), 0o755); err != nil {
