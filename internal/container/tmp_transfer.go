@@ -444,26 +444,8 @@ func parseDockerBytes(out []byte) (int64, error) {
 // images so a retry cannot adopt them as products of the new flow.
 func migrateTmpJournal(id string, st *envstate.File) error {
 	op := st.Operation
-	images := []string{op.CommitImageID, op.SnapshotImageID}
-	if op.SnapshotToken != "" {
-		ids, _, err := workspaceSnapshots(id, "label="+labelSnapshotOperation+"="+op.SnapshotToken)
-		if err != nil {
-			return err
-		}
-		images = append(images, ids...)
-		snap, err := adoptFlattened(id, op.SnapshotToken)
-		if err != nil {
-			return err
-		}
-		images = append(images, snap)
-	}
-	for _, image := range images {
-		if image == "" || image == op.SourceSnapshotImageID {
-			continue
-		}
-		if err := RemoveImage(image); err != nil && !noSuchImage(err) {
-			return err
-		}
+	if err := removeJournalImages(id, op); err != nil {
+		return err
 	}
 	token, err := newSnapshotToken()
 	if err != nil {

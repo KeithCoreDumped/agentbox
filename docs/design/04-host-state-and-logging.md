@@ -266,7 +266,7 @@ agentbox logs --proxy [-f]       proxy sidecar 与 keeper 日志,不与上述选
 
 containerd image store（`docker info` 的 driver-type 为 `io.containerd.snapshotter.v1`）直接生成附带基础层的归档，只做一轮 save；其他存储保留被拒后附带基础层重试。只有基础层另写未压缩副本，上层直接以已解压的归档作为内容来源。各阶段输出开始提示，数据阶段每 30 秒输出已处理字节数与速率。
 
-失败、SIGINT 或 SIGTERM 时，`/tmp` 已清空而新容器尚未接受则把 tar 导回旧容器的 `/tmp`，恢复运行状态，删除新容器与临时目录；导回失败时保留 tar，错误给出路径与重跑命令。SIGKILL 后重跑同一命令按 operation 续做：先等待 Docker 结束被中断的 commit（旧容器解除暂停），再导回或复用已有归档与 commit。已导入新容器的按原流程续做接受与清理。旧版 CLI 留下的尚未进入 creating 的替换 journal，其中间镜像仍含 `/tmp`，续做时先删除这些镜像，再按上述流程从统计开始。跨 epoch 重放不保留 `/tmp`。
+失败、SIGINT 或 SIGTERM 时，`/tmp` 已清空而新容器尚未接受则把 tar 导回旧容器的 `/tmp`，恢复运行状态，删除新容器与临时目录；导回失败时保留 tar，错误给出路径与重跑命令。SIGKILL 后重跑同一命令按 operation 续做：先等待 Docker 结束被中断的 commit（旧容器解除暂停），再导回或复用已有归档与 commit。已导入新容器的按原流程续做接受与清理。旧版 CLI 留下的尚未进入 creating 的替换 journal（旧容器未改动，中间镜像仍含 `/tmp`，固定的目标镜像可能是较低的 helper 协议）不续做：规划时忽略该 journal，以配置的镜像重新规划并照常确认；确认后先删除它的中间镜像、清除 journal，再按上述流程执行。已进入 creating 的旧 journal 只能续做，固定镜像的 helper 协议低于 CLI 时拒绝，提示用启动它的 CLI 版本完成后再重跑。跨 epoch 重放不保留 `/tmp`。
 
 容器在 Agentbox 之外被删除时，交互与非交互一样不询问、不自动重建：会话以非零退出码失败，提示该容器的可写层改动已丢失并运行 `agentbox reset`；status 显示 `Environment: unknown (container is missing)` 和同样的说明，不显示版本转换；daemon 错误与身份不符仍是硬错误。写入检查把 active 缺失视为没有容器，HOME 的数据安全仍由实际引用该 HOME 的容器判定。此时 `reset` 没有可丢失的内容，不需要确认。占用空间显示逻辑大小，多个镜像共享层可能重复计数。
 
