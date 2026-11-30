@@ -265,7 +265,7 @@ os.makedirs('/etc/abx-base-dir/sub'); open('/etc/abx-base-dir/file', 'w').write(
 `
 
 const round1 = `
-import os, shutil, stat, struct
+import os, shutil, struct
 os.makedirs('/opt/abx/sub', exist_ok=True)
 open('/opt/abx/new.txt', 'w').write('new\n')
 open('/opt/abx/sub/inner', 'w').write('inner\n')
@@ -290,8 +290,6 @@ os.chmod('/etc/host.conf', 0o600)
 os.mkdir('/opt/abx/emptydir')
 os.mkfifo('/opt/abx/fifo')
 os.setxattr('/opt/abx/new.txt', 'user.abx', b'v1')
-os.mknod('/opt/abx/chardev', 0o600 | stat.S_IFCHR, os.makedev(1, 3))
-os.mknod('/opt/abx/blkdev', 0o600 | stat.S_IFBLK, os.makedev(7, 0))
 with open('/opt/abx/sparse', 'wb') as f:
     f.truncate(64 << 20); f.seek(32 << 20); f.write(b'middle')
 p = '/opt/abx/long'
@@ -302,6 +300,23 @@ os.mkdir(b'/opt/abx/\xff\xfe-dir'); open(b'/opt/abx/\xff\xfe-dir/\xc3\x28name', 
 os.remove('/etc/abx-base-dir/file')
 shutil.rmtree('/usr/share/doc/adduser')
 `
+
+// Rootless Docker cannot create device nodes in the container's user namespace.
+func (e *e2eEnv) round1Script() string {
+	e.t.Helper()
+	rootless, err := dockerRootless()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if rootless {
+		return round1
+	}
+	return round1 + `
+import stat
+os.mknod('/opt/abx/chardev', 0o600 | stat.S_IFCHR, os.makedev(1, 3))
+os.mknod('/opt/abx/blkdev', 0o600 | stat.S_IFBLK, os.makedev(7, 0))
+`
+}
 
 const round2 = `
 import os, shutil
@@ -341,7 +356,7 @@ func TestE2EFlattenRounds(t *testing.T) {
 	t.Logf("custom base %s: %d layers (its top layer has whiteouts and an opaque directory)", shortImageID(baseImg), len(base))
 	includeBase := containerdStore()
 	cur := e.run("r0", baseImg)
-	for i, script := range []string{round1, round2, round3} {
+	for i, script := range []string{e.round1Script(), round2, round3} {
 		e.py(cur, script)
 		before := e.manifest(cur)
 		commit := e.commit(cur)
@@ -555,7 +570,7 @@ func TestE2EAgentboxLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.py(c.ID, roundBase)
-	e.py(c.ID, round1)
+	e.py(c.ID, e.round1Script())
 	if _, err := runDocker("exec", c.ID, "sh", "-c", `echo home > "$HOME/abx-home-file"`); err != nil {
 		t.Fatal(err)
 	}
@@ -854,7 +869,7 @@ func TestE2ELegacyStateMigration(t *testing.T) {
 		t.Fatalf("old CLI container %+v %v", first, err)
 	}
 	e.py(first.ID, roundBase)
-	e.py(first.ID, round1)
+	e.py(first.ID, e.round1Script())
 	m1 := e.mountDir("legacy-m1")
 	e.grant(root, m1)
 	runOld("upgrade", root)

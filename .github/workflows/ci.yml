@@ -98,6 +98,18 @@ jobs:
       - name: Install rootless Docker
         if: matrix.docker == 'rootless'
         run: |
+          . /etc/os-release
+          sudo install -m 0755 -d /etc/apt/keyrings
+          curl -fsSL --retry 3 https://download.docker.com/linux/ubuntu/gpg -o "$RUNNER_TEMP/docker.asc"
+          sudo install -m 0644 "$RUNNER_TEMP/docker.asc" /etc/apt/keyrings/docker.asc
+          sudo tee /etc/apt/sources.list.d/docker.sources >/dev/null <<EOF
+          Types: deb
+          URIs: https://download.docker.com/linux/ubuntu
+          Suites: $VERSION_CODENAME
+          Components: stable
+          Architectures: $(dpkg --print-architecture)
+          Signed-By: /etc/apt/keyrings/docker.asc
+          EOF
           sudo apt-get update
           sudo apt-get install -y uidmap docker-ce-rootless-extras
           uid=$(id -u)
@@ -136,14 +148,15 @@ jobs:
           fi
           registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           docker pull "$registry/agentbox-base:$IMAGE_TAG"
-          docker pull "$registry/agentbox-env:$IMAGE_TAG"
+          # The scratch manifest image has no executable and is published as amd64.
+          docker pull --platform linux/amd64 "$registry/agentbox-env:$IMAGE_TAG"
           echo "ABX_E2E_IMAGE=$registry/agentbox-base:$IMAGE_TAG" >> "$GITHUB_ENV"
 
       - name: Pull the legacy CLI's compatible images
         run: |
           registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           docker pull "$registry/agentbox-base:e2-r5"
-          docker pull "$registry/agentbox-env:e2-r5"
+          docker pull --platform linux/amd64 "$registry/agentbox-env:e2-r5"
           echo "ABX_E2E_OLD_IMAGE=$registry/agentbox-base:e2-r5" >> "$GITHUB_ENV"
       - name: Build the legacy CLI
         run: |
