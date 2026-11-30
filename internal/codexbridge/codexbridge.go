@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -23,7 +22,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/reserved"
 )
 
@@ -132,14 +131,14 @@ func Home(getenv func(string) string) string {
 // state, projecting the config keys whitelisted in
 // [session.codex_config]. Every error is actionable and never contains
 // the endpoint, the key or auth.json content.
-func Load(getenv func(string) string, keys []string, fullAccess bool) (*Bridge, error) {
+func Load(getenv func(string) string, keys []string, fullAccess bool, input ...*hostinput.Reader) (*Bridge, error) {
 	src, err := ResolveSource(getenv)
 	if err != nil {
 		return nil, err
 	}
 	home := Home(getenv)
 	configPath := filepath.Join(home, "config.toml")
-	host, err := ReadConfig(configPath)
+	host, err := ReadConfig(configPath, input...)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +154,7 @@ func Load(getenv func(string) string, keys []string, fullAccess bool) (*Bridge, 
 	var warnings []string
 	if src == SourceEnv {
 		key = strings.TrimSpace(getenv(APIKeyEnv))
-	} else if key, warnings, err = ReadAPIKey(filepath.Join(home, "auth.json")); err != nil {
+	} else if key, warnings, err = ReadAPIKey(filepath.Join(home, "auth.json"), input...); err != nil {
 		return nil, err
 	}
 	args, pwarnings, err := Project(host, configPath, p, endpoint, keys)
@@ -217,45 +216,16 @@ func validateEndpoint(v, what string) (string, error) {
 // user and within maxAuthSize; permissions wider than 0600 only warn.
 // Anything other than an API-key login is rejected rather than guessed
 // at (design 02 §8.1).
-func ReadAPIKey(path string) (key string, warnings []string, err error) {
-	fi, err := os.Lstat(path)
+func ReadAPIKey(path string, input ...*hostinput.Reader) (key string, warnings []string, err error) {
+	data, mode, err := hostinput.First(input).Read(path, maxAuthSize, hostinput.Credentials)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil, fmt.Errorf("%s not found; log in on the host with `codex login --with-api-key` (ChatGPT/OAuth login is not supported in managed sessions)", path)
 	}
 	if err != nil {
-		return "", nil, fmt.Errorf("cannot stat %s: %v", path, err)
+		return "", nil, err
 	}
-	switch {
-	case fi.Mode()&fs.ModeSymlink != 0:
-		return "", nil, fmt.Errorf("%s is a symlink; refusing to read credentials through it", path)
-	case !fi.Mode().IsRegular():
-		return "", nil, fmt.Errorf("%s is not a regular file", path)
-	case !platform.OwnedByCurrentUser(fi):
-		return "", nil, fmt.Errorf("%s is not owned by the current user", path)
-	case fi.Size() > maxAuthSize:
-		return "", nil, fmt.Errorf("%s is larger than %d bytes; not a supported auth.json", path, maxAuthSize)
-	}
-	if fi.Mode().Perm()&0o077 != 0 {
-		warnings = append(warnings, fmt.Sprintf("%s has mode %04o; restrict it with `chmod 600`", path, fi.Mode().Perm()))
-	}
-
-	// O_NOFOLLOW is not portable through os; re-check identity after open
-	// so a swap between Lstat and Open is detected.
-	f, err := os.Open(path)
-	if err != nil {
-		return "", nil, fmt.Errorf("cannot open %s: %v", path, err)
-	}
-	defer f.Close()
-	ofi, err := f.Stat()
-	if err != nil || !os.SameFile(fi, ofi) {
-		return "", nil, fmt.Errorf("%s changed while being read", path)
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxAuthSize+1))
-	if err != nil {
-		return "", nil, fmt.Errorf("cannot read %s", path)
-	}
-	if len(data) > maxAuthSize {
-		return "", nil, fmt.Errorf("%s is larger than %d bytes; not a supported auth.json", path, maxAuthSize)
+	if mode&0o077 != 0 {
+		warnings = append(warnings, fmt.Sprintf("%s has mode %04o; restrict it with `chmod 600`", path, mode))
 	}
 	key, err = parseAuth(data)
 	if err != nil {
@@ -320,9 +290,9 @@ func isString(v json.RawMessage) bool {
 }
 
 // ReadConfig parses the host config.toml; a missing file means defaults.
-func ReadConfig(configPath string) (map[string]any, error) {
+func ReadConfig(configPath string, input ...*hostinput.Reader) (map[string]any, error) {
 	host := map[string]any{}
-	data, err := os.ReadFile(configPath)
+	data, err := hostinput.ReadFile(hostinput.First(input), configPath, hostinput.MaxConfigSize)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:

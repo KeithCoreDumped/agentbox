@@ -13,6 +13,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/mountspec"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
@@ -241,10 +242,10 @@ var condaHostKeys = map[string]bool{"proxy_servers": true}
 // settings, CA bundle paths and local channels are omitted: they name host
 // resources that do not exist inside the container. Credential-bearing channel
 // URLs are omitted like uv/pip index URLs, so no secret reaches the container.
-func condarc(home string, c *CondaInfo, r *Report) ([]byte, error) {
+func condarc(home string, c *CondaInfo, r *Report, readers ...*hostinput.Reader) ([]byte, error) {
 	var m map[string]any
 	p := filepath.Join(home, ".condarc")
-	b, e := os.ReadFile(p)
+	b, e := hostinput.ReadFile(hostinput.First(readers), p, hostinput.MaxConfigSize)
 	if e != nil && !os.IsNotExist(e) {
 		return nil, fmt.Errorf("read conda config %s: %w", p, e)
 	}

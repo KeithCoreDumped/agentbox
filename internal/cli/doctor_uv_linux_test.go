@@ -11,6 +11,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
 // uv = true without host uv is one error: the workspace grant check reports
@@ -21,12 +22,19 @@ func TestDoctorReportsMissingHostUVOnce(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	noHostTools(t)
-	root := t.TempDir()
+	root, err := workspace.Canonicalize(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Doctor only reports uv grants for containers of registered workspaces.
+	if _, err := workspace.Manage(root, "default"); err != nil {
+		t.Fatal(err)
+	}
 	dockerDir := t.TempDir()
 	stub := `#!/bin/sh
 case "$1" in
   ps) printf 'cid123\n' ;;
-  inspect) printf '%s\n' '[{"Id":"cid123","Name":"/agentbox-x","State":{"Status":"exited"},"Config":{"Labels":{"agentbox.managed":"true","agentbox.uv":"true","agentbox.workspace":"` + root + `","agentbox.profile":"default"}}}]' ;;
+  inspect) printf '%s\n' '[{"Id":"cid123","Name":"/agentbox-x","State":{"Status":"exited"},"Config":{"Labels":{"agentbox.managed":"true","agentbox.uv":"true","agentbox.workspace-id":"` + workspace.ID(root, "default") + `","agentbox.workspace":"` + root + `","agentbox.profile":"default"}}}]' ;;
 esac
 `
 	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(scopedFixture(stub)), 0o755); err != nil {

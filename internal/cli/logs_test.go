@@ -88,6 +88,7 @@ func TestLogAdviceConfigSources(t *testing.T) {
 		{"grok-arg-unsupported", "outside the managed workspace"},
 		{"agy-settings-skipped", "--settings"},
 		{"agy-arg-unsupported", "outside the managed workspace"},
+		{"aux-file-skipped", "[[session.files]]"},
 	} {
 		got := logAdvice(logging.Event{Notices: []logging.Notice{{Code: tc.code}}})
 		if !strings.Contains(got, tc.want) {

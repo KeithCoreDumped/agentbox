@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/KeithCoreDumped/agentbox/internal/config"
+	"github.com/KeithCoreDumped/agentbox/internal/testutil"
 )
 
 const testKey = "sk-test-SECRET-value"
@@ -39,7 +40,7 @@ func TestReadAPIKeyAccepts(t *testing.T) {
 		`{"OPENAI_API_KEY":"` + testKey + `","tokens":null,"last_refresh":null}`,
 		`{"auth_mode":"apikey","OPENAI_API_KEY":"` + testKey + `"}`,
 	} {
-		p := filepath.Join(t.TempDir(), "auth.json")
+		p := filepath.Join(testutil.CanonicalTempDir(t), "auth.json")
 		writeFile(t, p, body, 0o600)
 		key, warnings, err := ReadAPIKey(p)
 		if err != nil || key != testKey || len(warnings) != 0 {
@@ -61,7 +62,7 @@ func TestReadAPIKeyRejects(t *testing.T) {
 		"not object":   `["` + testKey + `"]`,
 		"garbage":      `{"OPENAI_API_KEY":"` + testKey,
 	} {
-		p := filepath.Join(t.TempDir(), "auth.json")
+		p := filepath.Join(testutil.CanonicalTempDir(t), "auth.json")
 		writeFile(t, p, body, 0o600)
 		_, _, err := ReadAPIKey(p)
 		if err == nil {
@@ -75,7 +76,7 @@ func TestReadAPIKeyRejects(t *testing.T) {
 }
 
 func TestReadAPIKeyFileChecks(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.CanonicalTempDir(t)
 	real := filepath.Join(dir, "real.json")
 	writeFile(t, real, `{"OPENAI_API_KEY":"`+testKey+`"}`, 0o600)
 
@@ -146,7 +147,7 @@ func endpoint(t *testing.T, src Source, env map[string]string, config string) (s
 	t.Helper()
 	host := map[string]any{}
 	if config != "" {
-		p := filepath.Join(t.TempDir(), "config.toml")
+		p := filepath.Join(testutil.CanonicalTempDir(t), "config.toml")
 		writeFile(t, p, config, 0o600)
 		var err error
 		if host, err = ReadConfig(p); err != nil {
@@ -211,7 +212,7 @@ func TestSelectProviderAuthCommand(t *testing.T) {
 		"model_provider = \"x\"\n[model_providers.x]\nwire_api = \"responses\"\nauth.command = [\"get-token\"]\n",
 		"model_provider = \"x\"\n[model_providers.x]\nwire_api = \"responses\"\n\"auth.command\" = \"get-token\"\n",
 	} {
-		p := filepath.Join(t.TempDir(), "config.toml")
+		p := filepath.Join(testutil.CanonicalTempDir(t), "config.toml")
 		writeFile(t, p, cfg, 0o600)
 		host, err := ReadConfig(p)
 		if err != nil {
@@ -238,7 +239,7 @@ func project(t *testing.T, config string) ([]string, error) {
 // select the provider, project onto a fixed endpoint.
 func projectKeys(t *testing.T, config string, keys []string) ([]string, []string, error) {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "config.toml")
+	p := filepath.Join(testutil.CanonicalTempDir(t), "config.toml")
 	if config != "" {
 		writeFile(t, p, config, 0o600)
 	}
@@ -430,7 +431,7 @@ status_line = ["model"]
 }
 
 func TestLoadEndToEnd(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.CanonicalTempDir(t)
 	writeFile(t, filepath.Join(home, "auth.json"), `{"OPENAI_API_KEY":"`+testKey+`"}`, 0o600)
 	writeFile(t, filepath.Join(home, "config.toml"),
 		"model_provider = \"gw\"\n[model_providers.gw]\nbase_url = \"https://host.example/v1\"\nwire_api = \"responses\"\n", 0o600)
@@ -450,7 +451,7 @@ func TestLoadEndToEnd(t *testing.T) {
 // TestLoadEnvSource: the env pair wins wholesale — auth.json is not read
 // (here it would be rejected) and the host endpoint is not used.
 func TestLoadEnvSource(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.CanonicalTempDir(t)
 	writeFile(t, filepath.Join(home, "auth.json"), `{"tokens":{"access_token":"oauth"}}`, 0o600)
 	writeFile(t, filepath.Join(home, "config.toml"),
 		"model_provider = \"gw\"\n[model_providers.gw]\nbase_url = \"https://host.example/v1\"\nwire_api = \"responses\"\n", 0o600)

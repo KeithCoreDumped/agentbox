@@ -1,6 +1,7 @@
 package container
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,7 +64,7 @@ func TestCheckShadowHomeSubpathIsSoft(t *testing.T) {
 	if err != nil || len(cs) != 1 || isUnsafeShadow(cs[0]) || cs[0].Path != "/home/a/secret" {
 		t.Fatalf("HOME subpath with content: conflicts = %+v, %v", cs, err)
 	}
-	if hard, soft := classifyShadow(cs); len(hard) != 0 || len(soft) != 1 {
+	if hard, soft, _ := classifyShadow(cs); len(hard) != 0 || len(soft) != 1 {
 		t.Fatalf("hiding existing files must need confirmation, not refuse: hard %v soft %v", hard, soft)
 	}
 }
@@ -91,7 +92,7 @@ func TestCheckShadowReservedPathsAreUnsafe(t *testing.T) {
 			if !found {
 				t.Fatalf("want unsafe conflict at %s, got %+v", p, cs)
 			}
-			if hard, _ := classifyShadow(cs); len(hard) == 0 {
+			if hard, _, _ := classifyShadow(cs); len(hard) == 0 {
 				t.Fatal("confirmation must not accept an unsafe mount")
 			}
 		})
@@ -196,5 +197,34 @@ func TestPathHasContentInRunsAsRoot(t *testing.T) {
 	}
 	if got := strings.Join(strings.Split(string(data), "\n")[:4], " "); got != "exec --user 0 c1" {
 		t.Fatalf("docker args = %q", got)
+	}
+}
+
+// The content check is best effort: a path that cannot be checked is
+// listed as not checked; the unsafe rules still refuse without it.
+func TestCheckShadowUncheckedIsListedNotRefused(t *testing.T) {
+	old := []LiveMount{
+		{Type: "bind", Source: "/ws", Destination: "/ws"},
+		{Type: "bind", Source: "/run", Destination: paths.GuestRunDir},
+		{Type: "volume", Source: homes.VolumeName, Destination: "/home/a"},
+	}
+	old = append(old, toolMounts("/home/a")...)
+	fail := func(string) (bool, error) { return false, errors.New("boom") }
+	g := grants.Grant{Mounts: []grants.Mount{{Path: "/data", Mode: grants.MountModeRW}}}
+	cs, err := CheckShadow(old, g, "/ws", "/run", "/home/a", fail)
+	if err != nil || len(cs) != 1 || !cs[0].Unchecked || cs[0].Path != "/data" {
+		t.Fatalf("conflicts = %+v, %v", cs, err)
+	}
+	hard, soft, unchecked := classifyShadow(cs)
+	if len(hard) != 0 || len(soft) != 0 || len(unchecked) != 1 || !strings.Contains(unchecked[0], "not checked: boom") {
+		t.Fatalf("hard %v soft %v unchecked %v", hard, soft, unchecked)
+	}
+	g = grants.Grant{Mounts: []grants.Mount{{Path: paths.GuestRunDir + "/x", Mode: grants.MountModeRW}}}
+	cs, err = CheckShadow(old, g, "/ws", "/run", "/home/a", fail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hard, _, _ := classifyShadow(cs); len(hard) == 0 {
+		t.Fatalf("unsafe mount accepted without a content check: %+v", cs)
 	}
 }

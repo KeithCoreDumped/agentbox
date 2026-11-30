@@ -28,6 +28,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -36,6 +37,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/release"
@@ -285,8 +287,6 @@ os.chmod('/etc/host.conf', 0o600)
 os.mkdir('/opt/abx/emptydir')
 os.mkfifo('/opt/abx/fifo')
 os.setxattr('/opt/abx/new.txt', 'user.abx', b'v1')
-os.mknod('/opt/abx/chardev', 0o600 | stat.S_IFCHR, os.makedev(1, 3))
-os.mknod('/opt/abx/blkdev', 0o600 | stat.S_IFBLK, os.makedev(7, 0))
 with open('/opt/abx/sparse', 'wb') as f:
     f.truncate(64 << 20); f.seek(32 << 20); f.write(b'middle')
 p = '/opt/abx/long'
@@ -448,7 +448,9 @@ func (e *e2eEnv) agentbox() (root string) {
 		e.t.Setenv(k, dir)
 	}
 	oldRefresh, oldPrepare := refreshRunTools, prepareStartTools
-	refreshRunTools = func(Info, bool) (map[string]tools.Entry, pkgcfg.Report, error) { return nil, pkgcfg.Report{}, nil }
+	refreshRunTools = func(Info, bool, ...*hostinput.Reader) (map[string]tools.Entry, pkgcfg.Report, error) {
+		return nil, pkgcfg.Report{}, nil
+	}
 	prepareStartTools = func(*Info, string) error { return nil }
 	e.t.Cleanup(func() { refreshRunTools, prepareStartTools = oldRefresh, oldPrepare })
 	root = filepath.Join(e.tmp, "ws")
@@ -755,7 +757,9 @@ func TestE2EChildApplyGrant(t *testing.T) {
 		t.Skip("child helper")
 	}
 	dockerBin = "docker"
-	refreshRunTools = func(Info, bool) (map[string]tools.Entry, pkgcfg.Report, error) { return nil, pkgcfg.Report{}, nil }
+	refreshRunTools = func(Info, bool, ...*hostinput.Reader) (map[string]tools.Entry, pkgcfg.Report, error) {
+		return nil, pkgcfg.Report{}, nil
+	}
 	prepareStartTools = func(*Info, string) error { return nil }
 	_, _ = ApplyGrant(root, "default", os.Getenv("ABX_E2E_IMAGE"), Options{Yes: true}, io.Discard)
 }
@@ -1051,4 +1055,190 @@ with open('/opt/saved-large', 'wb') as f:
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("temporary directory after replacement: %v", err)
 	}
+}
+
+// tmpListing prints /tmp entries with type, mode, owner, content hash and
+// link target.
+const tmpListing = `
+import hashlib, os, stat
+for d, dirs, files in os.walk('/tmp'):
+    dirs.sort()
+    for n in sorted(dirs + files):
+        p = os.path.join(d, n)
+        s = os.lstat(p)
+        rec = [p, oct(s.st_mode), str(s.st_uid), str(s.st_gid)]
+        if stat.S_ISREG(s.st_mode):
+            rec.append(hashlib.sha256(open(p, 'rb').read()).hexdigest())
+        elif stat.S_ISLNK(s.st_mode):
+            rec.append('-> ' + os.readlink(p))
+        print(' '.join(rec))
+`
+
+// Plan 261129-host-input-trust §2.8: Docker cannot start a stopped
+// container whose bind source is gone, so grant apply dropping that source
+// keeps /tmp in the commit; the new container has the same /tmp.
+func TestE2EMissingBindSourceKeepsTmpInCommit(t *testing.T) {
+	e := e2eSetup(t)
+	root := e.agentbox()
+	mount := e.mountDir("gone")
+	e.grant(root, mount)
+	c, created, err := Ensure(root, "default", e.image, io.Discard)
+	if err != nil || !created {
+		t.Fatalf("creating workspace: %v", err)
+	}
+	e.py(c.ID, `
+import os
+os.mkdir('/tmp/saved')
+p = '/tmp/saved/file'
+open(p, 'wb').write(b'payload')
+os.chown(p, 1234, 2345)
+os.chmod(p, 0o640)
+os.symlink('/opt', '/tmp/saved/sym')
+os.mkfifo('/tmp/saved/fifo')
+`)
+	before := e.py(c.ID, tmpListing)
+	if !strings.Contains(before, "/tmp/saved/file") {
+		t.Fatalf("fixture /tmp:\n%s", before)
+	}
+	if err := Stop(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(mount); err != nil {
+		t.Fatal(err)
+	}
+	e.waitStartRefused(c.ID, mount)
+	e.grant(root)
+	var out strings.Builder
+	res, err := ApplyGrant(root, "default", e.image, Options{Yes: true}, &out)
+	if err != nil {
+		t.Fatalf("grant apply: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "unknown  (container cannot start; saved with other changes)") || strings.Contains(out.String(), "exporting /tmp") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+	got := e.only(root)
+	if got.ID == c.ID || !res.Replaced || got.Running() {
+		t.Fatalf("new container %s replaced=%v state=%s", got.ID, res.Replaced, got.State)
+	}
+	for _, m := range got.HostMounts {
+		if m.Source == mount {
+			t.Fatalf("new container still mounts %s", mount)
+		}
+	}
+	base, err := imageRootFS(e.image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.requireBasePlusOne(got.Image, base)
+	if err := rawStart(got.ID); err != nil {
+		t.Fatal(err)
+	}
+	// On Linux the dropped mount point lies under /tmp. The old listing saw
+	// the mounted source; the commit keeps the empty mount point directory
+	// Docker created, owned by root, as it does for mount points elsewhere.
+	after := e.py(got.ID, tmpListing)
+	if strings.HasPrefix(mount, "/tmp/") {
+		if out := e.py(got.ID, "import os, sys\nsys.stdout.write(str(os.listdir("+strconv.Quote(mount)+")))"); out != "[]" {
+			t.Fatalf("dropped mount point %s in the new container: %s", mount, out)
+		}
+	}
+	if b, a := withoutPath(before, mount), withoutPath(after, mount); a != b {
+		t.Fatalf("/tmp differs:\n%s", manifestDiff(b, a))
+	}
+	probe := e.run("snapshot-probe", got.Image)
+	e.docker("exec", probe, "test", "-f", "/tmp/saved/file")
+	if _, err := os.Lstat(mount); !os.IsNotExist(err) {
+		t.Fatalf("missing source was created: %v", err)
+	}
+}
+
+// Plan 261129-host-input-trust acceptance 24: dropping a missing bind source
+// and adding a new mount in one grant apply succeeds; the content check
+// cannot start the old container and lists the new mount as not checked.
+func TestE2EMissingBindSourceAddsMount(t *testing.T) {
+	e := e2eSetup(t)
+	root := e.agentbox()
+	gone := e.mountDir("gone")
+	added := e.mountDir("added")
+	e.grant(root, gone)
+	c, created, err := Ensure(root, "default", e.image, io.Discard)
+	if err != nil || !created {
+		t.Fatalf("creating workspace: %v", err)
+	}
+	if err := Stop(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	e.waitStartRefused(c.ID, gone)
+	e.grant(root, added)
+	var prompts []Prompt
+	res, err := ApplyGrant(root, "default", e.image, Options{Confirm: func(p Prompt) (bool, error) {
+		prompts = append(prompts, p)
+		return true, nil
+	}}, io.Discard)
+	if err != nil {
+		t.Fatalf("grant apply: %v", err)
+	}
+	if len(prompts) != 2 || prompts[0].Kind != "shadow" ||
+		!strings.Contains(prompts[0].Text(), "because it cannot be started") ||
+		!strings.Contains(prompts[0].Text(), added+" (old - -> new "+added+"): not checked") {
+		t.Fatalf("prompts %+v", prompts)
+	}
+	got := e.only(root)
+	if !res.Replaced || got.ID == c.ID {
+		t.Fatalf("new container %s replaced=%v", got.ID, res.Replaced)
+	}
+	hasAdded := false
+	for _, m := range got.HostMounts {
+		if m.Source == gone {
+			t.Fatalf("new container still mounts %s", gone)
+		}
+		hasAdded = hasAdded || m.Source == added
+	}
+	if !hasAdded {
+		t.Fatalf("new container does not mount %s: %+v", added, got.HostMounts)
+	}
+	if err := rawStart(got.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// waitStartRefused waits until Docker refuses to start the stopped
+// container id because src is gone. OrbStack can still start it for a few
+// seconds after the source is deleted; such a start is stopped again. Some
+// daemons recreate a missing source, so it is removed after each attempt.
+func (e *e2eEnv) waitStartRefused(id, src string) {
+	e.t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		_, err := runDocker("start", id)
+		if rmErr := os.RemoveAll(src); rmErr != nil {
+			e.t.Fatal(rmErr)
+		}
+		if err != nil {
+			return
+		}
+		if err := Stop(id); err != nil {
+			e.t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			e.t.Fatalf("Docker still starts %s without %s", id, src)
+		}
+		time.Sleep(2 * time.Second)
+	}
+}
+
+// withoutPath drops the tmpListing records of p and everything below it.
+func withoutPath(listing, p string) string {
+	var keep []string
+	for _, line := range strings.Split(listing, "\n") {
+		name, _, _ := strings.Cut(line, " ")
+		if name == p || strings.HasPrefix(name, p+"/") {
+			continue
+		}
+		keep = append(keep, line)
+	}
+	return strings.Join(keep, "\n")
 }

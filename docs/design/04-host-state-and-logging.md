@@ -252,7 +252,7 @@ agentbox logs --proxy [-f]       proxy sidecar 与 keeper 日志,不与上述选
 
 环境状态 schema 从 1 升到 2，新增已应用 helper 协议、每代协议，以及操作固定目标镜像 ID。`upgrade` 在维护锁下先把 schema 1 原文备份到 `.schema1.backup`，再原子写入当前 schema；这个迁移不依赖镜像。schema 3 只在 operation 中新增可选的 `snapshotToken`，schema 2 文件直接读取、不需迁移，下一次保存时写为 schema 3；此后旧 CLI 按“状态 schema 新于 CLI”拒绝写入。fresh install 之前的格式与旧共享 HOME 不迁移；状态 schema 或 helper 协议新于 CLI 时拒绝写入和会话，不提供降级迁移。revision 不参与 helper 兼容判定。
 
-`upgrade` 自动拉取所需镜像，固定本地镜像 ID 与发布 manifest。同一 epoch 的组件和 helper 迁移在原容器内完成，保留容器 ID，镜像新增文件也由迁移交付；grant 或宿主派生资源（CUDA 路径、uv Python 目录、conda prefix、设备 gid、用户 uid）引起的创建参数变化由 `grant apply` 保存可写层后换容器。跨 epoch 与 unversioned 切换到发布环境时，`upgrade` 用新镜像创建容器，不合并旧可写层，执行前列出影响并询问 `Continue? [y/N]`；新挂载遮蔽已有文件时列出路径并询问 `Continue? [y/N]`，迁移会覆盖用户安装的较新组件时列出组件并询问 `Replace? [y/N]`；非交互时须 `--yes`，否则退出 2。hostname 不单独触发换容器。
+`upgrade` 自动拉取所需镜像，固定本地镜像 ID 与发布 manifest。同一 epoch 的组件和 helper 迁移在原容器内完成，保留容器 ID，镜像新增文件也由迁移交付；grant 或宿主派生资源（CUDA 路径、uv Python 目录、conda prefix、设备 gid、用户 uid）引起的创建参数变化由 `grant apply` 保存可写层后换容器。跨 epoch 与 unversioned 切换到发布环境时，`upgrade` 用新镜像创建容器，不合并旧可写层，执行前列出影响并询问 `Continue? [y/N]`；新挂载遮蔽已有文件时列出路径并询问 `Continue? [y/N]`（尽力而为，无法检查的路径列为 `not checked`），迁移会覆盖用户安装的较新组件时列出组件并询问 `Replace? [y/N]`；非交互时须 `--yes`，否则退出 2。hostname 不单独触发换容器。
 
 `reset` 用当前镜像和当前 grant 新建容器，丢弃可写层，经 y/N 确认（容器已不存在时不确认）；HOME、workspace 与 grant 保留。`grant apply`、`upgrade`、`reset` 成功后都删除旧容器和不再被引用的旧快照，不保留旧代，不提供 rollback 或 prune；失败时保留旧容器和 journal，重跑同一命令续做，旧容器在新容器就绪前保持原有运行状态。快照打 tag `agentbox-snapshot:<id12>`。任一 workspace 的状态文件无法读取时，无法判定的快照保留，status/doctor 报告数量和原因。snapshot 维护在 `docker commit` 之前生成 token 写入 operation 并保存，提交时附加 label `io.agentbox.operation=<token>`；commit 中崩溃后续做时，若 operation 尚无快照 ID，只接管 workspace 与 token 都匹配的镜像并跳过再次 commit。
 
@@ -265,6 +265,8 @@ agentbox logs --proxy [-f]       proxy sidecar 与 keeper 日志,不与上述选
 5. 替换完成后删除临时目录，旧容器原先停止的新容器也停止。
 
 containerd image store（`docker info` 的 driver-type 为 `io.containerd.snapshotter.v1`）直接生成附带基础层的归档，只做一轮 save；其他存储保留被拒后附带基础层重试。只有基础层另写未压缩副本，上层直接以已解压的归档作为内容来源。各阶段输出开始提示，数据阶段每 30 秒输出已处理字节数与速率。
+
+已停止的旧容器因 bind 源缺失无法启动（`checkBindSources`）、且全部缺失的源都不在新容器的计划挂载中（本次替换去掉它们，如 grant 删除的挂载、已不存在的 CUDA Toolkit）时退回为 `/tmp` 随 commit 保存：规划确认时在 operation 中记录 `tmpInCommit`（`tmpToken` 照常生成，空 token 仍只表示旧版 CLI 的 journal）；确认前不启动容器，`/tmp` 显示为 `unknown (container cannot start; saved with other changes)`，其他变更取 `SizeRw` 全量，临时空间按 `/tmp` 为 0 估算，不足仍在确认前退出；执行时跳过 helper 交付、导出、清空与导入，直接 commit 已停止的旧容器，压平保留 `/tmp`，新容器的 `/tmp` 来自快照层。代价是 `/tmp` 经 commit、save、压平、load 全程，耗时与 v2.9.0 之前相同。被去掉的挂载点若位于 `/tmp` 下，新容器保留 Docker 当初创建的空挂载点目录（root 属主），与 `/tmp` 之外的挂载点随 commit 保留一致；正常转移路径不导出挂载点，不会留下它。缺失的源仍在计划挂载中（`upgrade`、grant 未删除该挂载）或其他原因无法启动时维持原有报错，在确认前退出；运行中的容器不受影响。续做时 operation 未标记 `tmpInCommit`、尚未记录归档也未开始清空，而旧容器此时满足上述条件时，同样改为 `tmpInCommit` 并保存（丢弃未完成的归档）；已记录归档或已开始清空的按上述流程处理，不切换。退回路径失败时旧容器的 `/tmp` 未改动，回滚不导回，只删除新容器并保持旧容器停止。旧版 CLI 忽略 `tmpInCommit`，续做会在启动旧容器时失败，须用当前 CLI 完成。同一替换加入新挂载时，遮挡内容检查因旧容器无法启动而无法完成，新挂载以 `not checked` 列入遮挡确认，不阻止替换（遮挡检查为尽力而为，见 02 `grant apply`）。
 
 失败、SIGINT 或 SIGTERM 时，`/tmp` 已清空而新容器尚未接受则把 tar 导回旧容器的 `/tmp`，恢复运行状态，删除新容器与临时目录；导回失败时保留 tar，错误给出路径与重跑命令。SIGKILL 后重跑同一命令按 operation 续做：先等待 Docker 结束被中断的 commit（旧容器解除暂停），再导回或复用已有归档与 commit。已导入新容器的按原流程续做接受与清理。旧版 CLI 留下的尚未进入 creating 的替换 journal（旧容器未改动，中间镜像仍含 `/tmp`，固定的目标镜像可能是较低的 helper 协议）不续做：规划时忽略该 journal，以配置的镜像重新规划并照常确认；确认后先删除它的中间镜像、清除 journal，再按上述流程执行。已进入 creating 的旧 journal 只能续做，固定镜像的 helper 协议低于 CLI 时拒绝，提示用启动它的 CLI 版本完成后再重跑。跨 epoch 重放不保留 `/tmp`。
 

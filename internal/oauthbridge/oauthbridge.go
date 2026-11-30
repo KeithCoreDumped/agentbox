@@ -9,7 +9,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -17,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/rundir"
@@ -39,6 +39,7 @@ var ErrNotFound = errors.New("oauth credential not found")
 
 // Spec describes where to locate and how to decode a host OAuth credential.
 type Spec struct {
+	Input         *hostinput.Reader
 	Service       string
 	Account       string
 	FilePath      string
@@ -148,7 +149,7 @@ func Read(spec Spec) (Result, error) {
 	}
 
 	if spec.FilePath != "" {
-		res, err := readFile(spec.FilePath, maxSize)
+		res, err := readFile(spec.FilePath, maxSize, spec.Input)
 		if err == nil {
 			return res, nil
 		}
@@ -262,48 +263,23 @@ func decodeKeyringValue(raw []byte, prefix string, maxSize int64, location strin
 	return out, nil
 }
 
-func readFile(rawPath string, maxSize int64) (Result, error) {
+func readFile(rawPath string, maxSize int64, input *hostinput.Reader) (Result, error) {
 	path, err := expandPath(rawPath)
 	if err != nil {
 		return Result{}, fmt.Errorf("%s: %v", SourceFile, err)
 	}
 	loc := fmt.Sprintf("%s (%s)", SourceFile, path)
 
-	fi, err := os.Lstat(path)
+	data, mode, err := input.Credential(path, maxSize, false, ownedByUser)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Result{}, fmt.Errorf("%s: %w", loc, ErrNotFound)
 	}
 	if err != nil {
-		return Result{}, fmt.Errorf("%s: cannot stat file: %v", loc, err)
+		return Result{}, fmt.Errorf("%s: %w", loc, err)
 	}
-	if err := validateFileInfo(fi, path, maxSize); err != nil {
-		return Result{}, fmt.Errorf("%s: %v", loc, err)
-	}
-
 	var warnings []string
-	if fi.Mode().Perm()&0o077 != 0 {
-		warnings = append(warnings, fmt.Sprintf("%s has mode %04o; restrict it with `chmod 600`", path, fi.Mode().Perm()))
-	}
-
-	// O_NOFOLLOW is not portable through os; re-check identity after open
-	// so a swap between Lstat and Open is detected.
-	f, err := os.Open(path)
-	if err != nil {
-		return Result{}, fmt.Errorf("%s: cannot open file: %v", loc, err)
-	}
-	defer f.Close()
-
-	ofi, err := f.Stat()
-	if err != nil || !os.SameFile(fi, ofi) {
-		return Result{}, fmt.Errorf("%s: file changed while being read", loc)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
-	if err != nil {
-		return Result{}, fmt.Errorf("%s: cannot read file", loc)
-	}
-	if int64(len(data)) > maxSize {
-		return Result{}, fmt.Errorf("%s: file is larger than %d bytes", loc, maxSize)
+	if mode&0o077 != 0 {
+		warnings = append(warnings, fmt.Sprintf("%s has mode %04o; restrict it with `chmod 600`", path, mode))
 	}
 
 	return Result{
@@ -314,22 +290,6 @@ func readFile(rawPath string, maxSize int64) (Result, error) {
 	}, nil
 }
 
-func validateFileInfo(fi fs.FileInfo, path string, maxSize int64) error {
-	switch {
-	case fi.Mode()&fs.ModeSymlink != 0:
-		return fmt.Errorf("%s is a symlink; refusing to read credentials through it", path)
-	case !fi.Mode().IsRegular():
-		return fmt.Errorf("%s is not a regular file", path)
-	case !ownedByUser(fi):
-		return fmt.Errorf("%s is not owned by the current user", path)
-	case fi.Size() > maxSize:
-		return fmt.Errorf("%s is larger than %d bytes", path, maxSize)
-	}
-	return nil
-}
-
-// Probe checks whether a credential described by spec is present without
-// reading any secret values. Intended for diagnostic commands such as doctor.
 func Probe(spec Spec) ProbeResult {
 	maxSize := spec.maxSize()
 	var res ProbeResult
@@ -391,21 +351,18 @@ func Probe(spec Spec) ProbeResult {
 			return res
 		}
 		loc := fmt.Sprintf("%s (%s)", SourceFile, path)
-		fi, err := os.Lstat(path)
+		_, mode, err := spec.Input.Credential(path, maxSize, true, ownedByUser)
 		if errors.Is(err, fs.ErrNotExist) {
 			return res
 		}
 		if err != nil {
-			res.FileError = fmt.Sprintf("%s: cannot stat file: %v", loc, err)
-			return res
-		}
-		if err := validateFileInfo(fi, path, maxSize); err != nil {
 			res.FileError = fmt.Sprintf("%s: %v", loc, err)
 			return res
 		}
-		if fi.Mode().Perm()&0o077 != 0 {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("%s has mode %04o; restrict it with `chmod 600`", path, fi.Mode().Perm()))
+		if mode&0o077 != 0 {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("%s has mode %04o; restrict it with `chmod 600`", path, mode))
 		}
+
 		res.Found = true
 		res.Source = SourceFile
 		res.Location = loc

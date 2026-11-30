@@ -85,6 +85,9 @@ func cmdManage(args []string, stdout, stderr io.Writer) int {
 	if abs, err := workspace.AbsClean(target); err == nil && abs != canonical {
 		fmt.Fprintf(stderr, "Agentbox: using canonical path %s\n", canonical)
 	}
+	if sensitive := grants.SensitiveHomeDir(canonical, home); sensitive != "" {
+		fmt.Fprintf(stderr, "Agentbox: warning: workspace %s is in sensitive host directory %s and is writable by its container\n", canonical, sensitive)
+	}
 	if !created {
 		// A newly registered path keeps its journal for the session,
 		// `agentbox exec` or "create now" below to resume or report.

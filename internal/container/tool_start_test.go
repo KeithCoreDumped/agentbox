@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
@@ -34,7 +35,7 @@ func TestStartPreparesToolsOutsideProvisioningLock(t *testing.T) {
 		return nil
 	}
 	var offline []bool
-	refreshRunTools = func(_ Info, o bool) (map[string]tools.Entry, pkgcfg.Report, error) {
+	refreshRunTools = func(_ Info, o bool, _ ...*hostinput.Reader) (map[string]tools.Entry, pkgcfg.Report, error) {
 		offline = append(offline, o)
 		return nil, pkgcfg.Report{}, nil
 	}

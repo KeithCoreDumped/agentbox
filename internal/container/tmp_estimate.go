@@ -13,17 +13,29 @@ import (
 	"syscall"
 
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
+	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"golang.org/x/sys/unix"
 )
 
 type ReplacementEstimate struct {
 	Tmp, Other, Snapshot, Space, Free int64
+	// TmpUnknown marks a stopped container that cannot start: /tmp is not
+	// measured and is saved with the other changes (Tmp = 0, Other =
+	// SizeRw).
+	TmpUnknown bool
 }
 
 func (e ReplacementEstimate) Items() []string {
+	tmp := fmt.Sprintf("%-24s %s  (moved to the new container)", "/tmp", transferSize(e.Tmp))
+	switch {
+	case e.TmpUnknown && e.Tmp == 0:
+		tmp = fmt.Sprintf("%-24s unknown  (container cannot start; saved with other changes)", "/tmp")
+	case e.TmpUnknown:
+		tmp = fmt.Sprintf("%-24s %s + unknown  (moved to the new containers; unknown where a container cannot start and /tmp is saved with other changes)", "/tmp", transferSize(e.Tmp))
+	}
 	return []string{
-		fmt.Sprintf("%-24s %s  (moved to the new container)", "/tmp", transferSize(e.Tmp)),
+		tmp,
 		fmt.Sprintf("%-24s %s", "other changes", transferSize(e.Other)),
 		fmt.Sprintf("%-24s %s  (re-read by docker save)", "existing snapshot layer", transferSize(e.Snapshot)),
 		fmt.Sprintf("%-24s %s  (free: %s)", "temporary host space", transferSize(e.Space), transferSize(e.Free)),
@@ -32,32 +44,17 @@ func (e ReplacementEstimate) Items() []string {
 
 var estimateReplacement = measureReplacement
 
-func measureReplacement(c Info, base string) (ReplacementEstimate, error) {
-	var e ReplacementEstimate
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-	if err := startTmpSource(c); err != nil {
-		return e, err
-	}
-	cmd := exec.CommandContext(ctx, dockerBin, "exec", "-u", "0", c.ID, "du", "-x", "-s", "-B1", "--apparent-size", "/tmp")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		err = dockerError(err, string(out))
-	}
-	if !c.Running() {
-		_, stopErr := runDocker("stop", c.ID)
-		err = errors.Join(err, stopErr)
-	}
-	if err != nil || ctx.Err() != nil {
-		return e, errors.Join(err, ctx.Err())
-	}
-	size := strings.Fields(string(out))
-	if len(size) != 2 || size[1] != "/tmp" {
-		return e, fmt.Errorf("unexpected /tmp size report: %q", out)
-	}
-	e.Tmp, err = parseDockerBytes([]byte(size[0]))
-	if err != nil {
-		return e, err
+// measureReplacement measures what saving c's changes moves. With
+// tmpInCommit the stopped container cannot start: /tmp stays unmeasured
+// inside the writable layer, which is saved in full.
+func measureReplacement(c Info, base string, tmpInCommit bool) (ReplacementEstimate, error) {
+	e := ReplacementEstimate{TmpUnknown: tmpInCommit}
+	if !tmpInCommit {
+		tmp, err := measureTmp(c)
+		if err != nil {
+			return e, err
+		}
+		e.Tmp = tmp
 	}
 	writable, err := runDocker("container", "inspect", "--size", "--format", "{{.SizeRw}}", c.ID)
 	if err != nil {
@@ -103,6 +100,33 @@ func measureReplacement(c Info, base string) (ReplacementEstimate, error) {
 	return e, nil
 }
 
+// measureTmp reports the apparent size of c's /tmp, starting a stopped
+// container for the measurement and stopping it again.
+func measureTmp(c Info) (int64, error) {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if err := startTmpSource(c); err != nil {
+		return 0, err
+	}
+	cmd := exec.CommandContext(ctx, dockerBin, "exec", "-u", "0", c.ID, "du", "-x", "-s", "-B1", "--apparent-size", "/tmp")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		err = dockerError(err, string(out))
+	}
+	if !c.Running() {
+		_, stopErr := runDocker("stop", c.ID)
+		err = errors.Join(err, stopErr)
+	}
+	if err != nil || ctx.Err() != nil {
+		return 0, errors.Join(err, ctx.Err())
+	}
+	size := strings.Fields(string(out))
+	if len(size) != 2 || size[1] != "/tmp" {
+		return 0, fmt.Errorf("unexpected /tmp size report: %q", out)
+	}
+	return parseDockerBytes([]byte(size[0]))
+}
+
 func replacementFreeSpace() (int64, error) {
 	dir := filepath.Join(paths.StateDir(), "tmp")
 	for {
@@ -116,7 +140,11 @@ func replacementFreeSpace() (int64, error) {
 	}
 }
 
-func addReplacementPrompt(p *Plan, c Info, st *envstate.File) error {
+// addReplacementPrompt adds the save-container confirmation for replacing
+// c with a container created from g. It decides whether /tmp is kept in
+// the commit (tmpCommitFallback) and records that in p for beginReplace.
+func addReplacementPrompt(p *Plan, c Info, st *envstate.File, root string, g grants.Grant) error {
+	p.tmpInCommit = tmpCommitFallback(root, c, g, nextCandidateRunDir(c.WorkspaceID(), c, st))
 	base := ""
 	if st != nil {
 		base = st.BaseImageDigest
@@ -124,7 +152,7 @@ func addReplacementPrompt(p *Plan, c Info, st *envstate.File) error {
 			base = st.BaseImage
 		}
 	}
-	e, err := estimateReplacement(c, base)
+	e, err := estimateReplacement(c, base, p.tmpInCommit)
 	if err != nil {
 		return fmt.Errorf("estimating replacement of %s: %w", c.Name, err)
 	}

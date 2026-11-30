@@ -217,6 +217,7 @@ func maintainAll(command, verb string, yes bool, opts container.Options, stdout,
 	for _, p := range prompts {
 		if e := p.Estimate; e != nil {
 			estimate.Tmp += e.Tmp
+			estimate.TmpUnknown = estimate.TmpUnknown || e.TmpUnknown
 			estimate.Other += e.Other
 			estimate.Snapshot += e.Snapshot
 			estimate.Space = max(estimate.Space, e.Space)

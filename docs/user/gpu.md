@@ -62,7 +62,7 @@ Agentbox 不检查 Toolkit 与驱动、torch 或项目依赖的版本兼容性�
 
 * 宿主切换默认版本、新装或删除 Toolkit 后，`status` 与 `doctor` 提示 `agentbox grant apply`，保存可写层后换容器，按宿主当前默认重新挂载。较早创建、没有该 label 的 GPU 容器在宿主有 Toolkit 时同样提示；这类容器换容器后获得挂载与环境，但仍缺少镜像文件，见下文。
 * 宿主在同一目录内原地升级补丁版本时挂载立即反映新文件，不提示换容器；正在进行的编译可能读到新旧混杂的文件。
-* label 记录的目录被删除后容器无法启动，managed 调用前报错，运行 `agentbox grant apply` 换容器；若换容器时需要启动旧容器检查挂载遮蔽而启动失败，先恢复该目录，或用 `agentbox reset .` 放弃可写层。
+* label 记录的目录被删除后容器无法启动，managed 调用前报错，运行 `agentbox grant apply` 换容器。旧容器不会被启动，`/tmp` 随其他改动一起保存；同时加入的新挂载因无法检查遮挡，会标为 `not checked` 列出并确认。
 * `status --details` 与 `doctor` 显示挂载的 Toolkit 路径与 `nvcc --version`、宿主当前默认及两者是否一致。
 
 ## 驱动变化与诊断

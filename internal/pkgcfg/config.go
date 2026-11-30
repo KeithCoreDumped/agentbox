@@ -16,9 +16,11 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"github.com/BurntSushi/toml"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 )
 
 type Options struct {
+	Input      *hostinput.Reader
 	Home, GOOS string
 	UVCacheDir string
 	UVLinkMode string
@@ -50,7 +52,7 @@ func configDirs() []string {
 
 // UVSources returns the first existing system file followed by the user file.
 // uv uses only the first system configuration; XDG takes priority over /etc.
-func UVSources(home string) []string {
+func UVSources(home string, readers ...*hostinput.Reader) []string {
 	var out []string
 	candidates := []string{}
 	for _, d := range configDirs() {
@@ -58,7 +60,7 @@ func UVSources(home string) []string {
 	}
 	candidates = append(candidates, "/etc/uv/uv.toml")
 	for _, p := range candidates {
-		if _, e := os.Stat(p); e == nil {
+		if err := hostinput.First(readers).Check(p, hostinput.MaxConfigSize); !os.IsNotExist(err) {
 			out = append(out, p)
 			break
 		}
@@ -102,19 +104,19 @@ func MergeUV(low, high map[string]any) map[string]any {
 }
 
 // HostUV reads the merged host settings before host-only keys are filtered.
-func HostUV(home string) (map[string]any, error) {
+func HostUV(home string, readers ...*hostinput.Reader) (map[string]any, error) {
 	if home == "" {
 		home, _ = os.UserHomeDir()
 	}
-	m, _, err := loadUV(UVSources(home))
+	m, _, err := loadUV(UVSources(home, readers...), readers...)
 	return m, err
 }
 
-func loadUV(paths []string) (map[string]any, []string, error) {
+func loadUV(paths []string, readers ...*hostinput.Reader) (map[string]any, []string, error) {
 	out := map[string]any{}
 	var used []string
 	for _, p := range paths {
-		b, e := os.ReadFile(p)
+		b, e := hostinput.ReadFile(hostinput.First(readers), p, hostinput.MaxConfigSize)
 		if os.IsNotExist(e) {
 			continue
 		}
@@ -236,7 +238,7 @@ func filterUV(m map[string]any, prefix string, r *Report) {
 	}
 }
 
-func PipSources(home string) []string {
+func PipSources(home string, readers ...*hostinput.Reader) []string {
 	if os.Getenv("PIP_CONFIG_FILE") == os.DevNull {
 		return nil
 	}
@@ -246,8 +248,7 @@ func PipSources(home string) []string {
 	}
 	out = append(out, "/etc/pip.conf")
 	custom := os.Getenv("PIP_CONFIG_FILE")
-	_, customErr := os.Stat(custom)
-	if custom == "" || customErr != nil {
+	if custom == "" || hostinput.First(readers).Check(custom, hostinput.MaxConfigSize) != nil {
 		out = append(out, filepath.Join(home, ".pip", "pip.conf"), filepath.Join(configHome(home), "pip", "pip.conf"))
 	}
 	if custom != "" {
@@ -289,10 +290,10 @@ func parseINI(b []byte) (map[string]map[string]string, error) {
 	}
 	return out, scan.Err()
 }
-func generatePip(paths []string, r *Report) ([]byte, error) {
+func generatePip(paths []string, r *Report, readers ...*hostinput.Reader) ([]byte, error) {
 	merged := map[string]map[string]string{}
 	for _, p := range paths {
-		b, e := os.ReadFile(p)
+		b, e := hostinput.ReadFile(hostinput.First(readers), p, hostinput.MaxConfigSize)
 		if os.IsNotExist(e) {
 			continue
 		}
@@ -372,7 +373,7 @@ func Inspect(opts Options) Report {
 	if opts.Home == "" {
 		opts.Home, _ = os.UserHomeDir()
 	}
-	uv, used, e := loadUV(UVSources(opts.Home))
+	uv, used, e := loadUV(UVSources(opts.Home, opts.Input), opts.Input)
 	r.UVSources = used
 	if e != nil {
 		r.Errors = append(r.Errors, e.Error())
@@ -385,11 +386,11 @@ func Inspect(opts Options) Report {
 			uv["link-mode"] = opts.UVLinkMode
 		}
 	}
-	if _, e = generatePip(PipSources(opts.Home), &r); e != nil {
+	if _, e = generatePip(PipSources(opts.Home, opts.Input), &r, opts.Input); e != nil {
 		r.Errors = append(r.Errors, e.Error())
 	}
 	if opts.Conda != nil {
-		if _, e = condarc(opts.Home, opts.Conda, &r); e != nil {
+		if _, e = condarc(opts.Home, opts.Conda, &r, opts.Input); e != nil {
 			r.Errors = append(r.Errors, e.Error())
 		}
 		r.Conda = opts.Conda
@@ -467,7 +468,7 @@ func Refresh(runDir string, opts Options) (Report, error) {
 		}
 		return r, nil
 	}
-	uv, used, e := loadUV(UVSources(opts.Home))
+	uv, used, e := loadUV(UVSources(opts.Home, opts.Input), opts.Input)
 	r.UVSources = used
 	if e != nil {
 		var own bytes.Buffer
@@ -508,7 +509,7 @@ func Refresh(runDir string, opts Options) (Report, error) {
 	if e := enforceUVCache(root, filepath.Join(dir, "uv.toml"), opts.UVCacheDir, opts.UVLinkMode, &r); e != nil {
 		return r, e
 	}
-	if pip, e := generatePip(PipSources(opts.Home), &r); e != nil {
+	if pip, e := generatePip(PipSources(opts.Home, opts.Input), &r, opts.Input); e != nil {
 		if e = r.sourceError(root, e, filepath.Join(dir, "pip.conf"), nil); e != nil {
 			return r, e
 		}
@@ -526,7 +527,7 @@ func Refresh(runDir string, opts Options) (Report, error) {
 	if e = opts.Conda.Check(); e != nil {
 		return r, e
 	}
-	if b, e := condarc(opts.Home, opts.Conda, &r); e != nil {
+	if b, e := condarc(opts.Home, opts.Conda, &r, opts.Input); e != nil {
 		own, ye := condarcYAML(opts.Home, opts.Conda, map[string]any{})
 		if ye != nil {
 			return r, ye

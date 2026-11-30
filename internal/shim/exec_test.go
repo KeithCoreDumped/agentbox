@@ -18,6 +18,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/oauthbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
@@ -44,7 +45,7 @@ func TestHelperProcess(t *testing.T) {
 	if os.Getenv("AGENTBOX_TEST_NO_HOST_TOOL") == "" {
 		hostTool = func(name string) string { return "/fixture/host/" + name }
 	}
-	refreshManagedRuntime = func(_ container.Info) (map[string]tools.Entry, pkgcfg.Report, error) {
+	refreshManagedRuntime = func(_ container.Info, _ ...*hostinput.Reader) (map[string]tools.Entry, pkgcfg.Report, error) {
 		out := map[string]tools.Entry{}
 		for _, name := range tools.Names {
 			out[name] = tools.Entry{Source: tools.Source{Name: name, Version: "1.0.0", Executables: map[string]string{name: name}}, Directory: "fixture"}
@@ -53,11 +54,11 @@ func TestHelperProcess(t *testing.T) {
 	}
 	switch os.Getenv("AGENTBOX_TEST_AGY_OAUTH") {
 	case "missing":
-		agyLoadOAuth = func(_ string) (oauthbridge.Result, error) {
+		agyLoadOAuth = func(_ string, _ ...*hostinput.Reader) (oauthbridge.Result, error) {
 			return oauthbridge.Result{}, fmt.Errorf("cannot load agy OAuth credential (%w); sign in on the host with `agy` or set GEMINI_API_KEY", oauthbridge.ErrNotFound)
 		}
 	case "valid":
-		agyLoadOAuth = func(_ string) (oauthbridge.Result, error) {
+		agyLoadOAuth = func(_ string, _ ...*hostinput.Reader) (oauthbridge.Result, error) {
 			return oauthbridge.Result{
 				Source:   oauthbridge.SourceKeychain,
 				Location: "oauth-keychain (gemini/antigravity)",
@@ -86,7 +87,7 @@ type helperEnv struct {
 // to self (same-file guard), and a real dir with an executable script.
 func setupHelper(t *testing.T, script string) helperEnv {
 	t.Helper()
-	tmp := t.TempDir()
+	tmp := testutil.CanonicalTempDir(t)
 	home := filepath.Join(tmp, "home")
 	shimDir := filepath.Join(home, ".local", "lib", "agentbox", "bin")
 	rogue := filepath.Join(tmp, "rogue")
@@ -272,7 +273,7 @@ func TestVersionProbeIgnoresDaemonError(t *testing.T) {
 }
 
 func TestPassthroughCommandNotFound(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := testutil.CanonicalTempDir(t)
 	h := helperEnv{
 		home:    filepath.Join(tmp, "home"),
 		shimDir: filepath.Join(tmp, "shim"),
@@ -519,7 +520,7 @@ func TestManagedCodexBridge(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := setupHelper(t, fakeCLI)
 			ws, _, _, _, stubDir := setupManaged(t, &h)
-			codexHome := t.TempDir()
+			codexHome := testutil.CanonicalTempDir(t)
 			if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(tc.auth), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -597,7 +598,7 @@ func TestManagedCodexBridgeFailsBeforeStart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := setupHelper(t, fakeCLI)
 			ws, _, _, _, stubDir := setupManaged(t, &h)
-			env := append([]string{"AGENTBOX_TEST_ROLE=codex", "CODEX_HOME=" + t.TempDir()}, tc.env...)
+			env := append([]string{"AGENTBOX_TEST_ROLE=codex", "CODEX_HOME=" + testutil.CanonicalTempDir(t)}, tc.env...)
 			stdout, stderr, code := h.runCwd(t, ws, []string{"codex", "app-server"}, env...)
 			if code != 95 || stdout != "" || !strings.Contains(stderr, tc.want) {
 				t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
@@ -1120,7 +1121,7 @@ func TestManagedPermissionAsk(t *testing.T) {
 		}
 	}
 
-	codexHome := t.TempDir()
+	codexHome := testutil.CanonicalTempDir(t)
 	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"OPENAI_API_KEY":"sk-x"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

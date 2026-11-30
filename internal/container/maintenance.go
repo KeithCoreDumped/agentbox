@@ -103,7 +103,7 @@ func ApplyGrant(root, profile, imageTag string, opts Options, progress io.Writer
 		if st == nil {
 			st = stateFromContainer(*c, imageTag)
 		}
-		if err := beginReplace(root, profile, id, *c, st, replaceSpec{kind: envstate.OpReplace, command: "grant apply", image: plan.image}); err != nil {
+		if err := beginReplace(root, profile, id, *c, st, replaceSpec{kind: envstate.OpReplace, command: "grant apply", image: plan.image, tmpInCommit: plan.tmpInCommit}); err != nil {
 			return nil, err
 		}
 	} else {
@@ -199,7 +199,7 @@ func planApplyLocked(root, profile, id, imageTag string) (*Plan, grants.Grant, e
 	if len(plan.Actions) == 0 || plan.Actions[len(plan.Actions)-1] == staleApplyAction {
 		return plan, g, nil
 	}
-	if err := addReplacementPrompt(plan, *c, st); err != nil {
+	if err := addReplacementPrompt(plan, *c, st, root, g); err != nil {
 		return nil, g, err
 	}
 	if sp, err := shadowPrompt(*c, g, root); err != nil {

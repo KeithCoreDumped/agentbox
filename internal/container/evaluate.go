@@ -3,6 +3,7 @@ package container
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -332,6 +333,9 @@ func mountMode(mode string) string {
 // groups, and the planned mount set (including the recorded conda, CUDA
 // and uv Python mounts).
 func createDrift(root string, c *Info, g grants.Grant, cu string, cuErr error) bool {
+	if c.CapDrop != nil && !slices.Contains(*c.CapDrop, "MKNOD") && !slices.Contains(*c.CapDrop, "CAP_MKNOD") {
+		return true
+	}
 	if actual := c.GPUState(); actual != GPUUnknown && actual != ExpectedGPU(g.GPU) {
 		return true
 	}

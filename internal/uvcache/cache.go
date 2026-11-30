@@ -12,6 +12,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/mountspec"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
@@ -41,7 +42,7 @@ func MountSpec() string {
 // read-only inside the container and cannot silently become a private cache.
 func EnsureRoot() error { return os.MkdirAll(filepath.Join(paths.UVCacheMountDir(), "merged"), 0o700) }
 
-func resolveLower() (State, error) {
+func resolveLower(readers ...*hostinput.Reader) (State, error) {
 	var s State
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -49,7 +50,7 @@ func resolveLower() (State, error) {
 	}
 	lower := os.Getenv("UV_CACHE_DIR")
 	if lower == "" {
-		cfg, err := pkgcfg.HostUV(home)
+		cfg, err := pkgcfg.HostUV(home, readers...)
 		if err != nil {
 			return s, err
 		}

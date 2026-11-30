@@ -83,6 +83,7 @@ type Plan struct {
 	staleJournal   *envstate.Operation // discarded before executing
 	notCreated     bool
 	busy           bool         // planned while sessions held the workspace
+	tmpInCommit    bool         // the replacement keeps /tmp in the commit (tmp_commit.go)
 	replay         *replay.Plan // cross-epoch system changes to replay
 }
 
@@ -263,7 +264,7 @@ func planUpgradeLocked(root, profile, id, imageTag string) (*Plan, error) {
 	if c.LegacyLayout() || !c.SplitRun() {
 		plan.migrate = true
 		plan.restoreStopped = !c.Running()
-		if err := addReplacementPrompt(plan, *c, st); err != nil {
+		if err := addReplacementPrompt(plan, *c, st, root, g); err != nil {
 			return nil, err
 		}
 		plan.Actions = append(plan.Actions, fmt.Sprintf("move to the container name %s and save container changes as base + 1 layer", workspace.ContainerName(root, profile)))
@@ -508,7 +509,7 @@ func executeUpgrade(root, profile, id string, plan *Plan, yes bool, progress io.
 	}
 	if plan.migrate {
 		fmt.Fprintf(progress, "agentbox: moving %s to the current container layout\n", c.Name)
-		if err := beginReplace(root, profile, id, *c, st, replaceSpec{kind: envstate.OpReplace, command: "upgrade", image: plan.image}); err != nil {
+		if err := beginReplace(root, profile, id, *c, st, replaceSpec{kind: envstate.OpReplace, command: "upgrade", image: plan.image, tmpInCommit: plan.tmpInCommit}); err != nil {
 			return nil, err
 		}
 		c, err = resumeReplace(root, profile, id, st, g, yes, progress)

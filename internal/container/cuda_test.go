@@ -324,10 +324,36 @@ func TestCUDAMissingSourceBlocksSessions(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(filepath.Dir(dockerBin), "fail-start-"+old.ID), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	toolkit := host
 	host = ""
-	c, err := applyGrant(root)
-	if err != nil || c.Labels[LabelCUDA] != "" || c.SnapshotImage() == "" {
-		t.Fatalf("rebuild after missing Toolkit: %v %+v", err, c)
+	// The Toolkit is gone, so the new container mounts none: grant apply
+	// keeps /tmp in the commit of the stopped container instead of starting
+	// it (plan 261129-host-input-trust §2.8).
+	statBindSource = os.Stat
+	flattened := checkFlattenKeepsTmp(t, workspace.ID(root, "default"))
+	log := recordTmpTransfer(t)
+	clearCalls(t)
+	var out strings.Builder
+	res, err := ApplyGrant(root, "default", "img:tag", Options{Yes: true}, &out)
+	if err != nil {
+		t.Fatalf("grant apply with missing Toolkit: %v", err)
+	}
+	if !strings.Contains(out.String(), "unknown  (container cannot start; saved with other changes)") {
+		t.Fatalf("--yes output lacks the /tmp estimate:\n%s", out.String())
+	}
+	calls := readCalls(t)
+	if strings.Contains(calls, "start "+old.ID) || *flattened != 1 || !strings.Contains(calls, "exclude-tmp=false") {
+		t.Fatalf("old container started or /tmp excluded (flatten %d):\n%s", *flattened, calls)
+	}
+	if len(log.staged) != 0 || len(log.actions) != 0 {
+		t.Fatalf("/tmp transfer ran: %+v", log)
+	}
+	c := res.Container
+	if c == nil || c.ID == old.ID || c.Labels[LabelCUDA] != "" || c.SnapshotImage() == "" || c.Running() || hasBindSource(c, toolkit) {
+		t.Fatalf("rebuild after missing Toolkit: %+v", c)
+	}
+	if _, err := os.Lstat(toolkit); !os.IsNotExist(err) {
+		t.Fatalf("missing Toolkit was created: %v", err)
 	}
 	if a := Evaluate(root, "default", "img:tag"); a.Blocked {
 		t.Fatalf("still blocked: %+v", a.Findings)

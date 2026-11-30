@@ -151,6 +151,31 @@ func stubRemoval(t *testing.T) *[]string {
 	return &calls
 }
 
+func TestSensitiveHomeWorkspaceWarnings(t *testing.T) {
+	home := testutil.CanonicalTempDir(t)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	newUnitDocker(t)
+	defer prompt.SetNonInteractiveForTest()()
+
+	root := filepath.Join(home, ".config")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	const warning = "is in sensitive host directory ~/.config and is writable by its container"
+	if code := Run([]string{"manage", root}, &out, &errb); code != 0 || !strings.Contains(errb.String(), warning) {
+		t.Fatalf("manage exit %d, stderr %q", code, errb.String())
+	}
+	out.Reset()
+	d := doctor{out: &out}
+	d.workspaceGrants(config.Config{}, false, home)
+	if !strings.Contains(out.String(), warning) || d.warnN != 1 || d.failed {
+		t.Fatalf("doctor warnings = %d, failed = %v, output %q", d.warnN, d.failed, out.String())
+	}
+}
+
 func TestManageDefersCreationAndAsksOnTerminal(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())

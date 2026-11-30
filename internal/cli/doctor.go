@@ -28,6 +28,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/grokbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
@@ -56,6 +57,7 @@ var doctorProbeAgyOAuth = agybridge.ProbeOAuth
 // doctor accumulates check results; any failure sets the exit code.
 // Output is grouped under section headings; empty sections are omitted.
 type doctor struct {
+	input       *hostinput.Reader
 	out         io.Writer
 	color       bool
 	failed      bool
@@ -174,7 +176,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	}
 	cfg, cfgErr := config.Load()
 	configuredFiles := cfg.Session.Files
-	d := &doctor{out: stdout, color: shouldColor(stdout)}
+	d := &doctor{input: container.HostInput(), out: stdout, color: shouldColor(stdout)}
 
 	// A corrupt config.toml must not silently degrade to defaults —
 	// doctor exists precisely to surface a broken environment.
@@ -415,7 +417,7 @@ func (d *doctor) codexBridge(cfg config.Config) {
 
 	home := codexbridge.Home(os.Getenv)
 	configPath := filepath.Join(home, "config.toml")
-	host, err := codexbridge.ReadConfig(configPath)
+	host, err := codexbridge.ReadConfig(configPath, d.input)
 	if err != nil {
 		d.fail("codex config: %v", err)
 		return
@@ -437,7 +439,7 @@ func (d *doctor) codexBridge(cfg config.Config) {
 		if _, statErr := os.Lstat(authPath); os.IsNotExist(statErr) {
 			d.warn("%s not found; managed Codex sessions need `codex login --with-api-key` on the host, or both %s and %s set",
 				authPath, codexbridge.BaseURLEnv, codexbridge.APIKeyEnv)
-		} else if _, warnings, err := codexbridge.ReadAPIKey(authPath); err != nil {
+		} else if _, warnings, err := codexbridge.ReadAPIKey(authPath, d.input); err != nil {
 			d.fail("codex auth: %v", err)
 		} else {
 			for _, w := range warnings {
@@ -463,11 +465,11 @@ func (d *doctor) codexBridge(cfg config.Config) {
 // projection is simply empty.
 func (d *doctor) claudeSettings(cfg config.Config) {
 	path := claudebridge.SettingsPath(os.Getenv)
-	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+	if err := d.input.Check(path, hostinput.MaxConfigSize); errors.Is(err, fs.ErrNotExist) {
 		d.ok("host Claude settings %s absent; nothing to project", path)
 		return
 	}
-	proj, warnings, err := claudebridge.Project(path, cfg.Session.ClaudeSettings.Keys)
+	proj, warnings, err := claudebridge.Project(path, cfg.Session.ClaudeSettings.Keys, d.input)
 	if err != nil {
 		d.fail("claude settings: %v", err)
 		return
@@ -498,11 +500,11 @@ func (d *doctor) grokBridge(cfg config.Config) {
 	}
 
 	path := grokbridge.ConfigPath(os.Getenv)
-	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+	if err := d.input.Check(path, hostinput.MaxConfigSize); errors.Is(err, fs.ErrNotExist) {
 		d.ok("host Grok config %s absent; generated auth block only", path)
 		return
 	}
-	host, err := grokbridge.ReadConfig(path)
+	host, err := grokbridge.ReadConfig(path, d.input)
 	if err != nil {
 		d.fail("grok config: %v", err)
 		return
@@ -532,7 +534,7 @@ func (d *doctor) agyBridge(cfg config.Config) {
 				agybridge.APIKeyEnv, agybridge.APIKeyEnv)
 		}
 	default:
-		res := doctorProbeAgyOAuth(home)
+		res := doctorProbeAgyOAuth(home, d.input)
 		if res.KeyringError != "" {
 			d.warn("agy keyring: %s", res.KeyringError)
 		}
@@ -566,12 +568,12 @@ func (d *doctor) agyBridge(cfg config.Config) {
 	}
 
 	settingsPath := agybridge.HostSettingsPath(home)
-	_, statErr := os.Stat(settingsPath)
+	statErr := d.input.Check(settingsPath, hostinput.MaxConfigSize)
 	absent := errors.Is(statErr, fs.ErrNotExist)
 	if absent {
 		d.ok("host Agy settings %s absent (empty projection)", settingsPath)
 	}
-	proj, warnings, err := agybridge.Project(settingsPath, cfg.Session.AgySettings.Keys)
+	proj, warnings, err := agybridge.Project(settingsPath, cfg.Session.AgySettings.Keys, d.input)
 	if err != nil {
 		d.fail("agy settings: %v", err)
 	} else {
@@ -658,7 +660,7 @@ func (d *doctor) checkAuxFile(f config.AuxFile, integration string) bool {
 		d.fail("%s: %v", label, err)
 		return false
 	}
-	fi, err := os.Stat(host)
+	err = d.input.Check(host, auxfiles.MaxFileSize)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		switch {
@@ -670,18 +672,12 @@ func (d *doctor) checkAuxFile(f config.AuxFile, integration string) bool {
 			d.fail("required auxiliary file %s not found", label)
 		}
 	case err != nil:
-		d.fail("cannot stat %s: %v", label, err)
-	case !fi.Mode().IsRegular():
-		d.fail("%s is not a regular file", label)
-	case fi.Size() > auxfiles.MaxFileSize:
-		d.fail("%s is larger than %d bytes", label, auxfiles.MaxFileSize)
-	default:
-		fh, err := os.Open(host)
-		if err != nil {
-			d.fail("cannot open %s: %v", label, err)
-			return false
+		if f.Optional || integration != "" {
+			d.warn("%s: %v", label, err)
+		} else {
+			d.fail("%s: %v", label, err)
 		}
-		fh.Close()
+	default:
 		d.ok("%s -> ~/%s will be snapshotted into sessions", label, f.Guest)
 		return true
 	}
@@ -777,6 +773,9 @@ func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool, hostHome 
 		e := entries[root]
 		if hostHome != "" && workspace.Covers(root, hostHome) {
 			d.fail("workspace %s covers host HOME %s", root, hostHome)
+		}
+		if sensitive := grants.SensitiveHomeDir(root, hostHome); sensitive != "" {
+			d.warn("workspace %s is in sensitive host directory %s and is writable by its container", root, sensitive)
 		}
 		path := grants.FilePath(root, e.Profile)
 		_, statErr := os.Stat(path)
@@ -1054,7 +1053,7 @@ func (d *doctor) toolLayer(cfg config.Config) {
 	for _, c := range infos {
 		if c.Labels[uvcache.Label] == "true" {
 			if uvState == nil {
-				s := uvcache.Status()
+				s := uvcache.Status(d.input)
 				uvState = &s
 			}
 			s := *uvState
@@ -1158,7 +1157,7 @@ func (d *doctor) toolLayer(cfg config.Config) {
 	}
 	// Source diagnostics are read-only; never regenerate container files from doctor.
 	// Sessions keep the previously generated file for a source listed in Errors.
-	opts := pkgcfg.Options{Conda: conda}
+	opts := pkgcfg.Options{Conda: conda, Input: d.input}
 	if uvState != nil {
 		opts.UVCacheDir = uvcache.GuestMerged
 		opts.UVLinkMode = "hardlink"

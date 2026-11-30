@@ -20,6 +20,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
@@ -518,3 +519,29 @@ func Digest(g Grant) string {
 // EmptyDigest is Digest of an empty grant — also the value used when a
 // container has no agentbox.grants-digest label (design 02 §15.4).
 func EmptyDigest() string { return Digest(Grant{}) }
+
+// ConfiguredWritableMounts reads declared writable sources without requiring
+// the mount sources to exist or discovering host package-manager binaries.
+func ConfiguredWritableMounts(root, profile string, input *hostinput.Reader) ([]string, error) {
+	data, err := hostinput.ReadFile(input, FilePath(root, profile), hostinput.MaxConfigSize)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := decode(data, root)
+	if err != nil {
+		return nil, err
+	}
+	var mounts []string
+	for _, mount := range cfg.Mounts {
+		if mount.Mode == MountModeRW {
+			if !filepath.IsAbs(mount.Path) || filepath.Clean(mount.Path) != mount.Path {
+				return nil, errors.New("invalid writable grant path")
+			}
+			mounts = append(mounts, mount.Path)
+		}
+	}
+	return mounts, nil
+}

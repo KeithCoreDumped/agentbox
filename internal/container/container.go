@@ -31,6 +31,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/linkagent"
 	"github.com/KeithCoreDumped/agentbox/internal/metadata"
 	"github.com/KeithCoreDumped/agentbox/internal/mountspec"
@@ -139,6 +140,7 @@ type Info struct {
 	Hostname          string
 	User              *string
 	Init              *bool
+	CapDrop           *[]string
 	Env               []string
 	DeviceRequests    *[]DeviceRequest
 	Devices           *[]inspectDevice
@@ -413,6 +415,7 @@ type inspectHostConfig struct {
 	IpcMode        string
 	DeviceRequests []DeviceRequest  `json:"DeviceRequests"`
 	Init           *bool            `json:"Init"`
+	CapDrop        json.RawMessage  `json:"CapDrop"`
 	Devices        *[]inspectDevice `json:"Devices"`
 	GroupAdd       []string         `json:"GroupAdd"`
 	Mounts         []inspectMount   `json:"Mounts"`
@@ -497,6 +500,13 @@ func decodeContainerInspect(out []byte) ([]Info, error) {
 		for name, n := range c.NetworkSettings.Networks {
 			networks[name] = n.NetworkID
 		}
+		var capDrop *[]string
+		if len(c.HostConfig.CapDrop) != 0 {
+			capDrop = new([]string)
+			if err := json.Unmarshal(c.HostConfig.CapDrop, capDrop); err != nil {
+				return nil, fmt.Errorf("reading Docker CapDrop: %w", err)
+			}
+		}
 		infos = append(infos, Info{
 			ShmSize: shm, IpcMode: c.HostConfig.IpcMode, DeviceRequests: requests, StartedAt: c.State.StartedAt, Created: c.Created, Networks: networks,
 			ID:       c.ID,
@@ -505,7 +515,7 @@ func decodeContainerInspect(out []byte) ([]Info, error) {
 			Image:    c.Config.Image,
 			State:    c.State.Status,
 			Hostname: c.Config.Hostname,
-			User:     c.Config.User, Init: c.HostConfig.Init, Env: c.Config.Env, Devices: c.HostConfig.Devices, GroupAdd: c.HostConfig.GroupAdd,
+			User:     c.Config.User, Init: c.HostConfig.Init, CapDrop: capDrop, Env: c.Config.Env, Devices: c.HostConfig.Devices, GroupAdd: c.HostConfig.GroupAdd,
 			Labels:            labels,
 			UVCacheMountValid: validUVBind(c.HostConfig.Mounts),
 			HostMounts:        hostMounts(c.HostConfig.Mounts, c.HostConfig.Binds),
@@ -670,7 +680,7 @@ func EnsureHeld(root, profile, imageTag string, progress io.Writer) (*Info, bool
 
 // EnsureHeldRegister registers a session while still holding the provisioning
 // lock. Driver recovery cannot stop a container between ensure and registration.
-func EnsureHeldRegister(root, profile, imageTag string, progress io.Writer, register func(*Info) error) (*Info, bool, error) {
+func EnsureHeldRegister(root, profile, imageTag string, progress io.Writer, register func(*Info) error, input ...*hostinput.Reader) (*Info, bool, error) {
 	if profile == "" {
 		profile = workspace.DefaultProfile
 	}
@@ -683,7 +693,7 @@ func EnsureHeldRegister(root, profile, imageTag string, progress io.Writer, regi
 		return nil, false, err
 	}
 	defer unlock()
-	c, created, err := ensureLocked(root, profile, id, imageTag, progress)
+	c, created, err := ensureLocked(root, profile, id, imageTag, progress, input...)
 	if err == nil && register != nil {
 		err = register(c)
 	}
@@ -702,7 +712,7 @@ func prepareBeforeStart(id, imageTag string) error {
 	return prepareStartTools(c, imageTag)
 }
 
-func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info, bool, error) {
+func ensureLocked(root, profile, id, imageTag string, progress io.Writer, input ...*hostinput.Reader) (*Info, bool, error) {
 	st, err := envstate.Load(id)
 	if err != nil {
 		var old *envstate.OldFormatError
@@ -737,7 +747,7 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 			if err := recoverGPUDriver(c, progress); err != nil {
 				return nil, false, err
 			}
-			if err := startContainer(*c, progress); err != nil {
+			if err := startContainer(*c, progress, input...); err != nil {
 				return nil, false, err
 			}
 			startReaper(*c, progress)
@@ -758,7 +768,7 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 			return nil, false, err
 		}
 		fmt.Fprintf(progress, "agentbox: starting container %s\n", c.Name)
-		if err := startContainer(*c, progress); err != nil {
+		if err := startContainer(*c, progress, input...); err != nil {
 			return nil, false, err
 		}
 		c.State = "running"
@@ -768,13 +778,13 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer) (*Info
 		return c, false, nil
 	}
 
-	return createWithProgress(root, profile, id, imageTag, st, progress)
+	return createWithProgress(root, profile, id, imageTag, st, progress, input...)
 }
 
 // createWithProgress creates the first container and reports each step
 // on progress (stderr; stdout belongs to the CLI), plan
 // 261102-cli-workspace-unit §3.2.
-func createWithProgress(root, profile, id, imageTag string, st *envstate.File, progress io.Writer) (*Info, bool, error) {
+func createWithProgress(root, profile, id, imageTag string, st *envstate.File, progress io.Writer, input ...*hostinput.Reader) (*Info, bool, error) {
 	started := time.Now()
 	g, err := prepareCreate(root, profile, imageTag, progress)
 	if err != nil {
@@ -782,7 +792,7 @@ func createWithProgress(root, profile, id, imageTag string, st *envstate.File, p
 	}
 	fmt.Fprintf(progress, "agentbox: creating container %s for %s\n", workspace.ContainerName(root, profile), root)
 	fmt.Fprintf(progress, "agentbox: applying grant %s\n", grantLine(root, profile, g))
-	c, created, err := createFirst(root, profile, id, imageTag, g, st, progress)
+	c, created, err := createFirst(root, profile, id, imageTag, g, st, progress, input...)
 	if err == nil {
 		fmt.Fprintf(progress, "agentbox: container ready (%s)\n", time.Since(started).Round(time.Second))
 	}
@@ -841,6 +851,7 @@ func CheckWorkspaceGrant(root, profile string, c *Info) (grants.Grant, error) {
 }
 
 type createOpts struct {
+	input          *hostinput.Reader
 	ProxyTopology  string
 	Name           string
 	Hostname       string
@@ -868,14 +879,14 @@ type createOpts struct {
 	UVPython string
 }
 
-func createFirst(root, profile, id, imageTag string, g grants.Grant, st *envstate.File, progress io.Writer) (*Info, bool, error) {
+func createFirst(root, profile, id, imageTag string, g grants.Grant, st *envstate.File, progress io.Writer, input ...*hostinput.Reader) (*Info, bool, error) {
 	if st == nil {
 		st = &envstate.File{Generations: map[string]envstate.Generation{}}
 	}
 	if op, err := existingOperation(st, envstate.OpCreate); err != nil {
 		return nil, false, err
 	} else if op != nil {
-		return resumeCreate(root, profile, id, imageTag, g, st, progress)
+		return resumeCreate(root, profile, id, imageTag, g, st, progress, input...)
 	}
 	ver := ImageVersion(imageTag)
 	gen := st.AllocateGeneration()
@@ -893,10 +904,10 @@ func createFirst(root, profile, id, imageTag string, g grants.Grant, st *envstat
 	if err := envstate.Save(id, st); err != nil {
 		return nil, false, err
 	}
-	return resumeCreate(root, profile, id, imageTag, g, st, progress)
+	return resumeCreate(root, profile, id, imageTag, g, st, progress, input...)
 }
 
-func resumeCreate(root, profile, id, imageTag string, g grants.Grant, st *envstate.File, progress io.Writer) (*Info, bool, error) {
+func resumeCreate(root, profile, id, imageTag string, g grants.Grant, st *envstate.File, progress io.Writer, input ...*hostinput.Reader) (*Info, bool, error) {
 	op := st.Operation
 	ver := ImageVersion(imageTag)
 	if op.TargetEpoch != 0 || op.TargetRevision != 0 {
@@ -924,6 +935,7 @@ func resumeCreate(root, profile, id, imageTag string, g grants.Grant, st *envsta
 	if err != nil {
 		return nil, false, failMaintenance(id, st, nil, false, err)
 	}
+	o.input = hostinput.First(input)
 	c, err := ensureCandidate(st, o, progress)
 	if err != nil {
 		return nil, false, failMaintenance(id, st, nil, false, err)
@@ -1068,7 +1080,7 @@ func finishGeneration(o createOpts, progress io.Writer) (*Info, error) {
 	if err := validateCandidate(c, o); err != nil {
 		return nil, discardShmCandidate(c, err)
 	}
-	if err := startContainer(c, progress); err != nil {
+	if err := startContainer(c, progress, o.input); err != nil {
 		if cleanup := Remove(c.ID); cleanup != nil {
 			return nil, fmt.Errorf("%w; removing failed candidate: %v", err, cleanup)
 		}
@@ -1408,7 +1420,7 @@ func createArgs(o createOpts) ([]string, error) {
 	if digest == "" {
 		digest = o.Digest
 	}
-	args := []string{"create", "--name", o.Name, "--init"}
+	args := []string{"create", "--name", o.Name, "--init", "--cap-drop", "MKNOD"}
 	if size := o.Grant.EffectiveShmSize(); size != 0 {
 		args = append(args, fmt.Sprintf("--shm-size=%d", size))
 	}
@@ -1946,16 +1958,28 @@ var statBindSource = os.Stat
 // so the container would start without the granted data. Sources that
 // startContainer recreates itself are skipped.
 func checkBindSources(c Info) error {
+	if missing := missingBindSources(c); len(missing) > 0 {
+		return fmt.Errorf("container %s cannot start: bind mount source %s is missing; restore %s, or remove it from the grant and run `agentbox grant apply`", c.Name, missing[0], missing[0])
+	}
+	return nil
+}
+
+// missingBindSources lists c's bind sources that no longer exist, in mount
+// order, skipping the ones startContainer recreates itself.
+func missingBindSources(c Info) []string {
 	internal := map[string]bool{paths.ToolsDir(): true, paths.EmptyDir(): true, paths.UVCacheMountDir(): true}
+	var missing []string
+	seen := map[string]bool{}
 	for _, m := range c.HostMounts {
-		if m.Type != "bind" || internal[m.Source] {
+		if m.Type != "bind" || internal[m.Source] || seen[m.Source] {
 			continue
 		}
 		if _, err := statBindSource(m.Source); errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("container %s cannot start: bind mount source %s is missing; restore %s, or remove it from the grant and run `agentbox grant apply`", c.Name, m.Source, m.Source)
+			seen[m.Source] = true
+			missing = append(missing, m.Source)
 		}
 	}
-	return nil
+	return missing
 }
 
 func rawStart(nameOrID string) error {

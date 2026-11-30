@@ -23,10 +23,11 @@ import (
 )
 
 type transferStats struct {
-	Entries int64
-	Bytes   int64
-	Sockets int64
-	Mounts  int64
+	Entries        int64
+	Bytes          int64
+	Sockets        int64
+	Mounts         int64
+	SkippedDevices int64
 }
 
 type progressCounter struct{ bytes atomic.Int64 }
@@ -150,7 +151,7 @@ func runTmpHelper(ctx context.Context, c Info, helper, action string, in io.Read
 		return transferStats{}, dockerError(err, stderr.String())
 	}
 	var result transferStats
-	if _, err := fmt.Sscanf(stderr.String(), "tmp entries=%d bytes=%d sockets=%d mounts=%d", &result.Entries, &result.Bytes, &result.Sockets, &result.Mounts); err != nil {
+	if n, err := fmt.Sscanf(stderr.String(), "tmp entries=%d bytes=%d sockets=%d mounts=%d skipped_devices=%d", &result.Entries, &result.Bytes, &result.Sockets, &result.Mounts, &result.SkippedDevices); n < 4 {
 		return result, fmt.Errorf("reading /tmp transfer report: %w", err)
 	}
 	return result, nil
@@ -325,6 +326,9 @@ func importTmpTransfer(ctx context.Context, c Info, op *envstate.Operation, w io
 	if report.Entries != op.TmpEntries || report.Bytes != op.TmpBytes || counter.bytes.Load() != op.TmpSize {
 		return fmt.Errorf("/tmp transfer count mismatch: got %d entries, %d data bytes, %d archive bytes", report.Entries, report.Bytes, counter.bytes.Load())
 	}
+	if report.SkippedDevices > 0 {
+		fmt.Fprintf(w, "agentbox: warning: skipped %d device entries while importing /tmp\n", report.SkippedDevices)
+	}
 	return nil
 }
 
@@ -368,7 +372,9 @@ func restoreTmpSource(ctx context.Context, id string, st *envstate.File, old *In
 	if op.TmpToken == "" || op.TmpImported {
 		return nil
 	}
-	if op.TmpClearing && !op.TmpRestored {
+	// A /tmp kept in the commit never left the source: nothing to import
+	// back (tmpInCommit is false for TmpClearing journals anyway).
+	if op.TmpClearing && !op.TmpRestored && !op.TmpInCommit {
 		if old == nil {
 			return fmt.Errorf("source container is missing")
 		}

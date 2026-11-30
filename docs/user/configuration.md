@@ -30,6 +30,8 @@ optional = true
 
 `host` 使用绝对路径或 `~/` 路径，`guest` 相对于容器 HOME。`optional` 默认是 `false`。已有配置若重复声明相同的内置源和目标，`config check` 会提示该条目在内置项生效的会话中忽略；重复 agy-powerline 文件的条目在其他 CLI 会话中仍会投递。给内置目标指定其他来源会报错。`agentbox doctor` 的 Files 段显示各项状态。
 
+宿主配置可通过相对或绝对符号链接引用 workspace 内的 dotfiles。解析进入容器可写目录后，后续链接也必须留在该目录内，最终文件必须是普通文件。OAuth 文件和 Codex `auth.json` 等文件凭据要求路径中没有符号链接。旧 run 布局请先运行 `agentbox upgrade --all` 迁移。
+
 ## 工具层
 
 容器内的 Claude、Codex、Grok、Antigravity（`agy`）、ccstatusline、uv/uvx、gh 由统一工具层提供，不随镜像固定：

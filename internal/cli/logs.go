@@ -360,6 +360,8 @@ func logAdvice(e logging.Event) string {
 			return "run the invocation outside the managed workspace"
 		case "dropped-proxy":
 			return "run agentbox upgrade for loopback forwarding; proxy workspaces do not forward proxy variables"
+		case "aux-file-skipped":
+			return "run `agentbox doctor`; fix or remove the host file or its [[session.files]] entry"
 		}
 	}
 	return ""

@@ -241,13 +241,14 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return session.ForwardExit(err)
 	}
 	defer unlock()
+	input := container.HostInput()
 	execID := session.NewExecID()
 	var release func()
 	c, _, err := container.EnsureHeldRegister(root, entry.Profile, cfg.Image.Ref(), stderr, func(c *container.Info) error {
 		var err error
 		release, err = session.LockExecAs(c.RunRW(), execID, "exec")
 		return err
-	})
+	}, input)
 	if release != nil {
 		defer release()
 	}
@@ -272,7 +273,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	}
 	// Running containers still need current host tools and Python broker settings.
 	// Match managed CLI invocations before launching the requested command.
-	entries, report, err := refreshExecRuntime(*c)
+	entries, report, err := refreshExecRuntime(*c, input)
 	if errors.Is(err, tools.ErrInterrupted) {
 		fmt.Fprintf(stderr, "Agentbox: tool download interrupted; nothing was published\nhint: %s\n", tools.MirrorHint)
 		return 130

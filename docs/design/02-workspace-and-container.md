@@ -96,6 +96,7 @@ docker ps -a --filter label=agentbox.workspace-id=<id> --format '{{json .}}'
 docker create
   --name <container>
   --init
+  --cap-drop MKNOD
   --hostname <hostname>         第 3 节
   --label ...
   --user <host-uid>:<host-gid>  rootful;rootless 为 0:0
@@ -129,7 +130,7 @@ docker create
 * **`/run/agentbox`**:宿主 run 目录 `~/.local/state/agentbox/run/<id12>/<serial>/` 本身不挂载,label `agentbox.run-layout=2` 标记以下布局。容器可写的放 `rw/`,挂到 `/run/agentbox`(`exec/`、`files/`、`uv-link.sock`);容器只读的放 `ro/`,只读挂到 `/run/agentbox/ro`(`tools/`、`config/`、`tools.json`、`container.json`),挂载点 `rw/ro` 由宿主创建;其余为宿主专用文件,留在根目录(`reaper.lock`、`reaper.sock`、`proxy-forward.json`、`tunnel.log`、`gpu-driver`、`aux-protocol`、`proxy-route`、`resolv.conf`、`grants.json` 等),不进入容器。两部分均为目录挂载,宿主以 rename 原子替换的文件容器立即可见。不是 tmpfs,内容随容器 stop/start 保留;`container.json` 在每次 create 与 start 前由宿主写入。宿主同时在 `rw/` 写入 `tools`、`config`、`tools.json`、`container.json` 指向 `ro/` 的相对软链接,使旧路径 `/run/agentbox/tools/bin`、`/run/agentbox/config/*` 等在容器内继续可用:`agentbox upgrade` 迁入新布局的容器保留旧镜像层中的 `/etc/uv/uv.toml`、`/etc/pip.conf` 与 profile.d,并可能仍运行协议 6 helper。软链接位于容器可写部分,只影响容器自身视图,宿主不跟随;
 * **容器可写部分的宿主访问**:容器可把 `rw/` 内任意条目(`exec/`、`files/`、`files/snapshots`、`exec/<exec-id>.lock` 等)换成指向任意宿主路径的软链接或 FIFO、设备。宿主对 `rw/` 的一切读写、加锁、列目录与删除都经限定在 `rw/` 上的目录句柄(`os.Root`)以相对名进行,任何软链接都不能离开 `rw/`;该句柄只开在 `rw/` 上,不开在 run 目录根上,因此 `rw/exec -> ..` 之类的相对链接也到不了宿主专用文件。会话期发现条目类型不对(软链接,包括指向 `rw/` 内部的;FIFO;设备;该是目录处为文件)时就地修复:只删除条目本身(从不跟随,不递归删除),再重建目录或文件,会话照常进行,不停止容器;容器抢先重新放置时操作仍受句柄限定。修复后仍失败,或该是文件处是真实目录(不删除其内容),会话以 92 失败,原因只给出条目名。容器启动前 `prepareRunDir` 同样修复 `exec/`、`files/`、`files/snapshots`、`ro` 挂载点与兼容软链接;reaper 不修复,遇到非真实目录的 `exec/` 或非普通文件的锁直接跳过;
 * **旧布局**:没有 `agentbox.run-layout` label 的容器把整个 run 目录可写挂到 `/run/agentbox`。宿主对其继续把 `exec/`、`files/`、`tools/`、`config/`、`tools.json`、`container.json` 写在 run 目录根,会话照常运行;此时整个 run 目录都按上一条的容器可写部分对待,根目录的宿主文件(`reaper.lock`、`aux-protocol`、`gpu-driver`、`proxy-route`、`grants.json`、`proxy-forward.json`)同样经句柄读写,不跟随链接、不在 FIFO 上阻塞;代理 workspace 的 `resolv.conf` 由 dockerd 在每次启动时解析为挂载源,因此启动前若它不是普通文件则拒绝启动并提示 `agentbox upgrade`;不为其创建 `reaper.sock`,loopback 代理转发以 92 拒绝并提示 `agentbox upgrade`。`agentbox upgrade` 以新 generation 的 run 目录替换容器,迁入新布局;
-* **容器内 root**:镜像安装 `sudo`,`/etc/sudoers.d/agentbox` 为 `ALL ALL=(ALL:ALL) NOPASSWD: ALL`,默认开启、不提供开关。rootful 主进程是非 root 用户;rootless 主进程已是容器 UID 0,sudo 不增加宿主权限。安全含义见 `00` 第 5 节;
+* **容器内 root**:镜像安装 `sudo`,`/etc/sudoers.d/agentbox` 为 `ALL ALL=(ALL:ALL) NOPASSWD: ALL`,默认开启、不提供开关。rootful 主进程是非 root 用户;rootless 主进程已是容器 UID 0,sudo 不增加宿主权限。workspace 容器丢弃 MKNOD，容器内即使使用 sudo 也无法创建字符或块设备节点。FIFO 和 Docker 注入的设备继续可用。安全含义见 `00` 第 5 节;
 * **passwd 条目**:sudo 要求当前 uid 存在于 `/etc/passwd`。Linux 与 macOS 均在每次 create 后、首个会话前,以 `docker exec -u 0 <container> agentbox-exec --ensure-user <uid> <gid>` 补齐 passwd/group 条目。wrapper 从 create 时固化的 `USER`、`HOME` 读取用户名和 home;gid 已存在时沿用组,否则新增组,但组名被其他 gid 占用时报错;uid 已存在时只有用户名与 home 均匹配才视为幂等,uid 或用户名冲突也报错。wrapper 创建 HOME 并在属主不符时将目录本身改为目标 uid:gid,不递归修改 volume 内容。rootless 的目标为 `0:0`,将宿主用户名的 UID 0 条目插入 passwd 首行,保留原 root 条目,补齐禁用密码的 shadow 条目;按 UID 查询返回宿主名与 HOME,按名查询 root 仍可用。首个 UID 0 条目已是其他名称或 HOME 则拒绝,相同内容幂等。条目位于容器可写层,stop/start 保留,recreate 后重新补齐。任何 ensure-user 失败都删除刚创建的容器并报错;
 * **rootless 限制**:重复 UID 0 会令 `pwck`、`useradd` 等账户工具告警;假定 UID 0 名为 root 或拒绝 root 的工具需自行处理。切换其他 UID 的进程可能在宿主挂载生成 subuid 属主文件,由容器内 root 清理。不递归 chown workspace 或开放全局权限。HOME 初始化和辅助容器也使用 `0:0`;helper 协议升级要求重建镜像。
 * **security-opt**:不设 `--security-opt`,维持 Docker 默认 seccomp 与 AppArmor。容器即隔离边界,不额外创建 user namespace(rootless daemon 自带映射),也不支持嵌套 bwrap。内层沙箱与审批起始默认由第 8.6 节写入各 CLI 配置,不插模式 flag;
@@ -152,6 +153,8 @@ workspace 或 grant 挂载位于宿主 HOME 内时,挂载点嵌套在本 workspa
 删除 HOME(`unmanage` 确认删除或 `--delete-home`)的辅助容器以 root 运行,不跟随 symlink,先删除 `identity.json` 以外的内容,最后删除 `identity.json`;中途失败时条目仍可识别,修复后可重试。`identity.json` 已缺失或无效的条目 Agentbox 不删除,只报告原因并给出手动删除命令。
 
 ## 8. Agent config 与凭据
+
+宿主进程读取要投影到容器的输入时，路径解析进入任一容器可写根后，后续解析始终限于最外层可写根，且只读取普通文件。根集合含已登记的 workspace、当前或仍挂载的可写 grant、容器可写的 run 路径和 uv 共享缓存。旧 run 布局要求先运行 `agentbox upgrade` 迁移。文件凭据另外要求由当前用户拥有，并拒绝路径中的符号链接。
 
 * 容器内 `$HOME` 与宿主 HOME 路径相同,由 **共享 named volume** `agentbox-homes-v1` 中 `homes/<workspace-id>/home` 承载,内容不同于宿主 HOME。Claude 的 `~/.claude`、Codex 的 `~/.codex`、Grok 的 `~/.grok`、Agy 的 `~/.gemini/antigravity-cli` 都落在该 workspace 自己的 HOME 里,重建容器后仍可用,其他 workspace 看不到。宿主配置仍按白名单每次 exec 投影进去;
 * 不 bind mount 宿主 `~/.claude`、`~/.codex`、`~/.grok`、`~/.gemini`、`~/.config`,也不整份复制宿主配置文件;
@@ -266,9 +269,11 @@ optional = true                                  # 默认 false
 
 * `host` 须为绝对路径或 `~` 开头,`guest` 须为相对路径且不得用 `..` 逃逸;不满足即为 Agentbox 配置错误(`04` 第 3.2 节);
 * `optional = false`(默认):宿主文件必须存在且可读,否则会话以退出码 95 失败,错误指出条目与路径;
-* `optional = true`:宿主文件不存在按设计不投递,不提示;存在但不可读时跳过并告警。
+* `optional = true`:宿主文件不存在按设计不投递,不提示;存在但不可读(含宿主输入读取层拒绝)时跳过,记提示 `aux-file-skipped`(`03` 第 6 节),只含声明路径与原因。
 * 内置投递含每次 managed exec 的 `~/.config/ccstatusline/settings.json`，以及仅在 `agy` exec 的 `~/.agy-powerline/statusline.js` 与 `~/.agy-powerline/statusline.config.json`。内置条目均为可选，目标保持 HOME 相对路径。
 * `[[session.files]]` 默认为空，用户条目追加在内置投递之后。同一内置目标和来源的重复条目在该内置条目生效的会话中忽略（agy-powerline 条目在非 `agy` 会话中仍按用户条目投递），目标冲突且来源不同时配置校验失败。
+
+宿主用统一的宿主输入读取层处理附属文件。符号链接可以指向 workspace 内的普通文件，在 workspace 内解析时必须留在同一可写根。
 
 宿主每次 exec 前把文件快照到 `run/<container>/rw/files/snapshots/<exec-id>/`,并写版本化清单 `exec/<exec-id>.files.json`(`version` 为清单格式版本,当前为 7;helper 协议 8 只新增 `/tmp` 转移子命令,清单格式不变)。容器内 `agentbox-exec` 在启动 CLI 前原子复制到 `$HOME/<guest>`。会话结束后清理该次快照,shim 意外退出时由 reaper 清理。`guest` 必须是相对路径且不得用 `..` 逃逸;若 `$HOME` 内的父目录是符号链接,复制与删除会按正常文件系统语义跟随它。
 
@@ -486,7 +491,7 @@ docker exec
 * 容器长期存在,会话退出不删除,idle 时保持 running;
 * workspace 只有三种状态:`not created`(已登记,容器尚未创建)、`stopped`、`running`;登记与容器一体,不存在"已 unmanage 但容器还在"或"已登记但容器被删除"的状态;
 * 暂无自动 GC,用户手动 `agentbox stop`;重启容器用 `agentbox stop` 后任意会话或 `agentbox exec PATH -- true`;
-* `agentbox grant apply [PATH]` 在维护独占锁内保存可写层、用当前 grant/create 参数创建新容器并验证后删除旧容器;只涉及会话级项时不动容器。活动会话时拒绝。新增或改变的挂载会遮蔽已有文件时列出被遮蔽的路径并询问 `Continue? [y/N]`,非交互时须 `--yes`;HOME 内的其他子路径同样按此处理,目标在旧容器中不存在或为空目录时直接通过。保存可写层前列出 `/tmp`、其他改动、已有快照层与所需宿主临时空间并询问 `Continue? [y/N]`;`/tmp` 不进入快照,由 helper 转移到新容器(`04`「统一维护」一节)。替换 HOME、覆盖上述 HOME 保留路径或 `/run/agentbox` 的挂载始终拒绝。创建参数更新本身不推进 revision。hostname 是可延后的显示变化，不单独触发换容器，随下一次必要的换容器应用;
+* `agentbox grant apply [PATH]` 在维护独占锁内保存可写层、用当前 grant/create 参数创建新容器并验证后删除旧容器;只涉及会话级项时不动容器。活动会话时拒绝。新增或改变的挂载会遮蔽已有文件时列出被遮蔽的路径并询问 `Continue? [y/N]`,非交互时须 `--yes`;HOME 内的其他子路径同样按此处理,目标在旧容器中不存在或为空目录时直接通过。内容检查需在旧容器中执行（已停止的容器临时启动），为尽力而为:旧容器无法启动或某路径检查出错时不报错，相应路径以 `not checked` 列入同一确认，被遮住的内容仍保留在可写层中，去掉挂载即可见。保存可写层前列出 `/tmp`、其他改动、已有快照层与所需宿主临时空间并询问 `Continue? [y/N]`;`/tmp` 不进入快照,由 helper 转移到新容器(`04`「统一维护」一节)。替换 HOME、覆盖上述 HOME 保留路径或 `/run/agentbox` 的挂载始终拒绝，这些规则只比较路径，不依赖旧容器。创建参数更新本身不推进 revision。hostname 是可延后的显示变化，不单独触发换容器，随下一次必要的换容器应用;
 * 同一 epoch 的 `agentbox upgrade` 在原容器内迁移,保留 apt 包、`/etc`、`/usr/local`、`/opt`;跨 epoch 的 `upgrade` 从新镜像创建容器,不合并旧可写层,经 y/N 确认。`agentbox reset [PATH]` 用当前镜像和 grant 新建容器并丢弃可写层,经 y/N 确认(容器已不存在时不确认)。三个维护命令成功后都删除旧容器和不再被引用的旧快照,不保留旧代,不提供 rollback;失败时保留旧容器和 journal,重跑同一命令续做;
 * 容器在 Agentbox 之外被删除时,会话以非零退出码失败并提示 `agentbox reset`,status 显示同样的说明,不自动重建(见 04 第 3.3 节);
 * 保留:workspace、grant 挂载源内容、`agentbox-homes-v1` 中该 workspace 的 HOME 子目录(CLI 配置与会话历史)、grant 文件;
@@ -604,7 +609,8 @@ edit it before first use if the agent needs extra mounts or devices
 * `path` 不得含 `:`(`--device` 与旧容器的 `-v` 记录以 `:` 分隔参数),设备同样适用;
 * 源必须存在,且是目录或 regular file;socket、设备节点等其他类型拒绝(设备走 `[[device]]`);
 * macOS 上源须位于 Docker 可共享目录,与 workspace 同一检查;
-* **拒绝的源**:`/`;`$HOME` 本身;`~/.ssh`、`~/.claude`、`~/.codex`、`~/.grok`、`~/.gemini`、`~/.config`、`~/.aws`、`~/.gnupg`、`~/.docker`、`~/.kube` 及其子路径;`/etc`、`/proc`、`/sys`、`/dev`、`/run`、`/var/run`、`/boot` 及其子路径;任意 `docker.sock`;深度不足 2 的路径(`/opt`、`/usr` 等整个顶层目录)。`$HOME` 下的其他子目录允许;
+* **拒绝的源**:`/`;`$HOME` 本身;`~/.ssh`、`~/.claude`、`~/.codex`、`~/.grok`、`~/.gemini`、`~/.config`、`~/.aws`、`~/.gnupg`、`~/.docker`、`~/.kube`、`~/.agy-powerline` 及其子路径;`/etc`、`/proc`、`/sys`、`/dev`、`/run`、`/var/run`、`/boot` 及其子路径;任意 `docker.sock`;深度不足 2 的路径(`/opt`、`/usr` 等整个顶层目录)。`$HOME` 下的其他子目录允许;
+* `manage` 登记上述 HOME 敏感目录或其子路径时，按既有 workspace 规则校验，并在成功登记时提示容器可写。对于已登记的此类 workspace，`doctor` 也会告警。
 * **拒绝的目标关系**:与 workspace root 相同、是其祖先或位于其内;等于宿主 HOME 或为其祖先(位于 HOME 内允许,嵌套在 home volume 之上);与 HOME 内的保留路径相同、是其祖先或位于其内:CLI 状态 `~/.claude`、`~/.claude.json`、`~/.codex`、`~/.grok`、`~/.gemini/antigravity-cli` 与工具更新屏蔽目录 `~/.local/share/claude`、`~/.codex/packages`、`~/.grok/downloads`,因此 `~/.local`、`~/.local/share` 同样拒绝,`config check` 即可报告;与 `/run/agentbox` 互为祖先;与同一文件中其他 `[[mount]]` 互为祖先;
 * 覆盖镜像中已存在的路径(例如 `/usr/local/lib/foo`)不拒绝,由 `doctor` 警告;
 * 默认 `ro`。容器内 root(第 6 节)仍无法写 `ro` 挂载;`rw` 挂载在 Linux rootful Docker 下会被 root 写入 root 属主文件,与 workspace 相同。

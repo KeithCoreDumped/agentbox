@@ -18,10 +18,12 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/oauthbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/proxy"
+	"github.com/KeithCoreDumped/agentbox/internal/testutil"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -32,7 +34,7 @@ import (
 // prints; imageMissing makes `docker image inspect` fail.
 func setupDoctor(t *testing.T, cliVersion, imageReply string, imageMissing bool) {
 	t.Helper()
-	home := t.TempDir()
+	home := testutil.CanonicalTempDir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -52,7 +54,7 @@ func setupDoctor(t *testing.T, cliVersion, imageReply string, imageMissing bool)
 	t.Setenv("https_proxy", "")
 
 	oldProbe := doctorProbeAgyOAuth
-	doctorProbeAgyOAuth = func(string) oauthbridge.ProbeResult { return oauthbridge.ProbeResult{} }
+	doctorProbeAgyOAuth = func(string, ...*hostinput.Reader) oauthbridge.ProbeResult { return oauthbridge.ProbeResult{} }
 	t.Cleanup(func() { doctorProbeAgyOAuth = oldProbe })
 
 	shimDir := filepath.Join(home, ".local", "lib", "agentbox", "bin")
@@ -400,7 +402,7 @@ func TestDoctorCodexBridge(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupDoctor(t, "2.0.5", "2.0.5", false)
-			codexHome := t.TempDir()
+			codexHome := testutil.CanonicalTempDir(t)
 			if tc.auth != "" {
 				authPath := filepath.Join(codexHome, "auth.json")
 				if err := os.WriteFile(authPath, []byte(tc.auth), tc.mode); err != nil {
@@ -476,7 +478,7 @@ func TestDoctorGrokBridge(t *testing.T) {
 func TestDoctorGrokConfigParseFails(t *testing.T) {
 	setupDoctor(t, "2.0.5", "2.0.5", false)
 	t.Setenv("XAI_API_KEY", "sk-x")
-	home := t.TempDir()
+	home := testutil.CanonicalTempDir(t)
 	t.Setenv("GROK_HOME", home)
 	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("[models\nsecret-value\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -567,7 +569,7 @@ func TestDoctorAgyBridge(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupDoctor(t, "2.0.5", "2.0.5", false)
-			doctorProbeAgyOAuth = func(string) oauthbridge.ProbeResult { return tc.probe }
+			doctorProbeAgyOAuth = func(string, ...*hostinput.Reader) oauthbridge.ProbeResult { return tc.probe }
 			for k, v := range tc.env {
 				t.Setenv(k, v)
 			}
@@ -1113,7 +1115,7 @@ func TestDoctorGrantNeedsProxyConfig(t *testing.T) {
 }
 
 func TestDoctorAgyPowerline(t *testing.T) {
-	home := t.TempDir()
+	home := testutil.CanonicalTempDir(t)
 	t.Setenv("HOME", home)
 	t.Setenv("GEMINI_API_KEY", "test")
 	t.Setenv("AGY_POWERLINE_HOME", "/private/unprinted-custom-path")
@@ -1135,7 +1137,7 @@ func TestDoctorAgyPowerline(t *testing.T) {
 		want []string
 	}{
 		{"missing", -1, []string{"script unavailable for delivery", "statusline.js not found"}},
-		{"oversize", auxfiles.MaxFileSize + 1, []string{"script unavailable for delivery", "statusline.js is larger than"}},
+		{"oversize", auxfiles.MaxFileSize + 1, []string{"script unavailable for delivery", "is larger than"}},
 		{"ready", 12, []string{"statusLine will be rewritten for agy-powerline"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
