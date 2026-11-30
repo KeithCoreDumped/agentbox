@@ -1,11 +1,14 @@
-# Repository checks on every push and pull request. Currently only the public
-# user docs (docs/user/, synced to KeithCoreDumped/agentbox-releases by
-# release.yml): relative links, internal strings, CHANGELOG headings.
 name: ci
 
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Published base and environment image tag for the current epoch (e.g. e2-r9)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -17,3 +20,156 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check user docs
         run: scripts/check-user-docs.sh docs/user
+
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet
+        run: go vet ./...
+      - name: Test with a system uv configuration
+        run: |
+          mkdir -p "$RUNNER_TEMP/system-uv-cache"
+          sudo mkdir -p /etc/uv
+          printf 'cache-dir = "%s"\n' "$RUNNER_TEMP/system-uv-cache" | sudo tee /etc/uv/uv.toml
+          go test -count=1 ./...
+      - name: Build
+        run: make EXEC_GOARCH=${{ matrix.arch }}
+
+  e2e:
+    if: github.event_name == 'workflow_dispatch'
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        docker: [rootful-containerd, rootless]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      IMAGE_TAG: ${{ inputs.image_tag }}
+      ABX_E2E: '1'
+    steps:
+      - name: Start disk sampling
+        run: |
+          (
+            while true; do
+              df -B1 --output=target,used,avail / "$RUNNER_TEMP" | tail -n +2
+              sleep 5
+            done
+          ) > "$RUNNER_TEMP/e2e-disk.tsv" 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/e2e-disk.pid"
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Enable the containerd image store
+        if: matrix.docker == 'rootful-containerd'
+        run: |
+          sudo mkdir -p /etc/docker
+          config=/etc/docker/daemon.json
+          if sudo test -f "$config"; then
+            sudo cat "$config"
+          else
+            echo '{}'
+          fi | jq '.features["containerd-snapshotter"] = true' > "$RUNNER_TEMP/daemon.json"
+          sudo install -m 0644 "$RUNNER_TEMP/daemon.json" "$config"
+          sudo systemctl restart docker
+
+      - name: Install rootless Docker
+        if: matrix.docker == 'rootless'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y uidmap docker-ce-rootless-extras
+          uid=$(id -u)
+          sudo loginctl enable-linger "$USER"
+          sudo systemctl start "user@$uid.service"
+          export XDG_RUNTIME_DIR="/run/user/$uid"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          dockerd-rootless-setuptool.sh install --force
+          echo "DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock" >> "$GITHUB_ENV"
+
+      - name: Verify Docker mode
+        env:
+          EXPECTED_MODE: ${{ matrix.docker }}
+        run: |
+          docker info --format 'Architecture={{.Architecture}} Driver={{.Driver}} DriverStatus={{json .DriverStatus}} SecurityOptions={{json .SecurityOptions}} DockerRootDir={{.DockerRootDir}}'
+          security=$(docker info --format '{{json .SecurityOptions}}')
+          driver=$(docker info --format '{{json .DriverStatus}}')
+          if [[ $EXPECTED_MODE == rootless ]]; then
+            jq -e 'index("name=rootless") != null' <<< "$security"
+          else
+            jq -e 'index("name=rootless") == null' <<< "$security"
+            jq -e 'any(.[]; . == ["driver-type", "io.containerd.snapshotter.v1"])' <<< "$driver"
+          fi
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull base image and environment manifest
+        run: |
+          epoch=$(tr -d '[:space:]' < environment/epoch)
+          if [[ ! $IMAGE_TAG =~ ^e${epoch}-r[1-9][0-9]*$ ]]; then
+            echo "Expected a published e${epoch}-rN tag, got $IMAGE_TAG" >&2
+            exit 1
+          fi
+          registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          docker pull "$registry/agentbox-base:$IMAGE_TAG"
+          docker pull "$registry/agentbox-env:$IMAGE_TAG"
+          echo "ABX_E2E_IMAGE=$registry/agentbox-base:$IMAGE_TAG" >> "$GITHUB_ENV"
+
+      - name: Pull the legacy CLI's compatible images
+        run: |
+          registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          docker pull "$registry/agentbox-base:e2-r5"
+          docker pull "$registry/agentbox-env:e2-r5"
+          echo "ABX_E2E_OLD_IMAGE=$registry/agentbox-base:e2-r5" >> "$GITHUB_ENV"
+      - name: Build the legacy CLI
+        run: |
+          scripts/build-e2e-old-cli.sh "$RUNNER_TEMP/agentbox-old"
+          echo "ABX_E2E_OLD_CLI=$RUNNER_TEMP/agentbox-old" >> "$GITHUB_ENV"
+      - name: Docker E2E
+        run: |
+          go test -count=1 -timeout 30m -tags agentbox_e2e_volume -run '^TestE2E' -v ./internal/container/ | tee "$RUNNER_TEMP/e2e.log"
+          if grep '^--- SKIP: TestE2E' "$RUNNER_TEMP/e2e.log" | grep -v '^--- SKIP: TestE2EChildApplyGrant '; then
+            echo "An E2E test was skipped unexpectedly" >&2
+            exit 1
+          fi
+      - name: Report sampled disk usage
+        if: always()
+        run: |
+          kill "$(cat "$RUNNER_TEMP/e2e-disk.pid")" 2>/dev/null || true
+          awk 'NF == 3 && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ {
+            fs = $1
+            if (!(fs in baseline)) { baseline[fs] = $2; min_free[fs] = $3 }
+            if ($2 > peak[fs]) peak[fs] = $2
+            if ($3 < min_free[fs]) min_free[fs] = $3
+            samples++
+          }
+          END {
+            if (!samples) exit 1
+            for (fs in baseline) {
+              printf "%s peak used %.2f GiB (%.2f GiB above baseline), minimum free %.2f GiB.\n", fs, peak[fs] / 2^30, (peak[fs] - baseline[fs]) / 2^30, min_free[fs] / 2^30
+            }
+          }' "$RUNNER_TEMP/e2e-disk.tsv" | tee -a "$GITHUB_STEP_SUMMARY"
