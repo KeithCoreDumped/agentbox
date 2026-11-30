@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,6 +44,13 @@ func TestEnsureUserAddsPasswdAndGroup(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "user")
 	writeNSS(t, "root:x:0:0:root:/root:/bin/sh\n", "root:x:0:\n")
 
+	// A newly created HOME must need a change of owner even when the
+	// runner itself uses UID 1001.
+	uid := 1001
+	if uid == os.Geteuid() {
+		uid++
+	}
+	const gid = 1001
 	var chownUID, chownGID int
 	var chownPath string
 	chown = func(name string, uid, gid int) error {
@@ -50,10 +58,10 @@ func TestEnsureUserAddsPasswdAndGroup(t *testing.T) {
 		return nil
 	}
 
-	if err := ensureUser(1001, 1001, "user", home); err != nil {
+	if err := ensureUser(uid, gid, "user", home); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(readFile(t, passwdFile), "user:x:1001:1001::"+home+":/bin/sh\n") {
+	if !strings.Contains(readFile(t, passwdFile), fmt.Sprintf("user:x:%d:%d::%s:/bin/sh\n", uid, gid, home)) {
 		t.Fatalf("passwd = %q", readFile(t, passwdFile))
 	}
 	if !strings.Contains(readFile(t, groupFile), "user:x:1001:\n") {
@@ -68,7 +76,7 @@ func TestEnsureUserAddsPasswdAndGroup(t *testing.T) {
 	if _, err := os.Stat(home); err != nil {
 		t.Fatalf("home dir: %v", err)
 	}
-	if chownPath != home || chownUID != 1001 || chownGID != 1001 {
+	if chownPath != home || chownUID != uid || chownGID != gid {
 		t.Fatalf("chown(%q, %d, %d)", chownPath, chownUID, chownGID)
 	}
 }

@@ -123,29 +123,16 @@ func TestUVInspectMountValidation(t *testing.T) {
 }
 func TestUVGrantChangesRequireRecreate(t *testing.T) {
 	root, _, c := unifiedFixture(t)
-	// uv = true requires a host uv; the grant is otherwise invalid.
-	bin := t.TempDir()
-	if e := os.WriteFile(filepath.Join(bin, "uv"), []byte("#!/bin/sh\n"), 0o755); e != nil {
-		t.Fatal(e)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	file := grants.FilePath(root, "default")
-	if e := os.MkdirAll(filepath.Dir(file), 0o700); e != nil {
-		t.Fatal(e)
-	}
-	if e := os.WriteFile(file, []byte("workspace = \""+root+"\"\nuv = true\n"), 0o600); e != nil {
-		t.Fatal(e)
-	}
+	stubUVHost(t, true)
+	writeGrantFile(t, root, "uv = true\n")
 	a := EvaluateExisting(root, "default", "img:tag", c, nil)
-	if !a.GrantApply {
+	if a.Blocked || !a.GrantApply {
 		t.Fatalf("uv grant did not require rebuild: %+v", a)
 	}
 	c.Labels[LabelGrantsDigest] = grants.Digest(grants.Grant{UV: true})
-	if e := os.WriteFile(file, []byte("workspace = \""+root+"\"\n"), 0o600); e != nil {
-		t.Fatal(e)
-	}
+	writeGrantFile(t, root, "")
 	a = EvaluateExisting(root, "default", "img:tag", c, nil)
-	if !a.GrantApply {
+	if a.Blocked || !a.GrantApply {
 		t.Fatalf("revocation did not require rebuild: %+v", a)
 	}
 }
@@ -383,6 +370,7 @@ func TestUVPythonPrepareCreatesAndRejectsOverlap(t *testing.T) {
 
 func TestUVPythonFindingsAndExpectedMount(t *testing.T) {
 	root, _, c := unifiedFixture(t)
+	stubUVHost(t, true)
 	py := filepath.Join(t.TempDir(), "python")
 	os.MkdirAll(py, 0o755)
 	file := grants.FilePath(root, "default")
@@ -416,7 +404,7 @@ func TestUVPythonFindingsAndExpectedMount(t *testing.T) {
 	if f = UVPythonFindings(*c); len(f) != 0 {
 		t.Fatalf("matching dir: %+v", f)
 	}
-	if a := EvaluateExisting(root, "default", "img:tag", c, nil); a.GrantApply {
+	if a := EvaluateExisting(root, "default", "img:tag", c, nil); a.Blocked || a.GrantApply {
 		t.Fatalf("recorded python mount forced recreate: %+v", a)
 	}
 	// A changed host value is only a grant apply suggestion, never an implicit replacement.
@@ -424,7 +412,7 @@ func TestUVPythonFindingsAndExpectedMount(t *testing.T) {
 	if f = UVPythonFindings(*c); len(f) != 1 || f[0].Blocked || !strings.Contains(f[0].Message, "/opt/other") || !strings.Contains(f[0].Message, "agentbox grant apply") {
 		t.Fatalf("mismatch: %+v", f)
 	}
-	if a := EvaluateExisting(root, "default", "img:tag", c, nil); a.GrantApply {
+	if a := EvaluateExisting(root, "default", "img:tag", c, nil); a.Blocked || a.GrantApply {
 		t.Fatalf("host python dir change forced recreate: %+v", a)
 	}
 	if !newUVPythonMount(*c, g) {
@@ -443,7 +431,8 @@ func TestUVPythonFindingsAndExpectedMount(t *testing.T) {
 	for _, k := range []string{"HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_DIRS", "PATH"} {
 		t.Setenv(k, filepath.Join(h, k))
 	}
-	if _, _, err := refreshRuntime(*c, false); err == nil || !strings.Contains(err.Error(), "--rebuild") {
+	_, _, err = refreshRuntime(*c, true)
+	if err == nil || !strings.Contains(err.Error(), py) || !strings.Contains(err.Error(), "agentbox grant apply") {
 		t.Fatalf("managed call with missing python dir: %v", err)
 	}
 	if UVPythonNonDefault(Info{Labels: map[string]string{uvcache.Label: "true", uvcache.PythonLabel: "/h/.local/share/uv/python"}, Env: []string{"HOME=/h"}}) {

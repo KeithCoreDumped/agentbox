@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
-	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
 // fakeToolkit creates a canonical Toolkit directory whose nvcc reports v.
@@ -300,13 +300,14 @@ func TestCUDAExplicitAndCandidate(t *testing.T) {
 func TestCUDAMissingSourceBlocksSessions(t *testing.T) {
 	host := ""
 	setHostCUDA(t, &host)
-	root, _, _ := unifiedFixture(t)
+	root, id, _ := unifiedFixture(t)
 	host = fakeToolkit(t, "13.2")
 	writeGrant(t, root, "gpu = true")
 	if _, err := applyGrant(root); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(host); err != nil {
+	source, backup := host, host+"-backup"
+	if err := os.Rename(source, backup); err != nil {
 		t.Fatal(err)
 	}
 	a := Evaluate(root, "default", "img:tag")
@@ -317,18 +318,44 @@ func TestCUDAMissingSourceBlocksSessions(t *testing.T) {
 		t.Fatalf("managed call with missing Toolkit: %v", err)
 	}
 	// Docker cannot start the stopped container without its bind source.
-	old, err := Find(workspace.ID(root, "default"))
-	if err != nil || Stop(old.ID) != nil {
+	old := onlyContainer(t, root, id)
+	if err := Stop(old.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(filepath.Dir(dockerBin), "fail-start-"+old.ID), nil, 0o644); err != nil {
+	failStart := filepath.Join(filepath.Dir(dockerBin), "fail-start-"+old.ID)
+	if err := os.WriteFile(failStart, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	host = ""
+	clearCalls(t)
+	if _, err := applyGrant(root); err == nil || !strings.Contains(err.Error(), "starting stopped container") {
+		t.Fatalf("expected /tmp transfer to fail before replacing the container: %v", err)
+	}
+	infos, err := ListWorkspace(id)
+	if err != nil || len(infos) != 1 || infos[0].ID != old.ID || infos[0].Running() {
+		t.Fatalf("failed transfer changed the old container: %+v, %v", infos, err)
+	}
+	st, err := envstate.Load(id)
+	if err != nil || st == nil || st.ContainerID != old.ID || st.Operation == nil || st.Operation.Status != envstate.StatusFailed {
+		t.Fatalf("failed transfer did not retain the active container and retry journal: %+v, %v", st, err)
+	}
+	if calls := readCalls(t); strings.Contains(calls, "commit ") || strings.Contains(calls, "create ") {
+		t.Fatalf("failed transfer attempted replacement: %s", calls)
+	}
+
+	// Restoring the bind source lets Docker start the old container and
+	// transfer its /tmp. Discovery still reports no default Toolkit.
+	if err := os.Rename(backup, source); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(failStart); err != nil {
+		t.Fatal(err)
+	}
 	c, err := applyGrant(root)
-	if err != nil || c.Labels[LabelCUDA] != "" || c.SnapshotImage() == "" {
+	if err != nil || c.ID == old.ID || c.Labels[LabelCUDA] != "" || c.SnapshotImage() == "" {
 		t.Fatalf("rebuild after missing Toolkit: %v %+v", err, c)
 	}
+	onlyContainer(t, root, id)
 	if a := Evaluate(root, "default", "img:tag"); a.Blocked {
 		t.Fatalf("still blocked: %+v", a.Findings)
 	}
