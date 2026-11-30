@@ -14,6 +14,32 @@ make install
 
 验收需要保留现有 CLI 版本时，`image/build-validation.sh BASE_IMAGE NEW_VALIDATION_TAG [unversioned|REVISION]` 在本地已有的 base 镜像上叠加由当前 checkout 编译的 helper，不下载 CLI 更新；结果带 validation-only label，默认清除 revision label 成为 unversioned 镜像，不是发布环境。tag 须为新 tag，请用全新的测试 workspace。详见脚本头注释。
 
+## Docker E2E
+
+选择与 `environment/epoch` 对应的已发布 revision。以下以 e2-r9 为例，旧 CLI 用于迁移用例。
+
+```bash
+(
+  set -eu
+  tag=e2-r9
+  work=$(mktemp -d)
+  trap 'rm -f "$work/agentbox-old"; rmdir "$work"' EXIT
+  docker pull "ghcr.io/keithcoredumped/agentbox-base:$tag"
+  docker pull "ghcr.io/keithcoredumped/agentbox-env:$tag"
+  docker pull ghcr.io/keithcoredumped/agentbox-base:e2-r5
+  docker pull ghcr.io/keithcoredumped/agentbox-env:e2-r5
+  scripts/build-e2e-old-cli.sh "$work/agentbox-old"
+  ABX_E2E=1 ABX_E2E_IMAGE="ghcr.io/keithcoredumped/agentbox-base:$tag" \
+    ABX_E2E_OLD_CLI="$work/agentbox-old" \
+    ABX_E2E_OLD_IMAGE=ghcr.io/keithcoredumped/agentbox-base:e2-r5 \
+    go test -count=1 -timeout 30m -tags agentbox_e2e_volume -run '^TestE2E' -v ./internal/container/
+)
+```
+
+同一个 Docker daemon 上串行运行，测试共用隔离的 `agentbox-e2e-homes-v1` 卷。GitHub Actions 的 `ci` 可手动运行，输入同一个 `image_tag`，覆盖 amd64、arm64 上的 rootful containerd image store 和 rootless Docker。
+
+用 `go test -c` 生成测试二进制时，保留默认的 `container.test` 文件名或 `.test` 后缀。测试进程用此后缀跳过后台 reaper。
+
 ## 设计文档
 
 设计文档按主题拆分在 `docs/design/`，从 `00-overview.md` 开始阅读，再按 `00` 第 8 节的开发顺序逐个模块阅读对应文档：

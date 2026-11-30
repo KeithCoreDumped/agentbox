@@ -9,10 +9,10 @@
 //
 //	ABX_E2E=1 go test -tags agentbox_e2e_volume -run TestE2E -v ./internal/container/
 //
-// ABX_E2E_IMAGE selects the base image (default
-// ghcr.io/keithcoredumped/agentbox-base:e2-r5); ABX_E2E_OLD_CLI names an
-// Agentbox binary from before the plan, built with the same isolated volume
-// name, for the state migration test.
+// ABX_E2E_IMAGE must name a locally available base image. For the state
+// migration test, ABX_E2E_OLD_CLI names an Agentbox binary from before
+// plan 261102, built with the same isolated volume name. ABX_E2E_OLD_IMAGE
+// names a locally available image compatible with that binary.
 package container
 
 import (
@@ -34,6 +34,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
@@ -64,11 +65,11 @@ func e2eSetup(t *testing.T) *e2eEnv {
 	}
 	image := os.Getenv("ABX_E2E_IMAGE")
 	if image == "" {
-		image = "ghcr.io/keithcoredumped/agentbox-base:e2-r5"
+		t.Fatal("set ABX_E2E_IMAGE to the current, locally available base image")
 	}
 	dockerBin = "docker"
 	if ok, err := ImagePresent(image); err != nil || !ok {
-		t.Skipf("base image %s not present locally (%v); e2e tests never pull", image, err)
+		t.Fatalf("base image %s not present locally (%v); e2e tests never pull", image, err)
 	}
 	var b [3]byte
 	_, _ = rand.Read(b[:])
@@ -265,7 +266,7 @@ os.makedirs('/etc/abx-base-dir/sub'); open('/etc/abx-base-dir/file', 'w').write(
 `
 
 const round1 = `
-import os, shutil, stat, struct
+import os, shutil, struct
 os.makedirs('/opt/abx/sub', exist_ok=True)
 open('/opt/abx/new.txt', 'w').write('new\n')
 open('/opt/abx/sub/inner', 'w').write('inner\n')
@@ -276,8 +277,11 @@ shutil.rmtree('/usr/share/doc/bash')
 shutil.rmtree('/usr/share/doc/apt'); os.mkdir('/usr/share/doc/apt'); open('/usr/share/doc/apt/only', 'w').write('x')
 shutil.rmtree('/usr/share/doc/binutils'); open('/usr/share/doc/binutils', 'w').write('now a file')
 os.link('/opt/abx/new.txt', '/opt/abx/new.link')
-os.link('/usr/bin/tar', '/opt/abx/tar.link')
+# Keep both names of each hard-link fixture in the same layer. Rootless
+# overlay2 can report different inode identities for a lower file and an
+# upper link to it, even when docker commit preserves the hard link.
 shutil.copy2('/usr/bin/tar', '/opt/abx/capbin')
+os.link('/opt/abx/capbin', '/opt/abx/capbin.link')
 os.setxattr('/opt/abx/capbin', 'security.capability', struct.pack('<IIIII', 0x02000001, 1 << 13, 0, 0, 0))
 os.chmod('/opt/abx/capbin', 0o4755)
 os.symlink('/opt/abx/new.txt', '/opt/abx/sym')
@@ -298,6 +302,23 @@ os.remove('/etc/abx-base-dir/file')
 shutil.rmtree('/usr/share/doc/adduser')
 `
 
+// Rootless Docker cannot create device nodes in the container's user namespace.
+func (e *e2eEnv) round1Script() string {
+	e.t.Helper()
+	rootless, err := dockerRootless()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if rootless {
+		return round1
+	}
+	return round1 + `
+import stat
+os.mknod('/opt/abx/chardev', 0o600 | stat.S_IFCHR, os.makedev(1, 3))
+os.mknod('/opt/abx/blkdev', 0o600 | stat.S_IFBLK, os.makedev(7, 0))
+`
+}
+
 const round2 = `
 import os, shutil
 os.remove('/opt/abx/big.bin')
@@ -308,7 +329,6 @@ shutil.rmtree('/usr/share/doc/apt'); os.mkdir('/usr/share/doc/apt'); open('/usr/
 shutil.rmtree('/usr/share/doc/base-files'); os.mkdir('/usr/share/doc/base-files'); open('/usr/share/doc/base-files/new', 'w').write('z')
 os.rmdir('/opt/abx/emptydir'); open('/opt/abx/emptydir', 'w').write('file now')
 os.remove('/opt/abx/fifo'); os.mkdir('/opt/abx/fifo')
-os.link('/opt/abx/capbin', '/opt/abx/capbin.link')
 open('/etc/bash.bashrc', 'a').write('# abx\n')
 os.mkdir('/usr/share/doc/bash'); open('/usr/share/doc/bash/again', 'w').write('again')
 os.remove('/usr/share/doc/binutils'); os.mkdir('/usr/share/doc/binutils'); open('/usr/share/doc/binutils/dir-again', 'w').write('d')
@@ -335,21 +355,23 @@ func TestE2EFlattenRounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("custom base %s: %d layers (its top layer has whiteouts and an opaque directory)", shortImageID(baseImg), len(base))
+	includeBase := containerdStore()
 	cur := e.run("r0", baseImg)
-	for i, script := range []string{round1, round2, round3} {
+	for i, script := range []string{e.round1Script(), round2, round3} {
 		e.py(cur, script)
 		before := e.manifest(cur)
 		commit := e.commit(cur)
 		tag := fmt.Sprintf("%s:r%d", e.prefix, i+1)
+		e.images = append(e.images, tag)
 		started := time.Now()
-		res, err := flattenRoundTrip(commit, base, tag, map[string]string{"io.agentbox.test": e.prefix}, false)
+		res, err := flattenRoundTrip(commit, base, tag, map[string]string{"io.agentbox.test": e.prefix}, includeBase)
 		if err != nil {
 			t.Fatalf("round %d flatten: %v", i+1, err)
 		}
-		e.images = append(e.images, tag, res.ImageID)
 		t.Logf("round %d: merged %d layers into 1 (%d entries, %d whiteouts, %d opaque) in %s", i+1, res.MergedLayers, res.Entries, res.Whiteouts, res.Opaques, time.Since(started).Round(time.Millisecond))
-		e.requireBasePlusOne(res.ImageID, base)
-		next := e.run(fmt.Sprintf("r%d", i+1), res.ImageID)
+		// The daemon can report the OCI manifest digest as the image ID.
+		e.requireBasePlusOne(tag, base)
+		next := e.run(fmt.Sprintf("r%d", i+1), tag)
 		after := e.manifest(next)
 		committed := e.manifest(e.run(fmt.Sprintf("c%d", i+1), commit))
 		if d := manifestDiff(committed, after); d != "" {
@@ -368,12 +390,14 @@ func TestE2EFlattenRounds(t *testing.T) {
 			t.Fatalf("round %d: whiteout residue", i+1)
 		}
 		if i == 2 {
-			// Determinism and the containerd fallback archive.
-			again, err := flattenRoundTrip(commit, base, tag+"-full", nil, true)
+			// Compare diff IDs across repeated flattening. On the classic
+			// store this also verifies loading an archive with base layers.
+			fullTag := tag + "-full"
+			e.images = append(e.images, fullTag)
+			again, err := flattenRoundTrip(commit, base, fullTag, nil, true)
 			if err != nil {
 				t.Fatalf("flatten with base layers: %v", err)
 			}
-			e.images = append(e.images, tag+"-full", again.ImageID)
 			if again.DiffID != res.DiffID {
 				t.Fatalf("same input, different diff IDs: %s vs %s", res.DiffID, again.DiffID)
 			}
@@ -418,19 +442,20 @@ for i in range(100):
 			}
 		}
 	}()
+	tag := e.prefix + ":scale"
+	e.images = append(e.images, tag)
 	started := time.Now()
-	res, err := flattenRoundTrip(commit, base, e.prefix+":scale", nil, false)
+	res, err := flattenRoundTrip(commit, base, tag, nil, containerdStore())
 	close(done)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.images = append(e.images, e.prefix+":scale", res.ImageID)
 	var m1 runtime.MemStats
 	runtime.ReadMemStats(&m1)
 	t.Logf("100k files: save+merge+load %s, %d entries, TotalAlloc %d MiB, peak HeapInuse ~%d MiB (baseline %d MiB)",
 		time.Since(started).Round(time.Millisecond), res.Entries, (m1.TotalAlloc-m0.TotalAlloc)>>20, peak>>20, m0.HeapInuse>>20)
-	e.requireBasePlusOne(res.ImageID, base)
-	c2 := e.run("scale2", res.ImageID)
+	e.requireBasePlusOne(tag, base)
+	c2 := e.run("scale2", tag)
 	if a, b := e.manifest(c, "/usr", "/etc", "/var", "/root", "/home", "/bin", "/lib", "/sbin"), e.manifest(c2, "/usr", "/etc", "/var", "/root", "/home", "/bin", "/lib", "/sbin"); a != b {
 		t.Fatalf("100k-file tree differs:\n%s", manifestDiff(a, b))
 	}
@@ -548,7 +573,7 @@ func TestE2EAgentboxLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.py(c.ID, roundBase)
-	e.py(c.ID, round1)
+	e.py(c.ID, e.round1Script())
 	if _, err := runDocker("exec", c.ID, "sh", "-c", `echo home > "$HOME/abx-home-file"`); err != nil {
 		t.Fatal(err)
 	}
@@ -795,20 +820,28 @@ func TestE2ELegacyStateMigration(t *testing.T) {
 		t.Skip("set ABX_E2E_OLD_CLI to an Agentbox binary from before plan 261102 built with the isolated volume name")
 	}
 	e := e2eSetup(t)
+	oldImage := os.Getenv("ABX_E2E_OLD_IMAGE")
+	if oldImage == "" {
+		t.Fatal("set ABX_E2E_OLD_IMAGE to the base image compatible with ABX_E2E_OLD_CLI")
+	}
+	base, err := imageRootFS(oldImage)
+	if err != nil {
+		t.Fatal(err)
+	}
 	root := e.agentbox()
 	id := workspace.ID(root, "default")
 	cfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "agentbox", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(cfg), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cfg, []byte(fmt.Sprintf("[image]\ntag = %q\n", e.image)), 0o600); err != nil {
+	if err := os.WriteFile(cfg, []byte(fmt.Sprintf("[image]\ntag = %q\n", oldImage)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	man, err := localReleaseManifest(e.image)
+	oldManifest, err := localReleaseManifest(oldImage)
 	if err != nil {
-		t.Skipf("no local environment manifest: %v", err)
+		t.Fatal(err)
 	}
-	if err := cacheRelease(e.image, man); err != nil {
+	if err := cacheRelease(oldImage, oldManifest); err != nil {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(e.tmp, "bin")
@@ -841,7 +874,7 @@ func TestE2ELegacyStateMigration(t *testing.T) {
 		t.Fatalf("old CLI container %+v %v", first, err)
 	}
 	e.py(first.ID, roundBase)
-	e.py(first.ID, round1)
+	e.py(first.ID, e.round1Script())
 	m1 := e.mountDir("legacy-m1")
 	e.grant(root, m1)
 	runOld("upgrade", root)
@@ -857,7 +890,18 @@ func TestE2ELegacyStateMigration(t *testing.T) {
 	if len(infos) != 3 || len(snaps) < 2 {
 		t.Fatalf("fixture: %d containers, %d snapshots", len(infos), len(snaps))
 	}
-	before := e.agentboxManifest(*third, m1, m2)
+	// The revision migration installs the current helper. Verify it
+	// separately from the rest of the preserved filesystem.
+	helper := GuestExecBin
+	before := e.agentboxManifest(*third, m1, m2, helper)
+	// The cache holds one image binding. Switch it after the old CLI exits.
+	man, err := localReleaseManifest(e.image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cacheRelease(e.image, man); err != nil {
+		t.Fatal(err)
+	}
 	// An unfinished rollback journal.
 	st, _ := envstate.Load(id)
 	st.Operation = &envstate.Operation{Kind: envstate.OpRollback, Status: envstate.StatusFailed, Phase: envstate.PhaseSwitching, SourceGeneration: st.ActiveGeneration, TargetGeneration: 1, OldRunning: true}
@@ -901,8 +945,10 @@ func TestE2ELegacyStateMigration(t *testing.T) {
 	if got.ID != c.ID || got.RunDir() != paths.WorkspaceRunDir(id[:12], got.Generation()) {
 		t.Fatalf("migrated container %+v", got)
 	}
-	base, _ := imageRootFS(e.image)
 	e.requireBasePlusOne(got.Image, base)
+	if protocol := e.docker("exec", got.ID, helper, auxfiles.ProtocolFlag); protocol != strconv.Itoa(auxfiles.ProtocolVersion) {
+		t.Fatalf("migrated helper protocol: got %s, want %d", protocol, auxfiles.ProtocolVersion)
+	}
 	if snaps, _, _ := workspaceSnapshots(id); len(snaps) != 1 {
 		t.Fatalf("legacy snapshot chain not removed: %v", snaps)
 	}
@@ -915,7 +961,10 @@ func TestE2ELegacyStateMigration(t *testing.T) {
 	if st.SchemaVersion != envstate.SchemaVersion || st.Operation != nil {
 		t.Fatalf("state %+v", st)
 	}
-	if d := manifestDiff(withoutUserXattrs(before), withoutUserXattrs(e.agentboxManifest(got, m1, m2))); d != "" {
+	if st.Version() != ImageVersion(e.image) {
+		t.Fatalf("migrated environment: got %s, want %s", st.Version(), ImageVersion(e.image))
+	}
+	if d := manifestDiff(withoutUserXattrs(before), withoutUserXattrs(e.agentboxManifest(got, m1, m2, helper))); d != "" {
 		t.Fatalf("migration changed the filesystem:\n%s", d)
 	}
 	var names []string

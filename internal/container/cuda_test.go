@@ -12,7 +12,6 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
-	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
 // fakeToolkit creates a canonical Toolkit directory whose nvcc reports v.
@@ -300,13 +299,14 @@ func TestCUDAExplicitAndCandidate(t *testing.T) {
 func TestCUDAMissingSourceBlocksSessions(t *testing.T) {
 	host := ""
 	setHostCUDA(t, &host)
-	root, _, _ := unifiedFixture(t)
+	root, id, _ := unifiedFixture(t)
 	host = fakeToolkit(t, "13.2")
 	writeGrant(t, root, "gpu = true")
 	if _, err := applyGrant(root); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(host); err != nil {
+	source, backup := host, host+"-backup"
+	if err := os.Rename(source, backup); err != nil {
 		t.Fatal(err)
 	}
 	a := Evaluate(root, "default", "img:tag")
@@ -317,20 +317,20 @@ func TestCUDAMissingSourceBlocksSessions(t *testing.T) {
 		t.Fatalf("managed call with missing Toolkit: %v", err)
 	}
 	// Docker cannot start the stopped container without its bind source.
-	old, err := Find(workspace.ID(root, "default"))
-	if err != nil || Stop(old.ID) != nil {
+	old := onlyContainer(t, root, id)
+	if err := Stop(old.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(filepath.Dir(dockerBin), "fail-start-"+old.ID), nil, 0o644); err != nil {
+	failStart := filepath.Join(filepath.Dir(dockerBin), "fail-start-"+old.ID)
+	if err := os.WriteFile(failStart, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	toolkit := host
 	host = ""
 	// The Toolkit is gone, so the new container mounts none: grant apply
 	// keeps /tmp in the commit of the stopped container instead of starting
 	// it (plan 261129-host-input-trust §2.8).
 	statBindSource = os.Stat
-	flattened := checkFlattenKeepsTmp(t, workspace.ID(root, "default"))
+	flattened := checkFlattenKeepsTmp(t, id)
 	log := recordTmpTransfer(t)
 	clearCalls(t)
 	var out strings.Builder
@@ -349,12 +349,13 @@ func TestCUDAMissingSourceBlocksSessions(t *testing.T) {
 		t.Fatalf("/tmp transfer ran: %+v", log)
 	}
 	c := res.Container
-	if c == nil || c.ID == old.ID || c.Labels[LabelCUDA] != "" || c.SnapshotImage() == "" || c.Running() || hasBindSource(c, toolkit) {
+	if c == nil || c.ID == old.ID || c.Labels[LabelCUDA] != "" || c.SnapshotImage() == "" || c.Running() || hasBindSource(c, source) {
 		t.Fatalf("rebuild after missing Toolkit: %+v", c)
 	}
-	if _, err := os.Lstat(toolkit); !os.IsNotExist(err) {
+	if _, err := os.Lstat(source); !os.IsNotExist(err) {
 		t.Fatalf("missing Toolkit was created: %v", err)
 	}
+	onlyContainer(t, root, id)
 	if a := Evaluate(root, "default", "img:tag"); a.Blocked {
 		t.Fatalf("still blocked: %+v", a.Findings)
 	}

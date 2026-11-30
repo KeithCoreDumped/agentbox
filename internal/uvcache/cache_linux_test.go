@@ -37,6 +37,8 @@ func put(t *testing.T, p, s string) {
 
 func TestLowerResolution(t *testing.T) {
 	h := isolated(t)
+	// An empty system fixture takes precedence over /etc/uv/uv.toml.
+	put(t, filepath.Join(h, "etc", "uv", "uv.toml"), "")
 	def := filepath.Join(h, "cache", "uv")
 	mkdir(t, def)
 	s, e := resolveLower()

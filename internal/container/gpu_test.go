@@ -258,6 +258,7 @@ func TestStartFailureHasNoGPUHint(t *testing.T) {
 }
 
 func TestGPUHostPreflight(t *testing.T) {
+	stubContainerMode(t, false, nil)
 	original, originalDXG := readGPUDriver, dxgDevice
 	t.Cleanup(func() { readGPUDriver, dxgDevice = original, originalDXG })
 	dxgDevice = filepath.Join(t.TempDir(), "dxg")
