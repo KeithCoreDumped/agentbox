@@ -302,7 +302,24 @@ os.remove('/etc/abx-base-dir/file')
 shutil.rmtree('/usr/share/doc/adduser')
 `
 
-// Rootless Docker cannot create device nodes in the container's user namespace.
+// mknodDenied asserts that root in a workspace container cannot create
+// character or block device nodes.
+const mknodDenied = `
+import errno, os, stat
+for path, kind, dev in (('/tmp/abx-chardev', stat.S_IFCHR, os.makedev(1, 3)),
+                        ('/tmp/abx-blkdev', stat.S_IFBLK, os.makedev(7, 0))):
+    try:
+        os.mknod(path, 0o600 | kind, dev)
+    except OSError as e:
+        if e.errno != errno.EPERM:
+            raise
+    else:
+        raise SystemExit('mknod %s succeeded in a workspace container' % path)
+os.mkfifo('/tmp/abx-fifo-probe'); os.remove('/tmp/abx-fifo-probe')
+`
+
+// round1Script is for plain test containers, which keep MKNOD. Rootless
+// Docker cannot create device nodes in the container's user namespace.
 func (e *e2eEnv) round1Script() string {
 	e.t.Helper()
 	rootless, err := dockerRootless()
@@ -573,7 +590,10 @@ func TestE2EAgentboxLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.py(c.ID, roundBase)
-	e.py(c.ID, e.round1Script())
+	// Workspace containers drop MKNOD: device nodes fail with EPERM, FIFOs
+	// still work. round1 (without device nodes) carries the FIFO fixture.
+	e.py(c.ID, mknodDenied)
+	e.py(c.ID, round1)
 	if _, err := runDocker("exec", c.ID, "sh", "-c", `echo home > "$HOME/abx-home-file"`); err != nil {
 		t.Fatal(err)
 	}
