@@ -12,7 +12,35 @@ agentbox config show     # 显示生效配置，并标出默认值或文件来�
 agentbox config apply    # 应用代理配置变更，见下文
 ```
 
-配置错误时 managed 会话以状态码 95 退出，并提示 `agentbox config check` 或 `agentbox status --details`。
+配置错误时 managed 会话以状态码 95 退出，并提示 `agentbox config check` 。workspace 文件中的会话列表有误时，运行 `agentbox doctor` 查看对应文件。
+
+## 会话列表
+
+环境变量、CLI 配置投影键和宿主命令从内置默认值开始。普通条目追加，`!` 开头的条目拒绝。在全局 `config.toml` 中可写：
+
+```toml
+[session]
+env = ["GITHUB_TOKEN", "HF_*"]
+
+[session.claude_settings]
+keys = ["!theme", "outputStyle"]
+```
+
+用 `agentbox grant edit .` 为当前 workspace 加一层配置。例如，下次 exec 忽略 `HF_` 前缀的变量，并让 `claude mcp` 在容器内执行：
+
+```toml
+[session]
+env = ["!HF_*"]
+
+[routing.host_commands]
+claude = ["!mcp"]
+```
+
+两层的拒绝都优先于追加。变量名可以精确匹配，或在非空前缀后加 `*`。投影键和宿主命令只做精确匹配，`!tui` 不影响 `tui.status_line`。四个投影段是 `[session.claude_settings]`、`[session.codex_config]`、`[session.grok_config]` 和 `[session.agy_settings]`。宿主命令按 `claude`、`codex`、`grok` 和 `agy` 分列。这些改动下次 exec 生效。
+
+默认转发所有 CLI 的内置规则并集。系统变量（如 `PATH`）、CLI 专用控制变量和投影保留键禁止追加。拒绝的变量不会转发，也不会参与代理探测或凭据网关处理。用户额外放行的变量绕过凭据网关的扣留，按原值转发，代理变量仍受 workspace 网络规则约束。
+
+`agentbox config check` 校验全局列表，并提示重复的内置项、同层追加又拒绝的条目、以及未匹配的拒绝项。`agentbox doctor` 显示全局生效值及来源，并列出各 workspace 的差异。旧的 `[session.env_passthrough]` 已移除。删除该段，只在 `[session] env` 中保留你需要的追加项和拒绝项。
 
 ## 会话附属文件
 
@@ -74,9 +102,9 @@ npm = "https://mirror.example/npm"
 * **OAuth（默认，未设置 `GEMINI_API_KEY`）**：先在宿主完成个人 Google 账号的 `agy` 登录。每次 managed 会话启动前，Agentbox 读取宿主凭证（macOS 经 Keychain、Linux 经 Secret Service `secret-tool`，不可用或条目不存在时回落到 `~/.gemini/antigravity-cli/antigravity-oauth-token`），以会话期临时文件投递进容器，并在会话结束后尽力删除，不回传宿主。
   * **账号限制**：仅支持 refresh token 不轮换的**个人账号**（`consumer`）。**不支持**企业账号 / Workforce Identity Federation、Application Default Credentials（`AGY_ADC_AUTH`）、企业模型网关（`AGY_LLM_GATEWAY_*`）或会轮换 refresh token 的账号。
   * Linux 宿主如使用 Secret Service 存储凭证，需要安装 `secret-tool`（libsecret 工具）且会话总线可用，否则改用文件存储。
-* **API Key**：调用环境设置了非空 `GEMINI_API_KEY`（及可选 `GOOGLE_GEMINI_BASE_URL`；`agy` 不接受 `GOOGLE_API_KEY`）时走 API Key 模式，不读取宿主 OAuth 凭证，并在启动前清理容器内残留的 OAuth 文件（同一容器仍有 OAuth 模式的 `agy` 会话在运行时保留）。
+* **API Key**：生效的会话环境包含非空 `GEMINI_API_KEY`（及可选 `GOOGLE_GEMINI_BASE_URL`；`agy` 不接受 `GOOGLE_API_KEY`）时走 API Key 模式，不读取宿主 OAuth 凭证，并在启动前清理容器内残留的 OAuth 文件（同一容器仍有 OAuth 模式的 `agy` 会话在运行时保留）。
 
-`agy` 暂不接入 `[proxy.gateway]` 凭据网关（OAuth 与 API Key 模式均不接入）。网关开启时 `GEMINI_API_KEY` 不会转发进 `network = "proxy"` 的容器，此时 API Key 模式以退出码 95 失败；请取消 `GEMINI_API_KEY` 改用宿主 OAuth 登录，或关闭网关。
+`agy` 暂不接入 `[proxy.gateway]` 凭据网关（OAuth 与 API Key 模式均不接入）。网关开启时 `GEMINI_API_KEY` 不会转发进 `network = "proxy"` 的容器，此时 API Key 模式以退出码 95 失败；请用 `env = ["!GEMINI_API_KEY"]` 或取消环境变量后改用宿主 OAuth 登录，或关闭网关。
 
 ### 配置投影、路由与审批
 

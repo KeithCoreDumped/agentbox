@@ -86,7 +86,9 @@ keeper 用继承的 flock 保证单实例,Unix 控制 socket 0600。全部 TCP �
 
 ## 5. 凭据网关
 
-只在代理 workspace 的 active gateway 开启时替换凭据。Claude 的 ANTHROPIC_API_KEY/AUTH_TOKEN、Codex 配置桥的实际 key、Grok 的 XAI_API_KEY 在宿主解析,每次会话换成 `agentbox-` 加 32 位随机十六进制 token。容器仅获得 token 和 `http://gw.agentbox:8080`;Codex 投影 base_url 同样替换。普通 `agentbox exec` 也替换已知 Claude/Grok 环境凭据,两条路径共用同一替换逻辑。网关开启时,其他按透传规则会转发、名字以 `_KEY`/`_TOKEN`/`_SECRET` 结尾而网关不替换的变量(如 `CODEX_API_KEY`、`CLAUDE_CODE_OAUTH_TOKEN`)不转发,提示码 `gateway-withheld`,只记变量名。Bedrock/Vertex 保持原路径并提示 bypass,此时不扣留 Anthropic/Claude 变量;`ANTHROPIC_CUSTOM_HEADERS` 等自定义 headers 仍照常透传,可能含凭据。
+只在代理 workspace 的 active gateway 开启时替换凭据。Claude 的 ANTHROPIC_API_KEY/AUTH_TOKEN、Codex 配置桥的实际 key、Grok 的 XAI_API_KEY 在宿主解析,每次会话换成 `agentbox-` 加 32 位随机十六进制 token。容器仅获得 token 和 `http://gw.agentbox:8080`;Codex 投影 base_url 同样替换。普通 `agentbox exec` 也替换已知 Claude/Grok 环境凭据,两条路径共用同一替换逻辑。网关开启时,其他由内置规则允许、名字以 `_KEY`/`_TOKEN`/`_SECRET` 结尾而网关不替换的变量（如 `CLAUDE_CODE_OAUTH_TOKEN`）不转发,提示码 `gateway-withheld`,只记变量名。Bedrock/Vertex 保持原路径并提示 bypass,此时不扣留 Anthropic/Claude 变量;`ANTHROPIC_CUSTOM_HEADERS` 等自定义 headers 仍照常透传,可能含凭据。
+
+用户列表拒绝的宿主变量在网关中视同未设置。拒绝网关接管所用的端点变量时，对应凭据被扣留。用户额外追加的变量按原值转发。
 
 在 docker exec 前持 exec 锁与宿主专用 gw-index session 锁,先写撤销索引,再原子发布 `gw/<sha256(token)>.json`。目录 0700、文件 0600,登记含 container ID、exec ID、active digest,拒绝符号链接和不安全权限。宿主 gw-index 锁及索引不挂进容器。
 

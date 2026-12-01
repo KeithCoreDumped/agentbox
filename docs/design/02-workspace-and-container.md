@@ -158,8 +158,8 @@ workspace 或 grant 挂载位于宿主 HOME 内时,挂载点嵌套在本 workspa
 
 * 容器内 `$HOME` 与宿主 HOME 路径相同,由 **共享 named volume** `agentbox-homes-v1` 中 `homes/<workspace-id>/home` 承载,内容不同于宿主 HOME。Claude 的 `~/.claude`、Codex 的 `~/.codex`、Grok 的 `~/.grok`、Agy 的 `~/.gemini/antigravity-cli` 都落在该 workspace 自己的 HOME 里,重建容器后仍可用,其他 workspace 看不到。宿主配置仍按白名单每次 exec 投影进去;
 * 不 bind mount 宿主 `~/.claude`、`~/.codex`、`~/.grok`、`~/.gemini`、`~/.config`,也不整份复制宿主配置文件;
-* 宿主 agent 配置按三类**透传项目**进入容器,均由 Agentbox `config.toml` 的白名单控制,每次 `docker exec` 重新计算:
-  1. **环境变量**:`[session.env_passthrough]`,规则与默认白名单见 `03` 第 2 节。Claude 凭据、Grok 凭据与 Agy 的 API key(`GEMINI_API_KEY`)均走这一类,变量值不写进容器 env、label、Docker argv 或日志;
+* 宿主 agent 配置按三类**透传项目**进入容器,每次 `docker exec` 重新计算。环境变量和投影键可在全局与 workspace 两层追加或拒绝：
+  1. **环境变量**:`[session] env`,规则与内置转发范围见 `03` 第 2 节。Claude 凭据、Grok 凭据与 Agy 的 API key(`GEMINI_API_KEY`)均走这一类,变量值不写进容器 env、label、Docker argv 或日志;
   2. **CLI 配置键**:Claude 从宿主 settings 投影白名单键(8.3 节);Codex 由受限配置桥生成有效配置(8.1 节);Grok 由受限配置桥生成 `$HOME/.grok/config.toml`(8.5 节);Agy 从宿主 `settings.json` 投影白名单键(8.7 节);
   3. **附属配置文件**:内置条目和 `[[session.files]]` 列出的宿主文件以宿主为准快照进容器 `$HOME`(8.4 节),例如 statusLine 命令 `ccstatusline` 的配置;
 * API key 边界保持不变,不经配置键或用户附属文件透传:Claude 的 `env`、`apiKeyHelper` 等键在硬拒绝表中,Codex 凭据只来自 8.1 节的凭据来源解析,Grok 凭据与 Agy API key 只经 env passthrough(8.5、8.7 节);
@@ -198,7 +198,7 @@ endpoint 与 key 作为**一组**整体解析,不逐字段回退,避免把一处
 
 #### 配置键投影
 
-宿主 `config.toml` 只投影 Agentbox `config.toml` 中 `[session.codex_config] keys` 列出的键,支持点分路径读取嵌套表。默认:
+宿主 `config.toml` 只投影 `[session.codex_config] keys` 合并后允许的键,支持点分路径读取嵌套表。默认:
 
 ```text
 model
@@ -306,7 +306,7 @@ Grok 配置桥只负责宿主 config 的白名单投影与 argv 检查,不处理
 
 #### 配置键投影
 
-宿主 `config.toml` 只投影 Agentbox `config.toml` 中 `[session.grok_config] keys` 列出的键,支持点分路径读取嵌套表。默认:
+宿主 `config.toml` 只投影 `[session.grok_config] keys` 合并后允许的键,支持点分路径读取嵌套表。默认:
 
 ```text
 models.default
@@ -355,7 +355,7 @@ permission_mode = "always-approve"
 
 容器内 `.grok/config.toml` 保留在该 workspace 的 HOME 上,不随会话结束删除:同一容器的并发 Grok 会话共用该路径,结束时删除会影响仍在运行的会话,SIGKILL 下也无法保证;文件不含 key,每次 exec 整文件覆盖,内容确定。
 
-`GROK_HOME`、`GROK_CONFIG`、`GROK_CONFIG_PATH`、`GROK_AUTH_PROVIDER_COMMAND`、`GROK_LOG_FILE` 加入 `envNever`(`03` 第 2 节):前者携带宿主路径或宿主命令,`GROK_CONFIG` 是不支持的 overlay。
+`GROK_HOME`、`GROK_CONFIG`、`GROK_CONFIG_PATH`、`GROK_AUTH_PROVIDER_COMMAND`、`GROK_LOG_FILE` 由 Grok 集成的内置规则拒绝(`03` 第 2 节):前者携带宿主路径或宿主命令,`GROK_CONFIG` 是不支持的 overlay。
 
 #### argv
 
@@ -416,12 +416,12 @@ host passthrough、版本探测、host-management 子命令不走这一层。
 * `oauth` 模式下,密钥环值去掉 `go-keyring-base64:` 前缀后 base64 解码,与文件模式得到同一 JSON,原样字节投递以保持未知字段前向兼容;
 * 结构校验要求顶层为 JSON 对象、`token.access_token` 与 `token.refresh_token` 为非空字符串、且 `auth_method == "consumer"`(仅支持 refresh token 不轮换的个人账号;企业账号、WIF、ADC 或其他类型以退出码 95 失败,错误只报字段名)。宿主未登录、密钥环与文件均不可读或格式非法时均在启动前以退出码 95 失败;
 * 只投递 token 文件,不投递 project / user tier / 引导缓存(`agy` 在各 workspace HOME 首次使用时自行生成);
-* 每次 `agy` managed exec 由 Agentbox 固定注入 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`(强制使用投递的文件存储)与 `AGY_CLI_DISABLE_AUTO_UPDATE=true`(禁用自更新,版本由工具层独立管理,不新增 `ToolUpdateDirs`);调用环境中的同名变量被 `envNever` 拦截(`03` 第 2 节)。
+* 每次 `agy` managed exec 由 Agentbox 固定注入 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`(强制使用投递的文件存储)与 `AGY_CLI_DISABLE_AUTO_UPDATE=true`(禁用自更新,版本由工具层独立管理,不新增 `ToolUpdateDirs`);调用环境中的同名变量被 agy 集成的内置规则拒绝(`03` 第 2 节)。
 
 **`settings.json` 白名单投影与保留键:**
 
 * 输入:宿主 `~/.gemini/antigravity-cli/settings.json`;缺失即空投影;存在但不可读或 JSON 损坏以退出码 95 失败,错误只含路径与行列;
-* 白名单:`config.toml` 的 `[session.agy_settings] keys`,默认 `["model", "statusLine"]`;
+* 白名单：合并后的 `[session.agy_settings] keys`,默认 `["model", "statusLine"]`;
 * 保留键(含点分子路径,列入白名单即配置错误):`modelProvider`、`agentMode`、`toolPermission`、`permissions`、`permissionPreset`、`permissionPresetLocked`、`sandbox`、`hooks`、`mcp`、`plugins`、`customEndpoints`、`gcp`、`allowedDomains`、`adcAuthMode`、`authProviderType`;
 * `statusLine.command` 采用受限 shell 切词（未加引号的换行视为命令分隔，不可解析）识别默认位置的 agy-powerline。脚本已进入本次快照且容器 helper 协议兼容时，将首词改为容器 PATH 上的 `node`，其余词分别用单引号转义。脚本不可投递时丢弃 `statusLine`。其他命令按首词是否含 `/`、`~` 或 `$` 判断是否丢弃。告警只说明原因，不记录命令。
 * agy-powerline 的脚本和配置按 8.4 节单向快照，即使调用者指定了 `--settings`。文件放在容器 HOME 下的 `.agy-powerline`，支持脚本从同目录读取配置、写缓存和日志，以及运行 `exec` 部件。
@@ -518,7 +518,7 @@ extra mounts 与设备改为 per-workspace grant(第 15 节)。HOME 按 workspac
 
 ## 15. Workspace grants
 
-workspace 文件承载两类内容:create 时固化的 grant(bind mount 与设备,即 `00` 第 5 节"没有显式 grant 的 host path 不应自动进入 container"中的 grant),以及每次 exec 读取的会话审批默认 `permission`(第 8.6 节)。env、CLI 配置键、附属文件仍只由全局 `config.toml` 控制(第 8 节)。
+workspace 文件定义创建容器时固化的 grant，以及每次 exec 读取的 `permission` 和会话列表。会话列表复用全局的 `[session] env`、四个投影段的 `keys` 与 `[routing.host_commands]`。这些列表在解码时读取，无需检查 mount 源，且不计入 grant digest。其他 `session.*` 和 `routing.*` 键视为未知键。
 
 workspace root 不得等于宿主 HOME 或为其祖先;`manage` 拒绝登记,`doctor` 也报告这一冲突(第 7 节)。
 
@@ -568,7 +568,7 @@ TOML 的行内数组(`mount = [{ path = "..." }, ...]`)解析结果相同,模板
 模板内容:
 
 * 已填好的 `workspace` 字段(注明不要修改);
-* 说明:挂载与设备只在容器创建时读取、修改后需 `agentbox grant apply`(换容器并保留可写层)、`stale-grant` 的含义;`permission` 每次会话读取、不用 recreate;env、Claude/Codex/Grok 白名单设置、附属文件不在此处而在全局 `config.toml`;
+* 说明:挂载与设备只在容器创建时读取、修改后需 `agentbox grant apply`(换容器并保留可写层)、`stale-grant` 的含义;`permission` 和会话列表下次 exec 生效，无需替换容器；附属文件通过全局 `config.toml` 配置；
 * Linux 模板在所有表之前加入注释 `# gpu = true`,说明全部 GPU 共享且变更需 `grant apply`;顶层 network 示例同样位于表之前;
 * 注释掉的 `permission` 示例与取值说明(`full` / `ask`,见第 8.6 节);
 * `[[mount]]` 段:两个注释掉的示例块(表明可重复)、常见限制摘要(绝对 canonical 路径、不含 `:`、默认 `ro`、主要拒绝的源与目标关系),完整规则指向本节;

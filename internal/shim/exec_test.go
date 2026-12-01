@@ -67,7 +67,7 @@ func TestHelperProcess(t *testing.T) {
 		}
 	}
 	if os.Getenv("AGENTBOX_TEST_GATEWAY_WITHHOLD") != "" {
-		prepareGateway = func(container.Info, string, string, []string, config.EnvPassthrough, *session.CodexCredential) (session.Gateway, error) {
+		prepareGateway = func(container.Info, string, string, []string, config.EnvRules, *session.CodexCredential) (session.Gateway, error) {
 			return session.Gateway{Enabled: true, Revoke: func() {}, Withheld: strings.Split(os.Getenv("AGENTBOX_TEST_GATEWAY_WITHHOLD"), ",")}, nil
 		}
 	}
@@ -1648,5 +1648,48 @@ func TestManagedAgyPowerline(t *testing.T) {
 	}
 	if got := read(h.logFile()); !strings.Contains(got, `"code":"statusline-dropped"`) || strings.Contains(got, "/host/bin/node") {
 		t.Fatalf("incorrect statusLine drop notice: %s", got)
+	}
+}
+
+func TestWorkspaceListsChangeRoutingAndAgyAuth(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, root, _, _, stubDir := setupManaged(t, &h)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h.home, ".config"))
+	path := grants.FilePath(root, "default")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	save := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(fmt.Sprintf("workspace = %q\n", root)+body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(`[session]
+env = ["!GEMINI_API_KEY", "LOCAL_TOKEN"]
+[routing.host_commands]
+claude = ["!mcp"]
+`)
+	if out, stderr, code := h.runCwd(t, ws, []string{"agy", "chat"}, "AGENTBOX_TEST_ROLE=agy",
+		"AGENTBOX_TEST_AGY_OAUTH=missing", "GEMINI_API_KEY=fixture"); code != exitConfig ||
+		!strings.Contains(stderr, "cannot load agy OAuth credential") {
+		t.Fatalf("expected OAuth attempt: code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	if out, stderr, code := h.runCwd(t, ws, []string{"claude", "mcp"}, "LOCAL_TOKEN=fixture"); code != 0 ||
+		!strings.Contains(out, "in-container") {
+		t.Fatalf("managed mcp: code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	args, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
+	if err != nil || !strings.Contains(string(args), "-e LOCAL_TOKEN") {
+		t.Fatalf("workspace addition not forwarded: %s (%v)", args, err)
+	}
+	if out, stderr, code := h.runCwd(t, t.TempDir(), []string{"claude", "mcp"}); code != 42 ||
+		!strings.Contains(out, "argv:mcp") {
+		t.Fatalf("host mcp: code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	save("session.env = [\"PATH\"]\n")
+	if out, stderr, code := h.runCwd(t, ws, []string{"claude", "mcp"}); code != exitConfig ||
+		!strings.Contains(stderr, "agentbox doctor") || !strings.Contains(stderr, "PATH") {
+		t.Fatalf("workspace config failure: code=%d out=%q stderr=%q", code, out, stderr)
 	}
 }

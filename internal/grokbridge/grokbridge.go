@@ -68,7 +68,7 @@ func ConfigPath(getenv func(string) string) string {
 
 // overlayEnv are Grok's config overlay variables. Managed sessions do
 // not support caller overlays: they are never forwarded (session
-// envNever) and the projection is always installed (design 02 §8.5).
+// the built-in env rules) and the projection is always installed (design 02 §8.5).
 var overlayEnv = []string{"GROK_CONFIG", "GROK_CONFIG_PATH"}
 
 // DroppedOverlays returns the names of caller Grok config overlays that

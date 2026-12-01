@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check user docs
-        run: scripts/check-user-docs.sh docs/user
+        run: scripts/check-user-docs.sh --allow-unreleased docs/user
 
   unit:
     strategy:

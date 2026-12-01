@@ -144,8 +144,7 @@ agentbox setup | uninstall | doctor | version | help
 
 模板内容:
 
-* 所有默认值都以注释写出,取消注释才生效。写成生效值会让文件覆盖代码默认值,此后默认白名单的调整不再到达老用户;
-* 说明列表类键(`keys`、`prefixes`、`host_commands.<cli>`、`[[session.files]]`)整体替换默认值而非合并,取消注释即接管整张列表;
+* 列表只列出追加和 `!` 拒绝的示例。环境变量、CLI 投影键和宿主命令从内置默认值开始，合并全局和 workspace 两层，任一层拒绝优先。附属文件通过全局 `[[session.files]]` 追加。
 * 说明本文件除 `[image]`、`[proxy]` 外每次调用生效、无需 recreate;`[image]` 变更后 `list` 显示 `stale`,`[proxy]` 由 `config apply` 生效;
 * 附属文件条目说明 `optional` 字段(`02` 第 8.4 节)。
 
@@ -155,7 +154,7 @@ agentbox setup | uninstall | doctor | version | help
 * 未知键(`MetaData.Undecoded()` 非空),报告键路径与行号;
 * 值类型错误;
 * `[session.claude_settings] keys`、`[session.codex_config] keys`、`[session.grok_config] keys`、`[session.agy_settings] keys` 含保留键(`02` 第 8.1、8.3、8.5、8.7 节;Grok 含精确键 `ui.permission_mode`);
-* `[session.env_passthrough]` 的 `keys` 或 `prefixes` 为空字符串;
+* `[session] env` 有空条目、无名的 `!`、非法通配或追加保留变量。其他列表禁止通配，宿主命令列表禁止未知 CLI。旧 `[session.env_passthrough]` 报未知键并给出迁移提示。
 * `[[session.files]]`:`host` 非绝对且非 `~` 开头、`guest` 非相对路径或含 `..` 逃逸、同一 `guest` 重复;
 * `[image] tag` 为空。
 

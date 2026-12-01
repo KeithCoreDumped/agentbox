@@ -85,7 +85,7 @@ func Run(role Role, argv []string) int {
 		return exitRecursion
 	}
 
-	roots, err := workspace.ManagedRoots()
+	entries, err := workspace.Entries()
 	if err != nil {
 		// Fail closed: with the registry unreadable we cannot tell a
 		// managed workspace from an unmanaged one, so a passthrough
@@ -93,6 +93,10 @@ func Run(role Role, argv []string) int {
 		record(name, argv, cwd, "reject", "", string(routing.ReasonStateError), "", "agentbox")
 		fmt.Fprintf(os.Stderr, "Agentbox: cannot read workspace state: %v\n", err)
 		return exitStateError
+	}
+	roots := make([]string, 0, len(entries))
+	for root := range entries {
+		roots = append(roots, root)
 	}
 	defaultCfg := config.Default()
 	decision := routing.Decide(name, argv[1:], os.Getenv, cwd, defaultCfg.Routing.HostCommands[name], roots)
@@ -103,25 +107,32 @@ func Run(role Role, argv []string) int {
 	if canonical, err := workspace.Canonicalize(cwd); err == nil {
 		matchedRoot = workspace.MatchManagedRoot(canonical, roots)
 	}
-	if decision.Mode == routing.ModeHost && decision.Reason != routing.ReasonVersionProbe && matchedRoot == "" {
-		return passthrough(name, argv, decision, cwd, "")
-	}
-	if decision.Mode == routing.ModeManaged && matchedRoot == "" {
-		return managed(name, argv, decision, cwd, roots, defaultCfg)
-	}
 	cfg, cfgErr := config.Load()
 	if cfgErr != nil {
-		if decision.Reason == routing.ReasonVersionProbe {
+		if decision.Reason == routing.ReasonVersionProbe || (decision.Mode == routing.ModeHost && matchedRoot == "") {
 			return passthrough(name, argv, decision, cwd, cfgErr.Error())
 		}
 		id := recordError(name, argv, cwd, "reject", "managed", string(decision.Reason), decision.Workspace, "config", cfgErr.Error())
 		fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `agentbox config check`\ndetails: agentbox logs %s\n", cfgErr, shortExecID(id))
 		return exitConfig
 	}
+	profile := workspace.DefaultProfile
+	if matchedRoot != "" {
+		if entry := entries[matchedRoot]; entry.Profile != "" {
+			profile = entry.Profile
+		}
+		lists, err := grants.LoadLists(matchedRoot, profile)
+		if err != nil {
+			id := recordError(name, argv, cwd, "reject", "managed", string(decision.Reason), matchedRoot, "config", err.Error())
+			fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `%s`\ndetails: agentbox logs %s\n", err, confighint.Command(err), shortExecID(id))
+			return exitConfig
+		}
+		cfg = cfg.WithWorkspace(lists)
+	}
 	decision = routing.Decide(name, argv[1:], os.Getenv, cwd, cfg.Routing.HostCommands[name], roots)
 
 	if decision.Mode == routing.ModeManaged {
-		return managed(name, argv, decision, cwd, roots, cfg)
+		return managed(name, argv, decision, cwd, matchedRoot, profile, cfg)
 	}
 
 	return passthrough(name, argv, decision, cwd, "")
@@ -132,15 +143,7 @@ func Run(role Role, argv []string) int {
 // real CLI by its absolute in-container path. Failures never fall back
 // to the host CLI — that would run outside the sandbox the user asked
 // for.
-func managed(name string, argv []string, d routing.Decision, cwd string, roots []string, cfg config.Config) int {
-	root := d.Workspace
-	if root == "" {
-		// AGENTBOX_MODE=managed override without a prior workspace
-		// match: resolve the root the same way rule 5 does.
-		if canonical, err := workspace.Canonicalize(cwd); err == nil {
-			root = workspace.MatchManagedRoot(canonical, roots)
-		}
-	}
+func managed(name string, argv []string, d routing.Decision, cwd, root, profile string, cfg config.Config) int {
 	if root == "" {
 		record(name, argv, cwd, "reject", d.Mode.String(), string(d.Reason), "", "agentbox")
 		fmt.Fprintf(os.Stderr, "Agentbox: managed mode requested but no managed workspace matches %s\n", cwd)
@@ -153,13 +156,6 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "provisioning", "host "+name+" not found")
 		fmt.Fprintf(os.Stderr, "Agentbox: host %s not found; managed sessions run the host installation\nhint: install %s on the host (on PATH after the Agentbox shim directory), then retry; run `agentbox doctor`\ndetails: agentbox logs %s\n", name, name, shortExecID(id))
 		return exitNotFound
-	}
-
-	profile := workspace.DefaultProfile
-	if entries, err := workspace.Entries(); err == nil {
-		if e, ok := entries[root]; ok && e.Profile != "" {
-			profile = e.Profile
-		}
 	}
 
 	id := workspace.ID(root, profile)
@@ -178,7 +174,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	permission, permissionSource, err := grants.LoadPermission(root, profile)
 	if err != nil {
 		id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
-		fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `%s`\ndetails: agentbox logs %s\n", err, confighint.Grant, shortExecID(id))
+		fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `%s`\ndetails: agentbox logs %s\n", err, confighint.Command(err), shortExecID(id))
 		return exitConfig
 	}
 	fullAccess := permission == grants.PermissionFull
@@ -258,7 +254,12 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	if name == string(RoleAgy) {
 		hostHome, _ := os.UserHomeDir()
 		configWarnings = append(configWarnings, agybridge.ArgWarnings(argv[1:])...)
-		agyAuthMode = agybridge.AuthMode(os.Getenv)
+		agyAuthMode = agybridge.AuthMode(func(key string) string {
+			if cfg.EnvRules().Allows(key) {
+				return os.Getenv(key)
+			}
+			return ""
+		})
 		if agyAuthMode == agybridge.AuthAPIKey {
 			agyCredSource = agybridge.AuthAPIKey
 		} else {
@@ -369,7 +370,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			}
 		}
 	}
-	gw, err := prepareGateway(*c, execID, name, os.Environ(), cfg.Session.EnvPassthrough, codexCred)
+	gw, err := prepareGateway(*c, execID, name, os.Environ(), cfg.EnvRules(), codexCred)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Agentbox: cannot prepare gateway credentials")
 		return exitProvisioning
@@ -658,7 +659,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	}
 	cliArgv = append(cliArgv, userArgs...)
 	var execReport session.ExecReport
-	code, err := session.ExecHeldReport(*c, execID, execCwd, cliArgv, gw.Filter(os.Environ()), cfg.Session.EnvPassthrough, extraEnv, &execReport)
+	code, err := session.ExecHeldReport(*c, execID, execCwd, cliArgv, gw.Filter(os.Environ()), cfg.EnvRules(), extraEnv, &execReport)
 	// err == nil means the wrapper ran, and it installs before spawning
 	// the CLI — whatever the CLI's exit code, the removals were applied.
 	if err == nil && auxProtocolMatches {
@@ -668,7 +669,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			}
 		}
 	}
-	dropped := session.DroppedProxyEnv(*c, os.Environ(), cfg.Session.EnvPassthrough)
+	dropped := session.DroppedProxyEnv(*c, os.Environ(), cfg.EnvRules())
 	notices := collectNotices(*c, cfg, dropped, settingsSkipped, agySettingsSkipped, configWarnings)
 	for _, n := range execReport.Notices {
 		if n.Code != "dropped-proxy" {

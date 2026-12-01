@@ -38,7 +38,7 @@ func TestProxyTarget(t *testing.T) {
 func TestForwardEnvironmentCompatibility(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	c := container.Info{Labels: map[string]string{container.LabelHelperProtocol: "7"}}
-	wl := config.EnvPassthrough{Keys: []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}}
+	wl := config.EnvRules{Allow: []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}}
 	old := registerProxy
 	defer func() { registerProxy = old }()
 	calls := 0
@@ -91,7 +91,7 @@ func TestForwardEnvironmentCompatibility(t *testing.T) {
 func TestForwardErrorKeepsCauseWithoutValues(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	c := container.Info{Labels: map[string]string{container.LabelHelperProtocol: strconv.Itoa(auxfiles.TunnelProtocol)}}
-	wl := config.EnvPassthrough{Keys: []string{"HTTP_PROXY"}}
+	wl := config.EnvRules{Allow: []string{"HTTP_PROXY"}}
 	old := registerProxy
 	defer func() { registerProxy = old }()
 	for _, tc := range []struct {
@@ -122,7 +122,7 @@ func TestForwardErrorKeepsCauseWithoutValues(t *testing.T) {
 func TestForwardRewritesIPv6Loopback(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	c := container.Info{Labels: map[string]string{container.LabelHelperProtocol: strconv.Itoa(auxfiles.TunnelProtocol)}}
-	wl := config.EnvPassthrough{Keys: []string{"HTTP_PROXY"}}
+	wl := config.EnvRules{Allow: []string{"HTTP_PROXY"}}
 	old := registerProxy
 	defer func() { registerProxy = old }()
 	registerProxy = func(container.Info, string) (uint16, int, error) { return 7890, 0, nil }
@@ -148,7 +148,7 @@ func TestProbeLoopbackProxiesSortedByName(t *testing.T) {
 	}
 	defer l.Close()
 	addr := l.Addr().String()
-	wl := config.EnvPassthrough{Keys: []string{"HTTPS_PROXY", "ALL_PROXY", "HTTP_PROXY"}}
+	wl := config.EnvRules{Allow: []string{"HTTPS_PROXY", "ALL_PROXY", "HTTP_PROXY"}}
 	got := ProbeLoopbackProxies([]string{"HTTPS_PROXY=http://" + addr, "HTTP_PROXY=http://" + addr, "ALL_PROXY=socks5://" + addr}, wl)
 	var names []string
 	for _, p := range got {

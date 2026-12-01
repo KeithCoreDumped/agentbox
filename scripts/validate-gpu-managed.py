@@ -23,7 +23,7 @@ env = dict(os.environ, CLAUDE_CONFIG_DIR=str(base / "claude-config"), XDG_CONFIG
            XDG_STATE_HOME=str(base / "state"))
 config = base / "config/agentbox"
 config.mkdir(parents=True)
-(config / "config.toml").write_text('[image]\ntag = ' + json.dumps(image) + '\n[session.env_passthrough]\nkeys = ["CUDA_VISIBLE_DEVICES"]\n')
+(config / "config.toml").write_text('[image]\ntag = ' + json.dumps(image) + '\n[session]\nenv = ["CUDA_VISIBLE_DEVICES"]\n')
 for key in list(env):
     if key.startswith(("ANTHROPIC_", "OPENAI_", "XAI_")):
         del env[key]

@@ -73,10 +73,10 @@ func NewExecID() string {
 // whole lifetime — the kernel releases it on any exit, SIGKILL included,
 // which is what the per-container reaper blocks on. On TERM/INT/HUP the
 // shim additionally runs the reverse-kill fast path before exiting.
-func Exec(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvPassthrough, extraEnv []string) (int, error) {
+func Exec(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvRules, extraEnv []string) (int, error) {
 	return execSession(c, execID, cwd, argv, environ, wl, extraEnv, false, nil)
 }
-func ExecHeld(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvPassthrough, extraEnv []string) (int, error) {
+func ExecHeld(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvRules, extraEnv []string) (int, error) {
 	return execSession(c, execID, cwd, argv, environ, wl, extraEnv, true, nil)
 }
 func LockExec(runDir, id string) (func(), error) { return LockExecAs(runDir, id, "") }
@@ -111,7 +111,7 @@ func LockExecAs(runRW, id, cli string) (func(), error) {
 	}
 	return func() { _ = rundir.Unlock(f); _ = d.Remove(rel); _ = d.Close() }, nil
 }
-func execSession(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvPassthrough, extraEnv []string, held bool, report *ExecReport) (int, error) {
+func execSession(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvRules, extraEnv []string, held bool, report *ExecReport) (int, error) {
 	if len(argv) == 0 || argv[0] == "" {
 		return 0, &ProvisionError{Cause: "empty command"}
 	}
@@ -247,74 +247,19 @@ func execSession(c container.Info, execID, cwd string, argv, environ []string, w
 	return code, nil
 }
 
-// envNever lists variables never forwarded into the container
-// (design 03 §2): PATH/HOME/USER/LOGNAME/SHELL/NODE_OPTIONS would corrupt the
-// container environment, and AGENTBOX_* is fixed at docker create (or,
-// like AGENTBOX_CODEX_*, a Codex bridge input whose key is re-injected
-// by agentbox itself). CODEX_HOME and
-// CLAUDE_CONFIG_DIR would carry a host path into the Linux container
-// (host Claude settings are projected by file instead, design 02 §8.3),
-// and CODEX_API_KEY / CODEX_ACCESS_TOKEN would bypass the single Codex
-// credential bridge (design 02 §8) — all despite matching the CODEX_ /
-// CLAUDE_ prefixes. GROK_HOME / GROK_CONFIG_PATH / GROK_LOG_FILE /
-// GROK_AUTH_PROVIDER_COMMAND carry host paths or host commands, and
-// GROK_CONFIG is a caller overlay managed sessions do not support
-// (design 02 §8.5) — despite the GROK_ prefix. Grok keys and endpoints
-// (XAI_API_KEY, GROK_XAI_API_BASE_URL, ...) are forwarded like Claude's.
-var envNever = map[string]bool{
-	"PATH":                             true,
-	"HOME":                             true,
-	"USER":                             true,
-	"LOGNAME":                          true,
-	"NODE_OPTIONS":                     true,
-	"SHELL":                            true,
-	"CODEX_HOME":                       true,
-	"CODEX_API_KEY":                    true,
-	"CODEX_ACCESS_TOKEN":               true,
-	"CLAUDE_CONFIG_DIR":                true,
-	"GROK_HOME":                        true,
-	"GROK_CONFIG":                      true,
-	"GROK_CONFIG_PATH":                 true,
-	"GROK_AUTH_PROVIDER_COMMAND":       true,
-	"GROK_LOG_FILE":                    true,
-	"AGY_CLI_FORCE_FILE_TOKEN_STORAGE": true,
-	"AGY_CLI_DISABLE_AUTO_UPDATE":      true,
-	"AGY_ACCOUNT":                      true,
-	"AGY_ADC_AUTH":                     true,
-	"GOOGLE_APPLICATION_CREDENTIALS":   true,
-	"GOOGLE_GENAI_USE_VERTEXAI":        true,
-}
-
-var envNeverPrefixes = []string{"AGENTBOX_", "ANTIGRAVITY_", "AGY_LLM_GATEWAY_"}
-
-func isEnvNever(key string) bool {
-	if envNever[key] {
-		return true
-	}
-	for _, p := range envNeverPrefixes {
-		if strings.HasPrefix(key, p) {
-			return true
-		}
-	}
-	return false
-}
-
 // passthroughEnv selects K=V strings from environ per the whitelist —
 // exact keys plus prefix matches, minus the never-forward list and any
 // loopback proxy (see DroppedLoopbackProxies). Sorted
 // for determinism. Values never reach the log or docker argv
 // (design 03 §2).
-func passthroughEnv(environ []string, wl config.EnvPassthrough) []string {
+func passthroughEnv(environ []string, wl config.EnvRules) []string {
 	var out []string
 	for _, kv := range environ {
 		key, _, ok := strings.Cut(kv, "=")
 		if !ok {
 			continue
 		}
-		if isEnvNever(key) {
-			continue
-		}
-		if envAllowed(key, wl) && !loopbackProxy(kv) {
+		if wl.Allows(key) && !loopbackProxy(kv) {
 			out = append(out, kv)
 		}
 	}
@@ -327,14 +272,14 @@ func passthroughEnv(environ []string, wl config.EnvPassthrough) []string {
 // loopback address: inside the container that is the container's own
 // loopback, never the host proxy (design 03 §2.2). Names only — the
 // values stay out of logs and doctor output.
-func DroppedLoopbackProxies(environ []string, wl config.EnvPassthrough) []string {
+func DroppedLoopbackProxies(environ []string, wl config.EnvRules) []string {
 	var names []string
 	for _, kv := range environ {
 		key, _, ok := strings.Cut(kv, "=")
-		if !ok || isEnvNever(key) {
+		if !ok {
 			continue
 		}
-		if envAllowed(key, wl) && loopbackProxy(kv) {
+		if wl.Allows(key) && loopbackProxy(kv) {
 			names = append(names, key)
 		}
 	}
@@ -398,20 +343,6 @@ func dockerEnv(base, forwarded []string) (names, env []string) {
 	return names, env
 }
 
-func envAllowed(key string, wl config.EnvPassthrough) bool {
-	for _, k := range wl.Keys {
-		if key == k {
-			return true
-		}
-	}
-	for _, p := range wl.Prefixes {
-		if strings.HasPrefix(key, p) {
-			return true
-		}
-	}
-	return false
-}
-
 func FilterProxyEnv(environ []string) []string {
 	var out []string
 	for _, kv := range environ {
@@ -422,7 +353,7 @@ func FilterProxyEnv(environ []string) []string {
 	}
 	return out
 }
-func DroppedProxyEnv(c container.Info, environ []string, wl config.EnvPassthrough) []string {
+func DroppedProxyEnv(c container.Info, environ []string, wl config.EnvRules) []string {
 	if c.Labels[container.LabelNetwork] != "proxy" {
 		if proto, e := container.AppliedProtocol(c); e == nil && proto >= auxfiles.TunnelProtocol {
 			return nil
@@ -432,7 +363,7 @@ func DroppedProxyEnv(c container.Info, environ []string, wl config.EnvPassthroug
 	var names []string
 	for _, kv := range environ {
 		k, _, _ := strings.Cut(kv, "=")
-		if envAllowed(k, wl) && strings.HasSuffix(strings.ToLower(k), "_proxy") {
+		if wl.Allows(k) && strings.HasSuffix(strings.ToLower(k), "_proxy") {
 			names = append(names, k)
 		}
 	}
@@ -440,6 +371,6 @@ func DroppedProxyEnv(c container.Info, environ []string, wl config.EnvPassthroug
 	return names
 }
 
-func ExecHeldReport(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvPassthrough, extraEnv []string, report *ExecReport) (int, error) {
+func ExecHeldReport(c container.Info, execID, cwd string, argv, environ []string, wl config.EnvRules, extraEnv []string, report *ExecReport) (int, error) {
 	return execSession(c, execID, cwd, argv, environ, wl, extraEnv, true, report)
 }

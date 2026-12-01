@@ -19,6 +19,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
@@ -80,6 +81,17 @@ func (e *FileError) Error() string {
 }
 
 func (e *FileError) Unwrap() error { return e.Err }
+
+// SessionListError identifies errors in the workspace session and routing sections.
+type SessionListError struct{ Err error }
+
+func (e *SessionListError) Error() string { return e.Err.Error() }
+func (e *SessionListError) Unwrap() error { return e.Err }
+
+func listSection(key string) bool {
+	section, _, _ := strings.Cut(key, ".")
+	return section == "session" || section == "routing"
+}
 
 // Mount is one [[mount]] entry after validation and defaulting.
 type Mount struct {
@@ -164,57 +176,59 @@ func LoadWithConda(canonical, profile, recordedPrefix string) (Grant, error) {
 	return g, nil
 }
 
-// LoadPermission reads only the Decode step of the grant file for
-// (canonical, profile): an existing container is reused even when its
-// mount sources are gone, and the approval default must still apply
-// (design 02 §15.1). A missing file is the default.
-func LoadPermission(canonical, profile string) (permission, source string, err error) {
+// loadDecoded reads session settings without checking grant resource paths.
+func loadDecoded(canonical, profile string) (fileTOML, error) {
 	path := FilePath(canonical, profile)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return PermissionFull, PermissionSourceDefault, nil
+		return fileTOML{}, nil
 	}
 	if err != nil {
-		return "", "", &FileError{Path: path, Err: err}
+		return fileTOML{}, &FileError{Path: path, Err: err}
 	}
 	f, err := decode(data, canonical)
 	if err != nil {
-		return "", "", &FileError{Path: path, Err: err}
+		return fileTOML{}, &FileError{Path: path, Err: err}
+	}
+	return f, nil
+}
+
+// LoadLists reads the workspace list layer even when mount sources are unavailable.
+func LoadLists(canonical, profile string) (config.Lists, error) {
+	f, err := loadDecoded(canonical, profile)
+	return f.Lists, err
+}
+
+// LoadPermission reads the approval default without checking grant resource paths.
+func LoadPermission(canonical, profile string) (permission, source string, err error) {
+	f, err := loadDecoded(canonical, profile)
+	if err != nil {
+		return "", "", err
 	}
 	permission, source = Grant{Permission: f.Permission}.EffectivePermission()
 	return permission, source, nil
 }
 
 // LoadNetwork reads the configured network without validating resource paths.
-// Retained generations can be rolled back even after a grant mount disappears.
-// Decode errors remain errors so a rootless proxy request cannot be hidden.
 func LoadNetwork(canonical, profile string) (string, error) {
-	path := FilePath(canonical, profile)
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
-	if err != nil {
-		return "", &FileError{Path: path, Err: err}
-	}
-	f, err := decode(data, canonical)
-	if err != nil {
-		return "", &FileError{Path: path, Err: err}
-	}
-	return f.Network, nil
+	f, err := loadDecoded(canonical, profile)
+	return f.Network, err
 }
 
 type fileTOML struct {
-	ShmSize    *string      `toml:"shm_size"`
-	CUDA       *string      `toml:"cuda"`
-	GPU        bool         `toml:"gpu"`
-	UV         bool         `toml:"uv"`
-	Conda      bool         `toml:"conda"`
-	Network    string       `toml:"network"`
-	Workspace  string       `toml:"workspace"`
-	Permission string       `toml:"permission"`
-	Mounts     []mountTOML  `toml:"mount"`
-	Devices    []deviceTOML `toml:"device"`
+	Lists      config.Lists   `toml:"-"`
+	Session    toml.Primitive `toml:"session"`
+	Routing    toml.Primitive `toml:"routing"`
+	ShmSize    *string        `toml:"shm_size"`
+	CUDA       *string        `toml:"cuda"`
+	GPU        bool           `toml:"gpu"`
+	UV         bool           `toml:"uv"`
+	Conda      bool           `toml:"conda"`
+	Network    string         `toml:"network"`
+	Workspace  string         `toml:"workspace"`
+	Permission string         `toml:"permission"`
+	Mounts     []mountTOML    `toml:"mount"`
+	Devices    []deviceTOML   `toml:"device"`
 }
 
 type mountTOML struct {
@@ -254,20 +268,40 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 	if err != nil {
 		var parse toml.ParseError
 		if errors.As(err, &parse) {
-			return fileTOML{}, fmt.Errorf("invalid TOML at line %d, column %d", parse.Position.Line, parse.Position.Col)
+			problem := fmt.Errorf("invalid TOML at line %d, column %d", parse.Position.Line, parse.Position.Col)
+			if listSection(parse.LastKey) {
+				return fileTOML{}, &SessionListError{Err: problem}
+			}
+			return fileTOML{}, problem
 		}
 		return fileTOML{}, fmt.Errorf("invalid grant value type")
 	}
+	if md.IsDefined("session") {
+		if err := md.PrimitiveDecode(f.Session, &f.Lists.Session); err != nil {
+			return fileTOML{}, &SessionListError{Err: errors.New("session: invalid value type")}
+		}
+	}
+	if md.IsDefined("routing") {
+		if err := md.PrimitiveDecode(f.Routing, &f.Lists.Routing); err != nil {
+			return fileTOML{}, &SessionListError{Err: errors.New("routing: invalid value type")}
+		}
+	}
 	if keys := md.Undecoded(); len(keys) > 0 {
 		var problems []string
+		listError := false
 		for _, key := range keys {
+			listError = listError || listSection(key[0])
 			problem := "unknown grant key " + key.String()
 			if len(key) > 1 && (key[len(key)-1] == "gpu" || key[len(key)-1] == "conda" || key[len(key)-1] == "uv" || key[len(key)-1] == "shm_size" || key[len(key)-1] == "cuda") {
 				problem += "; " + key[len(key)-1] + " 须移到所有表之前 (move " + key[len(key)-1] + " before all tables)"
 			}
 			problems = append(problems, problem)
 		}
-		return fileTOML{}, errors.New(strings.Join(problems, "; "))
+		var err error = errors.New(strings.Join(problems, "; "))
+		if listError {
+			err = &SessionListError{Err: err}
+		}
+		return fileTOML{}, err
 	}
 	if f.Workspace != canonical {
 		return fileTOML{}, fmt.Errorf("workspace field %q does not match %s", f.Workspace, canonical)
@@ -277,6 +311,9 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 	}
 	if md.IsDefined("network") && f.Network != "default" && f.Network != "proxy" {
 		return fileTOML{}, fmt.Errorf("network must be default or proxy")
+	}
+	if err := errors.Join(f.Lists.Validate()...); err != nil {
+		return fileTOML{}, &SessionListError{Err: err}
 	}
 	return f, nil
 }

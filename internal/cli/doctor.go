@@ -198,6 +198,19 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 		d.ok("%s valid", configPath())
 	}
 
+	for _, list := range cfg.ListResults() {
+		d.info("%s", list.Name)
+		if len(list.Entries) == 0 {
+			d.info("  (empty)")
+		}
+		for _, entry := range list.Entries {
+			d.listEntry(entry)
+		}
+		for _, note := range list.Info {
+			d.info("  %s", note)
+		}
+	}
+
 	// 1. Docker CLI + daemon.
 	d.begin("Docker")
 	if v, err := container.DockerVersion(); err != nil {
@@ -318,13 +331,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	d.begin("Network")
-	for _, p := range session.ProbeLoopbackProxies(os.Environ(), cfg.Session.EnvPassthrough) {
-		if p.Reachable {
-			d.ok("%s: host loopback proxy reachable", p.Name)
-		} else {
-			d.warn("%s: host loopback proxy unreachable", p.Name)
-		}
-	}
+	d.probeLoopbackProxies("", os.Environ(), cfg.EnvRules())
 	if infos, e := container.List(); e == nil {
 		for _, c := range infos {
 			if c.State != "running" {
@@ -525,7 +532,12 @@ func (d *doctor) grokBridge(cfg config.Config) {
 // default support. Values are never printed.
 func (d *doctor) agyBridge(cfg config.Config) {
 	home, _ := os.UserHomeDir()
-	switch agybridge.AuthMode(os.Getenv) {
+	switch agybridge.AuthMode(func(key string) string {
+		if cfg.EnvRules().Allows(key) {
+			return os.Getenv(key)
+		}
+		return ""
+	}) {
 	case agybridge.AuthAPIKey:
 		d.ok("credential source: %s (%s set; %s = %q injected via --settings)",
 			agybridge.AuthAPIKey, agybridge.APIKeyEnv, agybridge.ModelProviderKey, agybridge.ModelProviderGemini)
@@ -747,6 +759,75 @@ func (d *doctor) environmentState(cfg config.Config) {
 	}
 }
 
+func (d *doctor) listEntry(entry config.ListEntry) {
+	if entry.DeniedBy != "" {
+		d.info("  %s — %s, denied (%s)", entry.Value, entry.Source, entry.DeniedBy)
+	} else {
+		d.info("  %s — %s", entry.Value, entry.Source)
+	}
+}
+
+func (d *doctor) probeLoopbackProxies(scope string, environ []string, rules config.EnvRules) {
+	for _, p := range session.ProbeLoopbackProxies(environ, rules) {
+		if p.Reachable {
+			d.ok("%s%s: host loopback proxy reachable", scope, p.Name)
+		} else {
+			d.warn("%s%s: host loopback proxy unreachable", scope, p.Name)
+		}
+	}
+}
+
+func (d *doctor) workspaceLists(cfg config.Config, root, profile string) {
+	local, err := grants.LoadLists(root, profile)
+	if err != nil {
+		d.fail("workspace %s session lists: %v", root, err)
+		return
+	}
+
+	global := make(map[string]config.ListResult)
+	for _, list := range cfg.ListResults() {
+		global[list.Name] = list
+	}
+	effective := cfg.WithWorkspace(local)
+	for _, list := range effective.ListResults() {
+		base := global[list.Name]
+		var changes []config.ListEntry
+		for _, entry := range list.Entries {
+			if !slices.Contains(base.Entries, entry) {
+				changes = append(changes, entry)
+			}
+		}
+		var notes []string
+		for _, note := range list.Info {
+			if !slices.Contains(base.Info, note) {
+				notes = append(notes, note)
+			}
+		}
+		if len(changes) == 0 && len(notes) == 0 {
+			continue
+		}
+		d.info("workspace %s %s", root, list.Name)
+		for _, change := range changes {
+			d.listEntry(change)
+		}
+		for _, note := range notes {
+			d.info("  %s", note)
+		}
+	}
+
+	// The global Network section checks the proxies shared by this workspace.
+	// Check any additional variables using the workspace's effective rules.
+	globalEnv := cfg.EnvRules()
+	var additional []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if !globalEnv.Allows(name) {
+			additional = append(additional, kv)
+		}
+	}
+	d.probeLoopbackProxies("workspace "+root+" ", additional, effective.EnvRules())
+}
+
 func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool, hostHome string) {
 	entries, err := workspace.Entries()
 	if err != nil {
@@ -771,6 +852,7 @@ func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool, hostHome 
 	sort.Strings(roots)
 	for _, root := range roots {
 		e := entries[root]
+		d.workspaceLists(cfg, root, e.Profile)
 		if hostHome != "" && workspace.Covers(root, hostHome) {
 			d.fail("workspace %s covers host HOME %s", root, hostHome)
 		}

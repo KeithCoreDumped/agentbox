@@ -1161,3 +1161,23 @@ func TestDoctorAgyPowerline(t *testing.T) {
 		})
 	}
 }
+
+func TestDoctorReportsSessionListSources(t *testing.T) {
+	setupDoctor(t, "2.0.5 (Claude Code)", "2.0.5 (Claude Code)", false)
+	writeConfig(t, `session.env = ["HF_*", "!TERM", "!BLOCKED"]`)
+	root, _ := managedWithGrant(t, `session.env = ["!HF_*", "LOCAL_TOKEN", "BLOCKED"]`)
+	_, badPath := managedWithGrant(t, `routing.host_commands.unknown = ["mcp"]`)
+	var out bytes.Buffer
+	if code := Run([]string{"doctor"}, &out, &out); code != 1 {
+		t.Fatalf("doctor exit = %d: %s", code, &out)
+	}
+	for _, want := range []string{
+		"TERM — built-in, denied (global)", "HF_* — global", "workspace " + root + " session.env",
+		"HF_* — global, denied (workspace)", "LOCAL_TOKEN — workspace", "BLOCKED — workspace, denied (global)",
+		badPath, "routing.host_commands.unknown: unknown CLI",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("doctor lacks %q:\n%s", want, &out)
+		}
+	}
+}

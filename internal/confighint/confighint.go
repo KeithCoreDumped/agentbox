@@ -1,6 +1,6 @@
 // Package confighint names the check command for a configuration error:
-// `agentbox grant check` when the workspace grant is at fault, otherwise
-// `agentbox config check` for the global config.toml.
+// `agentbox doctor` for workspace list errors, `agentbox grant check` for
+// other grant errors, and `agentbox config check` for the global config.toml.
 package confighint
 
 import (
@@ -14,6 +14,7 @@ import (
 )
 
 const (
+	Doctor = "agentbox doctor"
 	Config = "agentbox config check"
 	Grant  = "agentbox grant check"
 )
@@ -25,6 +26,10 @@ var loadConfig = config.Load
 func Command(err error) string {
 	if err == nil {
 		return Config
+	}
+	var listErr *grants.SessionListError
+	if errors.As(err, &listErr) {
+		return Doctor
 	}
 	var fileErr *grants.FileError
 	if errors.As(err, &fileErr) || strings.HasPrefix(err.Error(), "workspace grant:") {

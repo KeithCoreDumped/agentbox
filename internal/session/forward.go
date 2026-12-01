@@ -98,11 +98,11 @@ func proxyTarget(value string) (*url.URL, string, uint16, bool) {
 	}
 	return u, net.JoinHostPort(host, p), uint16(n), true
 }
-func forwardedProxyEnv(c container.Info, environ []string, wl config.EnvPassthrough, report *ExecReport) ([]string, error) {
+func forwardedProxyEnv(c container.Info, environ []string, wl config.EnvRules, report *ExecReport) ([]string, error) {
 	if c.Labels[container.LabelNetwork] == "proxy" {
 		for _, kv := range environ {
 			k, _, _ := strings.Cut(kv, "=")
-			if envAllowed(k, wl) && strings.HasSuffix(strings.ToLower(k), "_proxy") {
+			if wl.Allows(k) && strings.HasSuffix(strings.ToLower(k), "_proxy") {
 				report.Notices = append(report.Notices, logging.Notice{Code: "dropped-proxy", Message: "proxied workspace; proxy variable is not forwarded: " + k})
 			}
 		}
@@ -112,7 +112,7 @@ func forwardedProxyEnv(c container.Info, environ []string, wl config.EnvPassthro
 	var candidates []string
 	for _, kv := range environ {
 		k, _, _ := strings.Cut(kv, "=")
-		if envAllowed(k, wl) && loopbackProxy(kv) {
+		if wl.Allows(k) && loopbackProxy(kv) {
 			candidates = append(candidates, kv)
 		}
 	}
@@ -174,11 +174,11 @@ type LoopbackProbe struct {
 
 // ProbeLoopbackProxies reports names and reachability only, sorted by name;
 // callers must not log targets.
-func ProbeLoopbackProxies(environ []string, wl config.EnvPassthrough) []LoopbackProbe {
+func ProbeLoopbackProxies(environ []string, wl config.EnvRules) []LoopbackProbe {
 	var out []LoopbackProbe
 	for _, kv := range environ {
 		k, v, _ := strings.Cut(kv, "=")
-		if !envAllowed(k, wl) || !loopbackProxy(kv) {
+		if !wl.Allows(k) || !loopbackProxy(kv) {
 			continue
 		}
 		_, target, _, ok := proxyTarget(v)

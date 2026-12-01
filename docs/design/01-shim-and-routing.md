@@ -82,23 +82,24 @@ shim 收到调用后按以下顺序决定,命中即停止:
 
 | 调用 | 行为 |
 |---|---|
-| canonical cwd 不命中 managed root,且不是版本探测 | host passthrough,不读取配置。Agentbox 配置错误不应波及未 manage 的目录 |
-| 版本探测(第 8 节) | 始终 host passthrough；配置错误只记日志，不阻断宿主版本探测 |
+| canonical cwd 不命中 managed root,且未强制 managed 模式 | host passthrough |
+| 版本探测(第 8 节) | 全局配置错误只记日志，仍执行宿主版本探测 |
 | cwd 命中 managed root,或 `AGENTBOX_MODE=managed` | 以退出码 95 失败,stderr 输出配置错误与 `agentbox logs` 提示(`03` 第 5 节),包括本应命中 host-management 白名单的调用——白名单本身来自无效配置 |
 
-因此 routing 先做不依赖配置的判定(第 1、2 步与 managed root 匹配),只有结果可能是 managed 或版本探测时才加载配置。
+routing 先判定 `AGENTBOX_MANAGED=1` 与显式 host 模式，随后确定 managed root。正常调用读取全局配置；命中 managed root 时，同时读取该 workspace 的会话列表，按生效的宿主命令列表复判。workspace 会话列表有误时以 95 失败，提示运行 `agentbox doctor`。
 
 ### host-management 白名单
 
-按 CLI 分别维护,放在 `config.toml`,可由用户扩展。默认:
+每个 CLI 有一份内置列表。全局配置和 workspace 文件的 `[routing.host_commands]` 都可追加命令，或用 `!命令` 精确拒绝。任一层拒绝都优先；未知 CLI 名是配置错误。
 
 ```toml
 [routing.host_commands]
 claude = ["update", "doctor", "login", "logout", "auth", "mcp", "config", "setup-token", "--help", "-h"]
-codex  = ["login", "logout", "mcp", "--help", "-h"]
+codex  = ["login", "logout", "mcp", "completion", "completions", "update", "--help", "-h"]
 grok   = ["update", "login", "logout", "mcp", "plugin", "setup",
           "completions", "doctor", "leader", "clone", "cursor-worker",
           "--help", "-h"]
+agy    = ["update", "install", "changelog", "help", "--help", "-h", "--version"]
 ```
 
 `grok version`(子命令)不按版本探测处理,命中 managed root 时在容器内执行;`grok --version` / `-v` 仍走第 8 节。stdout 形如 `grok 1.0.41 (4220f3b224a6)`。

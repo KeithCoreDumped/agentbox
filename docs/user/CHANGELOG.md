@@ -6,6 +6,11 @@
 
 ## 未发布
 
+### 破坏性变更
+
+* 移除 `[session.env_passthrough]`，旧段会导致配置校验失败（退出码 95）。删除该段，在 `[session]` 中用 `env = ["GITHUB_TOKEN", "HF_*", "!HTTP_PROXY"]` 表示自定义差异。常用变量的内置转发规则继续生效。
+* 投影键和宿主命令的列表改为在默认值上追加。此前依赖整体替换来移除的默认项，现在须显式写成 `!条目`，例如在 `[session.claude_settings]` 中写 `keys = ["!theme"]`。这些列表支持 workspace 级配置，改动下次 exec 生效。详见 [会话列表](configuration.md#会话列表)。
+
 ### 新增
 
 * managed `agy` 会话开箱支持 agy-powerline：宿主按安装器默认位置 `~/.agy-powerline/` 安装时，脚本与配置每次 `agy` exec 复制进容器，`statusLine` 改用容器内的 `node` 运行同一脚本，`exec` 部件（如 `hostname -s`）可用。宿主卸载后，容器内副本在下一次 `agy` 会话中删除。自定义 `AGY_POWERLINE_HOME` 不受支持，`doctor` 会告警。详见 [配置](configuration.md#会话附属文件)。

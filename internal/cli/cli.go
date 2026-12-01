@@ -140,7 +140,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 }
 
 // configFailure reports a configuration error (exit 95) and names the check
-// command for the file at fault: grant check or config check.
+// command for the configuration at fault.
 func configFailure(err error, root string, stderr io.Writer) int {
 	id := session.NewExecID()
 	cat := "config"
@@ -234,6 +234,11 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	if cfgErr != nil {
 		return configFailure(cfgErr, root, stderr)
 	}
+	lists, err := grants.LoadLists(root, entry.Profile)
+	if err != nil {
+		return configFailure(err, root, stderr)
+	}
+	cfg = cfg.WithWorkspace(lists)
 	id := workspace.ID(root, entry.Profile)
 	unlock, err := container.LockSession(id)
 	if err != nil {
@@ -290,7 +295,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "agentbox: %s (using %s %s)\n", entry.Warning, name, entry.Version)
 		}
 	}
-	gw, e := session.PrepareGateway(*c, execID, "exec", os.Environ(), cfg.Session.EnvPassthrough, nil)
+	gw, e := session.PrepareGateway(*c, execID, "exec", os.Environ(), cfg.EnvRules(), nil)
 	if e != nil {
 		fmt.Fprintln(stderr, e)
 		return 92
@@ -304,8 +309,8 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	}
 	start := time.Now()
 	var execReport session.ExecReport
-	code, err := session.ExecHeldReport(*c, execID, execCwd, args[sep+1:], gw.Filter(os.Environ()), cfg.Session.EnvPassthrough, gw.Env, &execReport)
-	event := logging.Event{Event: "session", CLI: "exec", Mode: "managed", Reason: "management-command", Workspace: root, WorkspaceID: c.WorkspaceID(), Container: c.Name, Profile: entry.Profile, ExecID: execID, DurationMs: time.Since(start).Milliseconds(), ProxyForward: execReport.ProxyForward, Notices: execReport.Notices, DroppedEnv: session.DroppedProxyEnv(*c, os.Environ(), cfg.Session.EnvPassthrough)}
+	code, err := session.ExecHeldReport(*c, execID, execCwd, args[sep+1:], gw.Filter(os.Environ()), cfg.EnvRules(), gw.Env, &execReport)
+	event := logging.Event{Event: "session", CLI: "exec", Mode: "managed", Reason: "management-command", Workspace: root, WorkspaceID: c.WorkspaceID(), Container: c.Name, Profile: entry.Profile, ExecID: execID, DurationMs: time.Since(start).Milliseconds(), ProxyForward: execReport.ProxyForward, Notices: execReport.Notices, DroppedEnv: session.DroppedProxyEnv(*c, os.Environ(), cfg.EnvRules())}
 	if err != nil {
 		cat := session.ExecErrorCategory(err)
 		event.ErrorCategory = &cat

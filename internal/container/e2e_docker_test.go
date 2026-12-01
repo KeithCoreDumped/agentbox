@@ -1291,3 +1291,79 @@ func withoutPath(listing, p string) string {
 	}
 	return strings.Join(keep, "\n")
 }
+
+func TestE2EWorkspaceSessionLists(t *testing.T) {
+	e := e2eSetup(t)
+	root := e.agentbox()
+	other := e.mountDir("other-workspace")
+	t.Cleanup(func() {
+		id := workspace.ID(other, "default")
+		if err := RemoveWorkspace(id, io.Discard, nil); err != nil {
+			t.Errorf("remove other workspace: %v", err)
+		}
+	})
+	home := e.mountDir("isolated-home")
+	bin := e.mountDir("bin")
+	dockerPath, err := exec.LookPath("docker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dockerPath, filepath.Join(bin, "docker")); err != nil {
+		t.Fatal(err)
+	}
+	cli := filepath.Join(bin, "agentbox")
+	build := exec.Command("go", "build", "-tags", "agentbox_e2e_volume", "-o", cli, "../../cmd/agentbox")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build Agentbox: %v\n%s", err, out)
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(cli, args...)
+		cmd.Env = append(os.Environ(),
+			"HOME="+home, "PATH="+bin, "AGENTBOX_MODE=", "AGENTBOX_MANAGED=",
+			"GITHUB_TOKEN=config-e2e-global", "HF_TOKEN=config-e2e-prefix",
+			"ABX_LOCAL_TOKEN=config-e2e-local", "ABX_DENIED=config-e2e-denied",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("agentbox %q: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	write := func(path, contents string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(paths.ConfigDir(), "config.toml"), fmt.Sprintf(`[image]
+tag = %q
+[session]
+env = ["GITHUB_TOKEN", "HF_*", "!ABX_DENIED"]
+`, e.image))
+	for _, dir := range []string{root, other} {
+		run("manage", dir)
+	}
+	probe := func(dir, want string) {
+		t.Helper()
+		out := run("exec", dir, "--", "/bin/sh", "-c",
+			`printf 'SESSION_LISTS=%s:%s:%s:%s\n' "${GITHUB_TOKEN-unset}" "${HF_TOKEN-unset}" "${ABX_LOCAL_TOKEN-unset}" "${ABX_DENIED-unset}"`)
+		if !strings.Contains(out, "SESSION_LISTS="+want+"\n") {
+			t.Fatalf("workspace %s env: got %q, want %s", dir, out, want)
+		}
+	}
+	probe(root, "config-e2e-global:config-e2e-prefix:unset:unset")
+	before := e.only(root)
+	write(grants.FilePath(root, "default"), fmt.Sprintf(`workspace = %q
+[session]
+env = ["!HF_*", "ABX_LOCAL_TOKEN", "ABX_DENIED"]
+`, root))
+	probe(root, "config-e2e-global:unset:config-e2e-local:unset")
+	probe(other, "config-e2e-global:config-e2e-prefix:unset:unset")
+	if after := e.only(root); after.ID != before.ID || after.GrantsDigest() != before.GrantsDigest() {
+		t.Fatalf("list edit changed container or grant digest: before %s, after %s", before.ID, after.ID)
+	}
+}

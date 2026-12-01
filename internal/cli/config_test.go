@@ -393,3 +393,39 @@ func TestConfigCheckBuiltinAuxFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionListConfigFailuresAndInfo(t *testing.T) {
+	verbEnv(t)
+	for _, tc := range []struct{ body, want string }{
+		{`[session.env_passthrough]`, "use [session] env"},
+		{`session.env = ["PATH"]`, "reserved"},
+		{`session.env = ["HF_*_TOKEN"]`, "invalid list entry"},
+		{`routing.host_commands.example = []`, "unknown CLI"},
+	} {
+		writeConfig(t, tc.body)
+		var out bytes.Buffer
+		if code := Run([]string{"config", "check"}, &out, &out); code != 95 || !strings.Contains(out.String(), tc.want) {
+			t.Errorf("config check for %s = %d: %s", tc.body, code, &out)
+		}
+	}
+
+	writeConfig(t, `session.env = ["TERM", "!TERM", "!PATH", "!TYPO"]`)
+	var out bytes.Buffer
+	if code := Run([]string{"config", "check"}, &out, &out); code != 0 {
+		t.Fatalf("config check = %d: %s", code, &out)
+	}
+	for _, note := range []string{"repeats a built-in", "both added and denied", "already blocked", "matches no built-in"} {
+		if !strings.Contains(out.String(), note) {
+			t.Errorf("config check lacks %q: %s", note, &out)
+		}
+	}
+
+	for _, body := range []string{`session.env = ["PATH"]`, `session.env = "PATH"`, `routing.other = []`} {
+		root, _ := managedWithGrant(t, body)
+		out.Reset()
+		if code := Run([]string{"exec", root, "--", "true"}, &out, &out); code != 95 ||
+			!strings.Contains(out.String(), "agentbox doctor") {
+			t.Errorf("exec with invalid workspace config %s = %d: %s", body, code, &out)
+		}
+	}
+}

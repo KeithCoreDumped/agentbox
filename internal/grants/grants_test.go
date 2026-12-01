@@ -2,6 +2,7 @@ package grants
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -569,5 +570,42 @@ func TestNetworkDigestCompatibility(t *testing.T) {
 	}
 	if _, e := Parse([]byte("workspace = \"/tmp/workspace\"\nnetwork = \"unknown\"\n"), "/tmp/workspace"); e == nil {
 		t.Fatal("invalid network accepted")
+	}
+}
+
+func TestWorkspaceListsDecodeWithoutMountsAndKeepDigest(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	path := FilePath(testWorkspace, "default")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	base := fmt.Sprintf("workspace = %q\n", testWorkspace)
+	lists := "\n[session]\nenv = [\"!HF_*\", \"LOCAL_TOKEN\"]\n[routing.host_commands]\nclaude = [\"!mcp\"]\n"
+	g, err := Parse([]byte(base+lists), testWorkspace)
+	if err != nil || Digest(g) != Digest(Grant{}) {
+		t.Fatalf("lists changed grant digest or failed to parse: %+v %v", g, err)
+	}
+	missing := filepath.Join(t.TempDir(), "missing")
+	grant := base + fmt.Sprintf("[[mount]]\npath = %q\n", missing) + lists
+	if err := os.WriteFile(path, []byte(grant), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(testWorkspace, "default"); err == nil {
+		t.Fatal("mount validation unexpectedly succeeded")
+	}
+	layer, err := LoadLists(testWorkspace, "default")
+	if err != nil || fmt.Sprint(layer.Session.Env) != "[!HF_* LOCAL_TOKEN]" ||
+		fmt.Sprint(layer.Routing.HostCommands["claude"]) != "[!mcp]" {
+		t.Fatalf("LoadLists = %+v, %v", layer, err)
+	}
+	for _, invalid := range []string{
+		"session.env = [\"PATH\"]", "session.env_passthrough.keys = []",
+		"session.codex_config.keys = [\"!tui.*\"]", "session.files = []",
+		"routing.host_commands.missing = []", "routing.other = true",
+		"proxy.enable = true",
+	} {
+		if _, err := Parse([]byte(base+invalid+"\n"), testWorkspace); err == nil {
+			t.Errorf("workspace accepted %s", invalid)
+		}
 	}
 }

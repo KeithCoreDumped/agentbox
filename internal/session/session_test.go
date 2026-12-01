@@ -16,8 +16,8 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/proxy"
 )
 
-func testWhitelist() config.EnvPassthrough {
-	return config.Default().Session.EnvPassthrough
+func testWhitelist() config.EnvRules {
+	return config.Default().EnvRules()
 }
 
 func TestPassthroughEnv(t *testing.T) {
@@ -82,7 +82,7 @@ func TestPassthroughEnv(t *testing.T) {
 }
 
 func TestIdentityEnvNeverForwardedEvenWhenWhitelisted(t *testing.T) {
-	wl := config.EnvPassthrough{Keys: []string{"HOME", "USER", "LOGNAME", "TERM"}}
+	wl := config.EnvRules{Allow: []string{"HOME", "USER", "LOGNAME", "TERM"}}
 	got := passthroughEnv([]string{
 		"HOME=/other", "USER=other", "LOGNAME=other", "TERM=xterm",
 	}, wl)
@@ -122,8 +122,8 @@ func TestAgyEnvPassthroughAndNever(t *testing.T) {
 
 	// Even when explicitly whitelisted via keys and prefixes, all new envNever keys
 	// and ANTIGRAVITY_* / AGY_LLM_GATEWAY_* prefixes remain blocked.
-	explicitWL := config.EnvPassthrough{
-		Keys: []string{
+	explicitWL := config.EnvRules{
+		Allow: []string{
 			"AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
 			"AGY_CLI_DISABLE_AUTO_UPDATE",
 			"AGY_ACCOUNT",
@@ -131,11 +131,9 @@ func TestAgyEnvPassthroughAndNever(t *testing.T) {
 			"GOOGLE_APPLICATION_CREDENTIALS",
 			"GOOGLE_GENAI_USE_VERTEXAI",
 			"TERM",
-		},
-		Prefixes: []string{
-			"ANTIGRAVITY_",
-			"AGY_LLM_GATEWAY_",
-			"AGENTBOX_",
+			"ANTIGRAVITY_*",
+			"AGY_LLM_GATEWAY_*",
+			"AGENTBOX_*",
 		},
 	}
 	blockedEnv := []string{
@@ -173,7 +171,7 @@ func TestLoopbackProxyWithheld(t *testing.T) {
 		"ANTHROPIC_BASE_URL=http://127.0.0.1:8080", // not a proxy variable
 	}
 	wl := testWhitelist()
-	wl.Keys = append(wl.Keys, "ALL_PROXY", "FTP_PROXY")
+	wl.Allow = append(wl.Allow, "ALL_PROXY", "FTP_PROXY")
 	got := passthroughEnv(env, wl)
 	want := []string{
 		"ANTHROPIC_BASE_URL=http://127.0.0.1:8080",
@@ -496,7 +494,7 @@ func TestProxyWorkspaceFiltersAllProxyVariables(t *testing.T) {
 // With the gateway on, only tokens reach the workspace: known keys are
 // replaced and any other forwarded credential is withheld.
 func TestGatewayPlanKeepsRealKeysOnHost(t *testing.T) {
-	wl := config.Default().Session.EnvPassthrough
+	wl := config.Default().EnvRules()
 	env := []string{
 		"ANTHROPIC_API_KEY=real-anthropic", "ANTHROPIC_BASE_URL=https://api.private.example",
 		"XAI_API_KEY=real-xai", "CODEX_API_KEY=real-codex", "CLAUDE_CODE_OAUTH_TOKEN=real-oauth",
@@ -514,16 +512,39 @@ func TestGatewayPlanKeepsRealKeysOnHost(t *testing.T) {
 	if fmt.Sprint(p.urls) != "[ANTHROPIC_BASE_URL GROK_XAI_API_BASE_URL]" {
 		t.Fatalf("urls=%v", p.urls)
 	}
-	if fmt.Sprint(p.withheld) != "[CLAUDE_CODE_OAUTH_TOKEN CODEX_API_KEY]" {
+	if fmt.Sprint(p.withheld) != "[CLAUDE_CODE_OAUTH_TOKEN]" {
 		t.Fatalf("withheld=%v", p.withheld)
 	}
 	g := Gateway{Withheld: p.withheld}
-	if out := strings.Join(g.Filter(env), " "); strings.Contains(out, "real-codex") || strings.Contains(out, "real-oauth") {
+	if out := strings.Join(passthroughEnv(g.Filter(env), wl), " "); strings.Contains(out, "real-codex") || strings.Contains(out, "real-oauth") {
 		t.Fatalf("filter kept a withheld credential: %s", out)
 	}
 
 	p = planGateway([]string{"CLAUDE_CODE_USE_BEDROCK=1", "ANTHROPIC_API_KEY=real", "CODEX_API_KEY=real-codex"}, wl, nil)
-	if len(p.creds) != 0 || len(p.urls) != 0 || fmt.Sprint(p.withheld) != "[CODEX_API_KEY]" || len(p.warnings) != 1 {
+	if len(p.creds) != 0 || len(p.urls) != 0 || len(p.withheld) != 0 || len(p.warnings) != 1 {
 		t.Fatalf("bedrock plan=%+v", p)
+	}
+}
+
+func TestDeniedAndAddedEnvAtGatewayAndProxy(t *testing.T) {
+	wl := config.Default().WithWorkspace(config.Lists{Session: config.SessionLists{Env: []string{
+		"!ANTHROPIC_*", "!CLAUDE_CODE_USE_BEDROCK", "!HTTP_PROXY", "!GROK_XAI_API_BASE_URL", "GITHUB_TOKEN",
+	}}}).EnvRules()
+	env := []string{
+		"ANTHROPIC_API_KEY=fixture-key", "ANTHROPIC_BASE_URL=https://example.test",
+		"CLAUDE_CODE_USE_BEDROCK=1", "GITHUB_TOKEN=fixture-token", "XAI_API_KEY=fixture-xai",
+		"HTTP_PROXY=http://127.0.0.1:9",
+	}
+	plan := planGateway(env, wl, nil)
+	if len(plan.creds) != 0 || len(plan.urls) != 0 ||
+		strings.Join(plan.withheld, ",") != "XAI_API_KEY" || len(plan.warnings) != 0 {
+		t.Fatalf("unexpected gateway plan: %+v", plan)
+	}
+	if got := strings.Join(passthroughEnv(env, wl), " "); got != "GITHUB_TOKEN=fixture-token XAI_API_KEY=fixture-xai" {
+		t.Fatalf("forwarded = %s", got)
+	}
+	if len(ProbeLoopbackProxies(env, wl)) != 0 || len(DroppedLoopbackProxies(env, wl)) != 0 ||
+		len(DroppedProxyEnv(container.Info{Labels: map[string]string{container.LabelNetwork: "proxy"}}, env, wl)) != 0 {
+		t.Fatal("denied HTTP_PROXY participated in proxy detection")
 	}
 }
