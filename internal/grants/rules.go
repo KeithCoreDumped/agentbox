@@ -1,6 +1,7 @@
 package grants
 
 import (
+	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 	"path/filepath"
 	"strings"
 )
@@ -13,7 +14,7 @@ var (
 		"/etc", "/proc", "/sys", "/dev", "/run", "/var/run", "/boot",
 	}
 	rejectedHomeNames = []string{
-		".ssh", ".claude", ".codex", ".grok", ".gemini", ".config", ".aws", ".gnupg", ".docker", ".kube",
+		".ssh", ".claude", ".codex", ".grok", ".gemini", ".config", ".aws", ".gnupg", ".docker", ".kube", ".agy-powerline",
 	}
 )
 
@@ -42,11 +43,22 @@ func rejectedSource(path string) string {
 		if path == home {
 			return "path is the home directory"
 		}
-		for _, name := range rejectedHomeNames {
-			p := filepath.Join(home, name)
-			if path == p || strings.HasPrefix(path, p+"/") {
-				return "path is under ~/" + name
-			}
+		if dir := SensitiveHomeDir(path, home); dir != "" {
+			return "path is under " + dir
+		}
+	}
+	return ""
+}
+
+// SensitiveHomeDir returns the matching HOME-relative directory for
+// a canonical path, or an empty string when the path is outside the list.
+func SensitiveHomeDir(path, home string) string {
+	if home == "" {
+		return ""
+	}
+	for _, name := range rejectedHomeNames {
+		if workspace.Covers(filepath.Join(home, name), path) {
+			return "~/" + name
 		}
 	}
 	return ""

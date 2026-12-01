@@ -136,6 +136,11 @@ type Operation struct {
 	TmpCleared           bool            `json:"tmpCleared,omitempty"`
 	TmpImported          bool            `json:"tmpImported,omitempty"`
 	TmpRestored          bool            `json:"tmpRestored,omitempty"`
+	// TmpInCommit marks a replacement whose stopped source cannot start
+	// because bind sources the new container drops are missing: /tmp is
+	// not transferred and stays in the committed snapshot (plan
+	// 261129-host-input-trust §2.8). TmpToken is still set.
+	TmpInCommit bool `json:"tmpInCommit,omitempty"`
 
 	// Command is the user command that resumes this operation, for
 	// example "grant apply" or "upgrade".

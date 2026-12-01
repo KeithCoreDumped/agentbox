@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/oauthbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/reserved"
@@ -160,8 +161,10 @@ func ValidateOAuthToken(raw []byte) error {
 
 // LoadOAuth reads and validates the host agy OAuth credential. Result.Raw is
 // preserved verbatim (exact bytes, no field reassembly).
-func LoadOAuth(home string) (oauthbridge.Result, error) {
-	res, err := readOAuth(OAuthSpec(home))
+func LoadOAuth(home string, input ...*hostinput.Reader) (oauthbridge.Result, error) {
+	spec := OAuthSpec(home)
+	spec.Input = hostinput.First(input)
+	res, err := readOAuth(spec)
 	if err != nil {
 		return oauthbridge.Result{}, fmt.Errorf("cannot load agy OAuth credential (%w); sign in on the host with `agy` or set GEMINI_API_KEY", err)
 	}
@@ -173,8 +176,10 @@ func LoadOAuth(home string) (oauthbridge.Result, error) {
 
 // ProbeOAuth checks whether a host agy OAuth credential is present without
 // reading secret values.
-func ProbeOAuth(home string) oauthbridge.ProbeResult {
-	return probeOAuth(OAuthSpec(home))
+func ProbeOAuth(home string, input ...*hostinput.Reader) oauthbridge.ProbeResult {
+	spec := OAuthSpec(home)
+	spec.Input = hostinput.First(input)
+	return probeOAuth(spec)
 }
 
 // CallerSettings reports whether the caller's argv already carries --settings
@@ -195,8 +200,8 @@ func CallerSettings(args []string) bool {
 // projection) and copies the allowlisted top-level keys. Reserved keys are
 // skipped with a warning naming only the key. Parse errors report path and
 // line:col and never echo values.
-func Project(path string, keys []string) (projection map[string]any, warnings []string, err error) {
-	data, err := os.ReadFile(path)
+func Project(path string, keys []string, input ...*hostinput.Reader) (projection map[string]any, warnings []string, err error) {
+	data, err := hostinput.ReadFile(hostinput.First(input), path, hostinput.MaxConfigSize)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return map[string]any{}, nil, nil

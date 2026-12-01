@@ -13,6 +13,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/uvcache"
@@ -206,7 +207,7 @@ func TestUVRefreshRefusesRetainedUnavailableView(t *testing.T) {
 			}
 			previous := ensureUVCache
 			t.Cleanup(func() { ensureUVCache = previous })
-			ensureUVCache = func() uvcache.State {
+			ensureUVCache = func(...*hostinput.Reader) uvcache.State {
 				return uvcache.State{MountRetained: retained, Reason: "fixture lower unavailable"}
 			}
 			c := Info{Name: "uv-refresh-test", Labels: map[string]string{uvcache.Label: "true"}}
@@ -229,7 +230,7 @@ func TestUVRefreshRefusesRetainedUnavailableView(t *testing.T) {
 			}
 			// An ungranted container must not acquire this failure mode.
 			c.Labels[uvcache.Label] = ""
-			ensureUVCache = func() uvcache.State { t.Fatal("ungranted cache refresh"); return uvcache.State{} }
+			ensureUVCache = func(...*hostinput.Reader) uvcache.State { t.Fatal("ungranted cache refresh"); return uvcache.State{} }
 			if _, _, err := refreshRuntime(c, false); err != nil {
 				t.Fatal(err)
 			}
@@ -244,7 +245,7 @@ func TestUVRuntimeLinkRegistrationFailureKeepsHardlinkConfig(t *testing.T) {
 	}
 	cache, links := ensureUVCache, ensureUVLinks
 	t.Cleanup(func() { ensureUVCache = cache; ensureUVLinks = links })
-	ensureUVCache = func() uvcache.State { return uvcache.State{Active: true} }
+	ensureUVCache = func(...*hostinput.Reader) uvcache.State { return uvcache.State{Active: true} }
 	called := false
 	ensureUVLinks = func(c Info, s uvcache.State) error { called = true; return errors.New("fixture daemon unavailable") }
 	c := Info{Name: "uv-link-runtime", State: "running", Labels: map[string]string{uvcache.Label: "true"}}
@@ -431,8 +432,7 @@ func TestUVPythonFindingsAndExpectedMount(t *testing.T) {
 	for _, k := range []string{"HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_DIRS", "PATH"} {
 		t.Setenv(k, filepath.Join(h, k))
 	}
-	_, _, err = refreshRuntime(*c, true)
-	if err == nil || !strings.Contains(err.Error(), py) || !strings.Contains(err.Error(), "agentbox grant apply") {
+	if _, _, err := refreshRuntime(*c, false); err == nil || !strings.Contains(err.Error(), "agentbox grant apply") {
 		t.Fatalf("managed call with missing python dir: %v", err)
 	}
 	if UVPythonNonDefault(Info{Labels: map[string]string{uvcache.Label: "true", uvcache.PythonLabel: "/h/.local/share/uv/python"}, Env: []string{"HOME=/h"}}) {

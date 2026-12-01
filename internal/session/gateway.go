@@ -59,11 +59,12 @@ type gatewayPlan struct {
 	warnings []string
 }
 
-// planGateway decides substitutions from the caller environment only.
-func planGateway(environ []string, wl config.EnvPassthrough, codex *CodexCredential) gatewayPlan {
+// planGateway uses only built-in forwarded variables from the caller.
+// An explicitly denied gateway URL leaves the associated credential withheld.
+func planGateway(environ []string, wl config.EnvRules, codex *CodexCredential) gatewayPlan {
 	env := map[string]string{}
 	for _, kv := range environ {
-		if k, v, ok := strings.Cut(kv, "="); ok {
+		if k, v, ok := strings.Cut(kv, "="); ok && wl.GatewayEligible(k) {
 			env[k] = v
 		}
 	}
@@ -77,7 +78,7 @@ func planGateway(environ []string, wl config.EnvPassthrough, codex *CodexCredent
 			anthropic = "https://api.anthropic.com"
 		}
 		for _, x := range []struct{ name, style string }{{"ANTHROPIC_API_KEY", "api-key"}, {"ANTHROPIC_AUTH_TOKEN", "bearer"}} {
-			if v := env[x.name]; v != "" {
+			if v := env[x.name]; v != "" && !wl.Denied("ANTHROPIC_BASE_URL") {
 				p.creds = append(p.creds, proxy.Credential{Endpoint: anthropic, Value: v, Style: x.style, Env: x.name})
 			}
 		}
@@ -92,10 +93,10 @@ func planGateway(environ []string, wl config.EnvPassthrough, codex *CodexCredent
 	if xai == "" {
 		xai = "https://api.x.ai/v1"
 	}
-	if v := env["XAI_API_KEY"]; v != "" {
+	if v := env["XAI_API_KEY"]; v != "" && !wl.Denied("GROK_XAI_API_BASE_URL") {
 		p.creds = append(p.creds, proxy.Credential{Endpoint: xai, Value: v, Style: "bearer", Env: "XAI_API_KEY"})
 	}
-	if env["XAI_API_KEY"] != "" || env["GROK_XAI_API_BASE_URL"] != "" || env["XAI_API_BASE_URL"] != "" {
+	if !wl.Denied("GROK_XAI_API_BASE_URL") && (env["XAI_API_KEY"] != "" || env["GROK_XAI_API_BASE_URL"] != "" || env["XAI_API_BASE_URL"] != "") {
 		p.urls = append(p.urls, "GROK_XAI_API_BASE_URL")
 	}
 	if env["XAI_API_BASE_URL"] != "" {
@@ -109,7 +110,7 @@ func planGateway(environ []string, wl config.EnvPassthrough, codex *CodexCredent
 		replaced[c.Env] = true
 	}
 	for k, v := range env {
-		if v == "" || replaced[k] || !envAllowed(k, wl) || !credentialName.MatchString(k) {
+		if v == "" || replaced[k] || !credentialName.MatchString(k) {
 			continue
 		}
 		// Bedrock/Vertex keep the existing Anthropic passthrough.
@@ -125,7 +126,7 @@ func planGateway(environ []string, wl config.EnvPassthrough, codex *CodexCredent
 // PrepareGateway registers this session's tokens when the active proxy
 // version has the gateway on. The caller holds the exec lock and must call
 // Revoke before releasing it.
-func PrepareGateway(c container.Info, id, cli string, environ []string, wl config.EnvPassthrough, codex *CodexCredential) (Gateway, error) {
+func PrepareGateway(c container.Info, id, cli string, environ []string, wl config.EnvRules, codex *CodexCredential) (Gateway, error) {
 	g := Gateway{Revoke: func() {}}
 	enabled, e := container.GatewayEnabled(c)
 	if e != nil || !enabled {

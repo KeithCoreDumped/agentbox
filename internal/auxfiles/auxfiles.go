@@ -27,6 +27,7 @@ import (
 	"syscall"
 
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 )
@@ -163,7 +164,7 @@ func ValidExecFileName(name string) bool {
 // a session. Host symlinks are followed; the target must be a regular file
 // within MaxFileSize. rw is the container-writable run directory: staged
 // copies and markers are written only through it.
-func Snapshot(hostSpec, guest string, rw *rundir.Dir, execID string) (action Action, marker string, warning string) {
+func Snapshot(hostSpec, guest string, rw *rundir.Dir, execID string, input ...*hostinput.Reader) (action Action, marker string, warning string) {
 	if !ValidGuestPath(guest) {
 		return ActionNone, "", fmt.Sprintf("guest path %q is not a safe $HOME-relative path; skipped", guest)
 	}
@@ -172,7 +173,7 @@ func Snapshot(hostSpec, guest string, rw *rundir.Dir, execID string) (action Act
 		return ActionNone, "", err.Error()
 	}
 	markerPath, lockPath := markerPaths(guest)
-	fi, err := os.Stat(host)
+	data, err := hostinput.ReadFile(hostinput.First(input), host, MaxFileSize)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		lock, err := rw.Lock(lockPath)
@@ -189,20 +190,7 @@ func Snapshot(hostSpec, guest string, rw *rundir.Dir, execID string) (action Act
 		}
 		return ActionNone, "", fmt.Sprintf("cannot read delivery marker for %s: %v", guest, err)
 	case err != nil:
-		return ActionNone, "", fmt.Sprintf("cannot stat %s: %v", host, err)
-	case !fi.Mode().IsRegular():
-		return ActionNone, "", fmt.Sprintf("%s is not a regular file; skipped", host)
-	case fi.Size() > MaxFileSize:
-		return ActionNone, "", fmt.Sprintf("%s is larger than %d bytes; skipped", host, MaxFileSize)
-	}
-	src, err := os.Open(host)
-	if err != nil {
 		return ActionNone, "", fmt.Sprintf("cannot read %s: %v", host, err)
-	}
-	defer src.Close()
-	data, err := io.ReadAll(io.LimitReader(src, MaxFileSize+1))
-	if err != nil || len(data) > MaxFileSize {
-		return ActionNone, "", fmt.Sprintf("cannot read %s", host)
 	}
 	if warn := stage(data, guest, rw, execID); warn != "" {
 		return ActionNone, "", fmt.Sprintf("cannot stage %s: %s", host, warn)

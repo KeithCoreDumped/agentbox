@@ -7,7 +7,8 @@
 #   * no internal strings (FORBIDDEN below) appear anywhere in the dir;
 #   * CHANGELOG.md exists and every "## " heading is vE.R.P or
 #     vE.R.P-(alpha|beta|rc).N, without duplicates.
-# Usage: scripts/check-user-docs.sh [dir]
+# With --allow-unreleased, the first section may be "## 未发布".
+# Usage: scripts/check-user-docs.sh [--allow-unreleased] [dir]
 # Runs on bash 3.2 (macOS) and GNU userland (ubuntu-latest).
 set -u
 
@@ -19,6 +20,11 @@ FORBIDDEN=(
   RELEASES_TOKEN
 )
 
+allow_unreleased=false
+if [ "${1:-}" = "--allow-unreleased" ]; then
+  allow_unreleased=true
+  shift
+fi
 dir="${1:-docs/user}"
 [ "$dir" = / ] || dir="${dir%/}"
 if [ ! -d "$dir" ]; then
@@ -113,6 +119,11 @@ if [ ! -f "$changelog" ]; then
   fail "missing CHANGELOG.md"
 else
   while IFS="$(printf '\t')" read -r lineno heading; do
+    if [ "$allow_unreleased" = true ] && [ "$heading" = "## 未发布" ]; then
+      allow_unreleased=false
+      continue
+    fi
+    allow_unreleased=false
     if ! printf '%s\n' "$heading" | grep -Eq '^## v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$'; then
       fail "CHANGELOG.md:$lineno: heading \"$heading\" is not \"## vE.R.P\" or \"## vE.R.P-(alpha|beta|rc).N\""
     fi

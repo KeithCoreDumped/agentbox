@@ -18,6 +18,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/oauthbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
@@ -44,7 +45,7 @@ func TestHelperProcess(t *testing.T) {
 	if os.Getenv("AGENTBOX_TEST_NO_HOST_TOOL") == "" {
 		hostTool = func(name string) string { return "/fixture/host/" + name }
 	}
-	refreshManagedRuntime = func(_ container.Info) (map[string]tools.Entry, pkgcfg.Report, error) {
+	refreshManagedRuntime = func(_ container.Info, _ ...*hostinput.Reader) (map[string]tools.Entry, pkgcfg.Report, error) {
 		out := map[string]tools.Entry{}
 		for _, name := range tools.Names {
 			out[name] = tools.Entry{Source: tools.Source{Name: name, Version: "1.0.0", Executables: map[string]string{name: name}}, Directory: "fixture"}
@@ -53,11 +54,11 @@ func TestHelperProcess(t *testing.T) {
 	}
 	switch os.Getenv("AGENTBOX_TEST_AGY_OAUTH") {
 	case "missing":
-		agyLoadOAuth = func(_ string) (oauthbridge.Result, error) {
+		agyLoadOAuth = func(_ string, _ ...*hostinput.Reader) (oauthbridge.Result, error) {
 			return oauthbridge.Result{}, fmt.Errorf("cannot load agy OAuth credential (%w); sign in on the host with `agy` or set GEMINI_API_KEY", oauthbridge.ErrNotFound)
 		}
 	case "valid":
-		agyLoadOAuth = func(_ string) (oauthbridge.Result, error) {
+		agyLoadOAuth = func(_ string, _ ...*hostinput.Reader) (oauthbridge.Result, error) {
 			return oauthbridge.Result{
 				Source:   oauthbridge.SourceKeychain,
 				Location: "oauth-keychain (gemini/antigravity)",
@@ -66,7 +67,7 @@ func TestHelperProcess(t *testing.T) {
 		}
 	}
 	if os.Getenv("AGENTBOX_TEST_GATEWAY_WITHHOLD") != "" {
-		prepareGateway = func(container.Info, string, string, []string, config.EnvPassthrough, *session.CodexCredential) (session.Gateway, error) {
+		prepareGateway = func(container.Info, string, string, []string, config.EnvRules, *session.CodexCredential) (session.Gateway, error) {
 			return session.Gateway{Enabled: true, Revoke: func() {}, Withheld: strings.Split(os.Getenv("AGENTBOX_TEST_GATEWAY_WITHHOLD"), ",")}, nil
 		}
 	}
@@ -86,7 +87,7 @@ type helperEnv struct {
 // to self (same-file guard), and a real dir with an executable script.
 func setupHelper(t *testing.T, script string) helperEnv {
 	t.Helper()
-	tmp := t.TempDir()
+	tmp := testutil.CanonicalTempDir(t)
 	home := filepath.Join(tmp, "home")
 	shimDir := filepath.Join(home, ".local", "lib", "agentbox", "bin")
 	rogue := filepath.Join(tmp, "rogue")
@@ -272,7 +273,7 @@ func TestVersionProbeIgnoresDaemonError(t *testing.T) {
 }
 
 func TestPassthroughCommandNotFound(t *testing.T) {
-	tmp := t.TempDir()
+	tmp := testutil.CanonicalTempDir(t)
 	h := helperEnv{
 		home:    filepath.Join(tmp, "home"),
 		shimDir: filepath.Join(tmp, "shim"),
@@ -519,7 +520,7 @@ func TestManagedCodexBridge(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := setupHelper(t, fakeCLI)
 			ws, _, _, _, stubDir := setupManaged(t, &h)
-			codexHome := t.TempDir()
+			codexHome := testutil.CanonicalTempDir(t)
 			if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(tc.auth), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -597,7 +598,7 @@ func TestManagedCodexBridgeFailsBeforeStart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := setupHelper(t, fakeCLI)
 			ws, _, _, _, stubDir := setupManaged(t, &h)
-			env := append([]string{"AGENTBOX_TEST_ROLE=codex", "CODEX_HOME=" + t.TempDir()}, tc.env...)
+			env := append([]string{"AGENTBOX_TEST_ROLE=codex", "CODEX_HOME=" + testutil.CanonicalTempDir(t)}, tc.env...)
 			stdout, stderr, code := h.runCwd(t, ws, []string{"codex", "app-server"}, env...)
 			if code != 95 || stdout != "" || !strings.Contains(stderr, tc.want) {
 				t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
@@ -960,7 +961,7 @@ func TestManagedAuxFilesDelivered(t *testing.T) {
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cfg := "[[session.files]]\nhost = \"~/cc.json\"\nguest = \".config/ccstatusline/settings.json\"\n"
+	cfg := "[[session.files]]\nhost = \"~/cc.json\"\nguest = \"custom/cc.json\"\n"
 	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1120,7 +1121,7 @@ func TestManagedPermissionAsk(t *testing.T) {
 		}
 	}
 
-	codexHome := t.TempDir()
+	codexHome := testutil.CanonicalTempDir(t)
 	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"OPENAI_API_KEY":"sk-x"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1551,5 +1552,144 @@ func TestManagedUnrepairableRunDirFails(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(stubDir, "execargs")); err == nil {
 		t.Fatal("docker exec ran despite the unrepaired run directory")
+	}
+}
+
+func TestManagedAgyPowerline(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, _, _, name, stubDir := setupManaged(t, &h)
+	runExecDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "rw", "exec")
+	docker := filepath.Join(stubDir, "docker")
+	data, err := os.ReadFile(docker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const execArgs = `    echo "$@" > "$dir/execargs"`
+	capture := `    "$cat" "` + runExecDir + `"/*.files.json > "$dir/manifest"` + "\n" +
+		`    for settings in "` + runExecDir + `"/*.agy-settings.json; do
+      if [ -f "$settings" ]; then "$cat" "$settings" > "$dir/settings"; else : > "$dir/settings"; fi
+    done` + "\n" + execArgs
+	if err := os.WriteFile(docker, []byte(strings.Replace(string(data), execArgs, capture, 1)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(rel, body string) {
+		t.Helper()
+		path := filepath.Join(h.home, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	run := func(cli string, args ...string) {
+		t.Helper()
+		_, stderr, code := h.runCwd(t, ws, append([]string{cli}, args...), "AGENTBOX_TEST_ROLE="+cli, "GEMINI_API_KEY=gm-test")
+		if code != 0 {
+			t.Fatalf("%s exit %d: %s", cli, code, stderr)
+		}
+	}
+	script := filepath.Join(h.home, ".agy-powerline/statusline.js")
+	write(".agy-powerline/statusline.js", "console.log('test')")
+	write(".agy-powerline/statusline.config.json", "{}")
+	write(".gemini/antigravity-cli/settings.json", `{"model":"agy-test","statusLine":{"type":"command","command":"'/host/bin/node' '`+script+`'"}}`)
+	write(".config/ccstatusline/settings.json", "{}")
+	write("extra.json", "{}")
+	write(".config/agentbox/config.toml", "[[session.files]]\nhost = \"~/extra.json\"\nguest = \"extra.json\"\n"+
+		"[[session.files]]\nhost = \"~/.agy-powerline/statusline.config.json\"\nguest = \".agy-powerline/statusline.config.json\"\noptional = true\n")
+	manifest := filepath.Join(stubDir, "manifest")
+	settings := filepath.Join(stubDir, "settings")
+
+	run("claude", "hello")
+	// The repeated agy-powerline config is a user entry outside agy sessions.
+	if got := read(manifest); strings.Contains(got, ".agy-powerline/statusline.js") || !strings.Contains(got, ".agy-powerline/statusline.config.json") ||
+		!strings.Contains(got, ".config/ccstatusline/settings.json") || !strings.Contains(got, "extra.json") {
+		t.Fatalf("Claude manifest = %s", got)
+	}
+	run("agy", "hello")
+	if got := read(manifest); !strings.Contains(got, ".agy-powerline/statusline.js") ||
+		!strings.Contains(got, ".agy-powerline/statusline.config.json") ||
+		!strings.Contains(got, ".config/ccstatusline/settings.json") || !strings.Contains(got, "extra.json") {
+		t.Fatalf("Agy manifest = %s", got)
+	}
+	if got := read(settings); !strings.Contains(got, "node '"+script+"'") || strings.Contains(got, "/host/bin/node") {
+		t.Fatalf("Agy settings = %s", got)
+	}
+	run("agy", "--settings", "/caller.json", "hello")
+	if got := read(settings); got != "" {
+		t.Fatalf("Agy caller settings were overridden: %s", got)
+	}
+	if got := read(manifest); !strings.Contains(got, ".agy-powerline/statusline.js") {
+		t.Fatalf("Agy caller settings manifest = %s", got)
+	}
+	if got := read(h.logFile()); !strings.Contains(got, `"code":"agy-settings-skipped"`) || !strings.Contains(got, `"statusLine"`) {
+		t.Fatalf("missing statusLine skip notice: %s", got)
+	}
+
+	for _, rel := range []string{".agy-powerline/statusline.js", ".agy-powerline/statusline.config.json"} {
+		if err := os.Remove(filepath.Join(h.home, rel)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("agy", "hello")
+	if got := read(settings); strings.Contains(got, "statusLine") {
+		t.Fatalf("Agy settings reference missing script: %s", got)
+	}
+	if got := read(manifest); !strings.Contains(got, `"remove":[".agy-powerline/statusline.config.json",".agy-powerline/statusline.js"]`) {
+		t.Fatalf("Agy removal manifest = %s", got)
+	}
+	if got := read(h.logFile()); !strings.Contains(got, `"code":"statusline-dropped"`) || strings.Contains(got, "/host/bin/node") {
+		t.Fatalf("incorrect statusLine drop notice: %s", got)
+	}
+}
+
+func TestWorkspaceListsChangeRoutingAndAgyAuth(t *testing.T) {
+	h := setupHelper(t, fakeCLI)
+	ws, root, _, _, stubDir := setupManaged(t, &h)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h.home, ".config"))
+	path := grants.FilePath(root, "default")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	save := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(fmt.Sprintf("workspace = %q\n", root)+body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(`[session]
+env = ["!GEMINI_API_KEY", "LOCAL_TOKEN"]
+[routing.host_commands]
+claude = ["!mcp"]
+`)
+	if out, stderr, code := h.runCwd(t, ws, []string{"agy", "chat"}, "AGENTBOX_TEST_ROLE=agy",
+		"AGENTBOX_TEST_AGY_OAUTH=missing", "GEMINI_API_KEY=fixture"); code != exitConfig ||
+		!strings.Contains(stderr, "cannot load agy OAuth credential") {
+		t.Fatalf("expected OAuth attempt: code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	if out, stderr, code := h.runCwd(t, ws, []string{"claude", "mcp"}, "LOCAL_TOKEN=fixture"); code != 0 ||
+		!strings.Contains(out, "in-container") {
+		t.Fatalf("managed mcp: code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	args, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
+	if err != nil || !strings.Contains(string(args), "-e LOCAL_TOKEN") {
+		t.Fatalf("workspace addition not forwarded: %s (%v)", args, err)
+	}
+	if out, stderr, code := h.runCwd(t, t.TempDir(), []string{"claude", "mcp"}); code != 42 ||
+		!strings.Contains(out, "argv:mcp") {
+		t.Fatalf("host mcp: code=%d out=%q stderr=%q", code, out, stderr)
+	}
+	save("session.env = [\"PATH\"]\n")
+	if out, stderr, code := h.runCwd(t, ws, []string{"claude", "mcp"}); code != exitConfig ||
+		!strings.Contains(stderr, "agentbox doctor") || !strings.Contains(stderr, "PATH") {
+		t.Fatalf("workspace config failure: code=%d out=%q stderr=%q", code, out, stderr)
 	}
 }

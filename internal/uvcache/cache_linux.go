@@ -5,6 +5,7 @@ package uvcache
 import (
 	"errors"
 	"fmt"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/overlay"
 	"io/fs"
 	"os"
@@ -74,7 +75,7 @@ func prerequisites() error {
 	return nil
 }
 
-func Ensure() (s State) {
+func Ensure(readers ...*hostinput.Reader) (s State) {
 	unlock, err := fslock.Lock(filepath.Join(paths.LocksDir(), "uvcache.lock"))
 	if err != nil {
 		// Do not mutate a mount without the lifecycle lock. A retained view
@@ -94,7 +95,7 @@ func Ensure() (s State) {
 	if err = prerequisites(); err != nil {
 		return unavailable(s, err)
 	}
-	s, err = resolveLower()
+	s, err = resolveLower(readers...)
 	if err != nil {
 		return unavailable(s, err)
 	}
@@ -170,8 +171,8 @@ func unmountView() error {
 }
 
 // Status only inspects host state. It never mounts, repairs or writes files.
-func Status() State {
-	s, err := resolveLower()
+func Status(readers ...*hostinput.Reader) State {
+	s, err := resolveLower(readers...)
 	if err != nil {
 		return unavailable(s, err)
 	}

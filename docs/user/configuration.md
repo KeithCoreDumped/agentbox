@@ -12,7 +12,53 @@ agentbox config show     # 显示生效配置，并标出默认值或文件来�
 agentbox config apply    # 应用代理配置变更，见下文
 ```
 
-配置错误时 managed 会话以状态码 95 退出，并提示 `agentbox config check` 或 `agentbox status --details`。
+配置错误时 managed 会话以状态码 95 退出，并提示 `agentbox config check` 。workspace 文件中的会话列表有误时，运行 `agentbox doctor` 查看对应文件。
+
+## 会话列表
+
+环境变量、CLI 配置投影键和宿主命令从内置默认值开始。普通条目追加，`!` 开头的条目拒绝。在全局 `config.toml` 中可写：
+
+```toml
+[session]
+env = ["GITHUB_TOKEN", "HF_*"]
+
+[session.claude_settings]
+keys = ["!theme", "outputStyle"]
+```
+
+用 `agentbox grant edit .` 为当前 workspace 加一层配置。例如，下次 exec 忽略 `HF_` 前缀的变量，并让 `claude mcp` 在容器内执行：
+
+```toml
+[session]
+env = ["!HF_*"]
+
+[routing.host_commands]
+claude = ["!mcp"]
+```
+
+两层的拒绝都优先于追加。变量名可以精确匹配，或在非空前缀后加 `*`。投影键和宿主命令只做精确匹配，`!tui` 不影响 `tui.status_line`。四个投影段是 `[session.claude_settings]`、`[session.codex_config]`、`[session.grok_config]` 和 `[session.agy_settings]`。宿主命令按 `claude`、`codex`、`grok` 和 `agy` 分列。这些改动下次 exec 生效。
+
+默认转发所有 CLI 的内置规则并集。系统变量（如 `PATH`）、CLI 专用控制变量和投影保留键禁止追加。拒绝的变量不会转发，也不会参与代理探测或凭据网关处理。用户额外放行的变量绕过凭据网关的扣留，按原值转发，代理变量仍受 workspace 网络规则约束。
+
+`agentbox config check` 校验全局列表，并提示重复的内置项、同层追加又拒绝的条目、以及未匹配的拒绝项。`agentbox doctor` 显示全局生效值及来源，并列出各 workspace 的差异。旧的 `[session.env_passthrough]` 已移除。删除该段，只在 `[session] env` 中保留你需要的追加项和拒绝项。
+
+## 会话附属文件
+
+Agentbox 每次 managed exec 都会复制宿主的 `~/.config/ccstatusline/settings.json`。
+`agy` 会话还会复制 `~/.agy-powerline/statusline.js` 与 `statusline.config.json`。这些内置项保留相对于 HOME 的路径，宿主文件缺失时跳过，已投递的副本在对应的下一次会话中删除。
+
+用 `[[session.files]]` 追加自己的文件：
+
+```toml
+[[session.files]]
+host = "~/.config/example/settings.json"
+guest = ".config/example/settings.json"
+optional = true
+```
+
+`host` 使用绝对路径或 `~/` 路径，`guest` 相对于容器 HOME。`optional` 默认是 `false`。已有配置若重复声明相同的内置源和目标，`config check` 会提示该条目在内置项生效的会话中忽略；重复 agy-powerline 文件的条目在其他 CLI 会话中仍会投递。给内置目标指定其他来源会报错。`agentbox doctor` 的 Files 段显示各项状态。
+
+宿主配置可通过相对或绝对符号链接引用 workspace 内的 dotfiles。解析进入容器可写目录后，后续链接也必须留在该目录内，最终文件必须是普通文件。OAuth 文件和 Codex `auth.json` 等文件凭据要求路径中没有符号链接。旧 run 布局请先运行 `agentbox upgrade --all` 迁移。
 
 ## 工具层
 
@@ -56,13 +102,14 @@ npm = "https://mirror.example/npm"
 * **OAuth（默认，未设置 `GEMINI_API_KEY`）**：先在宿主完成个人 Google 账号的 `agy` 登录。每次 managed 会话启动前，Agentbox 读取宿主凭证（macOS 经 Keychain、Linux 经 Secret Service `secret-tool`，不可用或条目不存在时回落到 `~/.gemini/antigravity-cli/antigravity-oauth-token`），以会话期临时文件投递进容器，并在会话结束后尽力删除，不回传宿主。
   * **账号限制**：仅支持 refresh token 不轮换的**个人账号**（`consumer`）。**不支持**企业账号 / Workforce Identity Federation、Application Default Credentials（`AGY_ADC_AUTH`）、企业模型网关（`AGY_LLM_GATEWAY_*`）或会轮换 refresh token 的账号。
   * Linux 宿主如使用 Secret Service 存储凭证，需要安装 `secret-tool`（libsecret 工具）且会话总线可用，否则改用文件存储。
-* **API Key**：调用环境设置了非空 `GEMINI_API_KEY`（及可选 `GOOGLE_GEMINI_BASE_URL`；`agy` 不接受 `GOOGLE_API_KEY`）时走 API Key 模式，不读取宿主 OAuth 凭证，并在启动前清理容器内残留的 OAuth 文件（同一容器仍有 OAuth 模式的 `agy` 会话在运行时保留）。
+* **API Key**：生效的会话环境包含非空 `GEMINI_API_KEY`（及可选 `GOOGLE_GEMINI_BASE_URL`；`agy` 不接受 `GOOGLE_API_KEY`）时走 API Key 模式，不读取宿主 OAuth 凭证，并在启动前清理容器内残留的 OAuth 文件（同一容器仍有 OAuth 模式的 `agy` 会话在运行时保留）。
 
-`agy` 暂不接入 `[proxy.gateway]` 凭据网关（OAuth 与 API Key 模式均不接入）。网关开启时 `GEMINI_API_KEY` 不会转发进 `network = "proxy"` 的容器，此时 API Key 模式以退出码 95 失败；请取消 `GEMINI_API_KEY` 改用宿主 OAuth 登录，或关闭网关。
+`agy` 暂不接入 `[proxy.gateway]` 凭据网关（OAuth 与 API Key 模式均不接入）。网关开启时 `GEMINI_API_KEY` 不会转发进 `network = "proxy"` 的容器，此时 API Key 模式以退出码 95 失败；请用 `env = ["!GEMINI_API_KEY"]` 或取消环境变量后改用宿主 OAuth 登录，或关闭网关。
 
 ### 配置投影、路由与审批
 
-* **配置投影 `[session.agy_settings]`**：从宿主 `~/.gemini/antigravity-cli/settings.json` 按白名单投影顶层键，默认 `keys = ["model"]`。`modelProvider`、`toolPermission`、`permissions`、`sandbox`、`hooks`、`mcp`、`plugins` 等保留键不可列入白名单。调用者自带 `--settings` 时 Agentbox 整份让位（不写入宿主投影、审批默认与 `api-key` 模式的 `modelProvider`），并记录提示 `agy-settings-skipped`。
+* **配置投影 `[session.agy_settings]`**：从宿主 `~/.gemini/antigravity-cli/settings.json` 按白名单投影顶层键，默认 `keys = ["model", "statusLine"]`。`modelProvider`、`toolPermission`、`permissions`、`sandbox`、`hooks`、`mcp`、`plugins` 等保留键不可列入白名单。调用者自带 `--settings` 时 Agentbox 整份让位（不写入宿主投影、审批默认与 `api-key` 模式的 `modelProvider`），并记录提示 `agy-settings-skipped`。
+* **agy-powerline**：在宿主用安装器安装到默认位置 `~/.agy-powerline/`。宿主 `statusLine.command` 指向该脚本时，Agentbox 改用容器 PATH 上的 Node。下次 `agy` exec 会同步宿主配置，容器中的编辑、缓存和日志留在容器内。自定义 `AGY_POWERLINE_HOME` 安装路径不受支持。无法投递脚本或首词引用其他宿主路径时，Agentbox 丢弃该设置并记录 `statusline-dropped`。调用者自带 `--settings` 时仍照常复制文件。
 * **宿主白名单 `routing.host_commands.agy`**：默认在宿主直接执行 `update`、`install`、`changelog`、`help`、`--help`、`-h`、`--version`。
 * **审批默认**：在 workspace 文件（`agentbox grant edit .`）所有表之前设置顶层 `permission`：
   * `permission = "full"`（默认）：写入 `toolPermission = "always-proceed"`；
@@ -75,6 +122,7 @@ npm = "https://mirror.example/npm"
 managed 容器的 hostname 是 `managed-<project>`（非 default profile 时为 `managed-<project>-<profile>`）。在 statusline 里加一个显示 hostname 的部件，宿主会话显示真实主机名，managed 会话显示 `managed-<project>`，两边用同一份配置。此前创建的容器在 `list`、`status --details`、`doctor` 中标 `stale-hostname`，随下一次必要的换容器生效，不单独触发换容器。
 
 * **Claude（ccstatusline）**：在 ccstatusline TUI 中添加 Custom Command 部件，命令填 `hostname`；或在宿主 `~/.config/ccstatusline/settings.json` 的部件列表中加入 `{ "id": "9", "type": "custom-command", "commandPath": "hostname", "color": "red" }`（`id` 取未占用的值）。下次 exec 时自动复制进容器。
+* **Agy（agy-powerline）**：在宿主 agy-powerline 配置中添加 `exec` 部件，命令填 `hostname -s`。下一次 managed `agy` 会话将使用该配置。
 * **Codex**：宿主 `~/.codex/config.toml` 的 `[tui]` 下，在 `status_line` 中加入内置条目 `"hostname"`，例如 `status_line = ["hostname", "model-with-reasoning", "context-used"]`。
 * **Grok**：宿主 `~/.grok/config.toml` 中设置命令型 status line。命令型可能替换 builtin 部件，加入前请确认：
 

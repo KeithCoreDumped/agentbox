@@ -12,6 +12,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/linkagent"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
@@ -30,8 +31,8 @@ var prepareStartTools = prepareTools
 // roots and generated config entrypoints make host updates visible in place.
 // Managed invocations call it without the provisioning lock and may download;
 // starts under that lock refresh offline (see prepareTools).
-func RefreshRuntime(c Info) (map[string]tools.Entry, pkgcfg.Report, error) {
-	return refreshRunTools(c, false)
+func RefreshRuntime(c Info, readers ...*hostinput.Reader) (map[string]tools.Entry, pkgcfg.Report, error) {
+	return refreshRunTools(c, false, readers...)
 }
 
 func toolOptions(arch string) (tools.Options, error) {
@@ -67,7 +68,7 @@ func prepareTools(c *Info, image string) error {
 	return nil
 }
 
-func refreshRuntime(c Info, offline bool) (map[string]tools.Entry, pkgcfg.Report, error) {
+func refreshRuntime(c Info, offline bool, readers ...*hostinput.Reader) (map[string]tools.Entry, pkgcfg.Report, error) {
 	o, err := toolOptions(c.Labels["agentbox.tool-arch"])
 	if err != nil {
 		return nil, pkgcfg.Report{}, err
@@ -100,12 +101,16 @@ func refreshRuntime(c Info, offline bool) (map[string]tools.Entry, pkgcfg.Report
 	if err := checkUVPythonSource(c); err != nil {
 		return nil, pkgcfg.Report{}, err
 	}
-	opts := pkgcfg.Options{Conda: conda}
+	input := hostinput.First(readers)
+	if input == nil {
+		input = HostInput()
+	}
+	opts := pkgcfg.Options{Conda: conda, Input: input}
 	var warning string
 	if c.Labels[uvcache.Label] == "true" {
 		opts.UVCacheDir = uvcache.GuestMerged
 		opts.UVLinkMode = "hardlink"
-		if s := ensureUVCache(); !s.Active {
+		if s := ensureUVCache(input); !s.Active {
 			_ = linkagent.Unregister(c.RunRW())
 			warning = uvcache.WarningPrefix + s.Reason
 			if s.MountRetained {

@@ -1,13 +1,14 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/BurntSushi/toml"
 )
 
 func TestTemplateRoundTrip(t *testing.T) {
@@ -18,23 +19,40 @@ func TestTemplateRoundTrip(t *testing.T) {
 	if len(Validate(Default())) != 0 {
 		t.Fatal(Validate(Default()))
 	}
-	var got Config
-	var body []string
-	started := false
-	for _, line := range strings.Split(text, "\n") {
-		if line == "# [image]" {
-			started = true
+	path := isolatedConfig(t)
+	var body strings.Builder
+	inExample := false
+	for _, comment := range strings.Split(text, "\n") {
+		line, ok := strings.CutPrefix(comment, "# ")
+		if ok && strings.HasPrefix(line, "[") {
+			inExample = true
+		} else if key, _, setting := strings.Cut(line, " = "); !ok || !setting || strings.ContainsAny(key, " \t") {
+			inExample = false
 		}
-		if started && strings.HasPrefix(line, "# ") {
-			body = append(body, strings.TrimPrefix(line, "# "))
+		if inExample {
+			fmt.Fprintln(&body, line)
 		}
 	}
-	if _, err := toml.Decode(strings.Join(body, "\n"), &got); err != nil {
+	if err := os.WriteFile(path, []byte(body.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got, Default()) {
-		t.Fatalf("template differs from defaults: %#v", got)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
 	}
+	if !cfg.EnvRules().Allows("HF_TOKEN") || cfg.EnvRules().Allows("CLAUDE_CODE_ENTRYPOINT") {
+		t.Fatalf("template env examples were not applied: %+v", cfg.EnvRules())
+	}
+}
+
+func isolatedConfig(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "agentbox")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Dir(dir))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, "config.toml")
 }
 
 func TestLoadRejectsUnknownAndReserved(t *testing.T) {
@@ -131,32 +149,199 @@ func TestAgyDefaults(t *testing.T) {
 	if !reflect.DeepEqual(cfg.Routing.HostCommands["agy"], wantCmds) {
 		t.Fatalf("routing.host_commands.agy = %v, want %v", cfg.Routing.HostCommands["agy"], wantCmds)
 	}
-	wantSettings := []string{"model"}
+	wantSettings := []string{"model", "statusLine"}
 	if !reflect.DeepEqual(cfg.Session.AgySettings.Keys, wantSettings) {
 		t.Fatalf("session.agy_settings.keys = %v, want %v", cfg.Session.AgySettings.Keys, wantSettings)
 	}
-	has := func(list []string, target string) bool {
-		for _, v := range list {
-			if v == target {
-				return true
-			}
-		}
-		return false
-	}
-	for _, k := range []string{"GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL"} {
-		if !has(cfg.Session.EnvPassthrough.Keys, k) {
-			t.Errorf("env_passthrough.keys missing %q", k)
+	for _, k := range []string{"GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_CLI_SAMPLE"} {
+		if !cfg.EnvRules().Allows(k) {
+			t.Errorf("default env rules do not allow %q", k)
 		}
 	}
-	if has(cfg.Session.EnvPassthrough.Keys, "GOOGLE_API_KEY") {
-		t.Error("env_passthrough.keys must not include GOOGLE_API_KEY")
+	for _, k := range []string{"GOOGLE_API_KEY", "AGY_SAMPLE"} {
+		if cfg.EnvRules().Allows(k) {
+			t.Errorf("default env rules allow %q", k)
+		}
 	}
-	if !has(cfg.Session.EnvPassthrough.Prefixes, "AGY_CLI_") {
-		t.Error("env_passthrough.prefixes missing AGY_CLI_")
+}
+
+func TestMergedLists(t *testing.T) {
+	body := `[session]
+env = ["GITHUB_TOKEN", "HF_*", "TERM", "!X", "!PATH", "!TYPO", "CLAUDE_CODE_ENTRYPOINT", "!CLAUDE_CODE_ENTRYPOINT"]
+[session.codex_config]
+keys = ["!tui", "custom"]
+[session.claude_settings]
+keys = ["!theme", "extra"]
+[routing.host_commands]
+claude = ["!mcp"]
+`
+	if err := os.WriteFile(isolatedConfig(t), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	for _, forbidden := range []string{"GOOGLE_", "AGY_"} {
-		if has(cfg.Session.EnvPassthrough.Prefixes, forbidden) {
-			t.Errorf("env_passthrough.prefixes must not include %q", forbidden)
+	global, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !global.EnvRules().Allows("HF_TOKEN") {
+		t.Fatal("global HF_* was not added")
+	}
+	local := global.WithWorkspace(Lists{
+		Session: SessionLists{Env: []string{"!HF_*", "X", "ABX_LOCAL", "!GEMINI_API_KEY"}},
+		Routing: Routing{HostCommands: map[string][]string{"claude": {"mcp", "custom"}}},
+	})
+	for _, name := range []string{"GITHUB_TOKEN", "ABX_LOCAL", "CLAUDE_SAMPLE"} {
+		if !local.EnvRules().Allows(name) {
+			t.Errorf("%s should be allowed", name)
+		}
+	}
+	for _, name := range []string{"HF_TOKEN", "X", "GEMINI_API_KEY", "CLAUDE_CODE_ENTRYPOINT", "PATH"} {
+		if local.EnvRules().Allows(name) {
+			t.Errorf("%s should be denied", name)
+		}
+	}
+	if !slices.Contains(local.Session.CodexConfig.Keys, "tui.status_line") ||
+		slices.Contains(local.Session.ClaudeSettings.Keys, "theme") ||
+		!slices.Contains(local.Session.ClaudeSettings.Keys, "extra") ||
+		slices.Contains(local.Routing.HostCommands["claude"], "mcp") ||
+		!slices.Contains(local.Routing.HostCommands["claude"], "custom") {
+		t.Fatalf("wrong merged projections or routes: %+v %+v", local.Session, local.Routing)
+	}
+	env := local.ListResults()[0]
+	if !slices.Contains(env.Entries, ListEntry{Value: "X", Source: "workspace", DeniedBy: "global"}) ||
+		!slices.Contains(env.Entries, ListEntry{Value: "GEMINI_API_KEY", Source: "built-in", DeniedBy: "workspace"}) {
+		t.Fatalf("wrong denial provenance: %+v", env.Entries)
+	}
+	for _, want := range []string{"repeats a built-in entry", "already blocked", "matches no built-in", "both added and denied"} {
+		if !strings.Contains(strings.Join(env.Info, "\n"), want) {
+			t.Errorf("missing %q in %v", want, env.Info)
+		}
+	}
+}
+
+func TestListValidation(t *testing.T) {
+	path := isolatedConfig(t)
+	for _, tc := range []struct{ body, want string }{
+		{`[session.env_passthrough]`, "use [session] env"},
+		{`[session.env_passthrough]
+keys = ["TERM"]`, "use [session] env"},
+		{`session.env_passthrough.keys = ["TERM"]`, "use [session] env"},
+		{`session.env = [""]`, "invalid list entry"},
+		{`session.env = ["!"]`, "invalid list entry"},
+		{`session.env = ["!*"]`, "invalid list entry"},
+		{`session.env = ["HF_*TOKEN"]`, "invalid list entry"},
+		{`session.env = ["HF_**"]`, "invalid list entry"},
+		{`session.env = ["PATH", "AGENTBOX_CONTROL", "AGY_LLM_GATEWAY_*"]`, "reserved"},
+		{`session.codex_config.keys = ["tui.*"]`, "invalid list entry"},
+		{`session.codex_config.keys = ["model_provider"]`, "reserved"},
+		{`routing.host_commands.claude = ["m*"]`, "invalid list entry"},
+		{`routing.host_commands.unknown = []`, "unknown CLI"},
+	} {
+		if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: got %v, want %q", tc.body, err, tc.want)
+		}
+	}
+}
+
+// These are the projection and host routing defaults from dc8b294.
+func TestDefaultListsMatchBaseline(t *testing.T) {
+	baseline := map[string][]string{
+		"session.claude_settings.keys": {"model", "statusLine", "theme"},
+		"session.codex_config.keys": {
+			"model", "model_reasoning_effort", "model_verbosity",
+			"model_context_window", "model_auto_compact_token_limit",
+			"disable_response_storage", "personality",
+			"tui.status_line", "tui.status_line_use_colors",
+		},
+		"session.grok_config.keys": {
+			"models.default", "models.default_reasoning_effort", "ui.status_line",
+			"ui.simple_mode", "ui.vim_mode", "ui.screen_mode",
+		},
+		"session.agy_settings.keys": {"model", "statusLine"},
+		"routing.host_commands.claude": {
+			"update", "doctor", "login", "logout", "auth", "mcp", "config", "setup-token", "--help", "-h",
+		},
+		"routing.host_commands.codex": {
+			"login", "logout", "mcp", "completion", "completions", "update", "--help", "-h",
+		},
+		"routing.host_commands.grok": {
+			"update", "login", "logout", "mcp", "plugin", "setup", "completions", "doctor",
+			"leader", "clone", "cursor-worker", "--help", "-h",
+		},
+		"routing.host_commands.agy": {"update", "install", "changelog", "help", "--help", "-h", "--version"},
+	}
+	path := isolatedConfig(t)
+	var body strings.Builder
+	for _, spec := range Default().ListResults() {
+		want, ok := baseline[spec.Name]
+		if !ok {
+			continue
+		}
+		var got []string
+		for _, entry := range spec.Entries {
+			got = append(got, entry.Value)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s = %v, baseline = %v", spec.Name, got, want)
+		}
+		delete(baseline, spec.Name)
+		var quoted []string
+		for _, value := range want {
+			quoted = append(quoted, strconv.Quote(value))
+		}
+		fmt.Fprintf(&body, "%s = [%s]\n", spec.Name, strings.Join(quoted, ", "))
+	}
+	if len(baseline) != 0 {
+		t.Fatalf("default lists missing: %v", baseline)
+	}
+	if err := os.WriteFile(path, []byte(body.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, list := range Default().ListResults() {
+		got := cfg.ListResults()[i]
+		if list.Name != "session.env" && (!slices.Equal(list.Entries, got.Entries) || len(got.Info) != len(got.Entries)) {
+			t.Errorf("copy of default list %s changed entries or lacked duplicate notices: %+v", list.Name, got)
+		}
+	}
+}
+
+func TestDefaultEnvMatchesBaseline(t *testing.T) {
+	// Exact names and prefixes from dc8b294, including its hard exclusions.
+	keys := strings.Fields(`
+		ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_BASE_URL GEMINI_API_KEY GOOGLE_GEMINI_BASE_URL
+		NO_COLOR TERM LANG LC_ALL http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY all_proxy
+	`)
+	prefixes := strings.Fields("ANTHROPIC_ AIONUI_ CLAUDE_ CODEX_ GROK_ XAI_ AGY_CLI_")
+	never := strings.Fields(`
+		PATH HOME USER LOGNAME NODE_OPTIONS SHELL CODEX_HOME CODEX_API_KEY CODEX_ACCESS_TOKEN CLAUDE_CONFIG_DIR
+		GROK_HOME GROK_CONFIG GROK_CONFIG_PATH GROK_AUTH_PROVIDER_COMMAND GROK_LOG_FILE
+		AGY_CLI_FORCE_FILE_TOKEN_STORAGE AGY_CLI_DISABLE_AUTO_UPDATE AGY_ACCOUNT AGY_ADC_AUTH
+		GOOGLE_APPLICATION_CREDENTIALS GOOGLE_GENAI_USE_VERTEXAI
+	`)
+	neverPrefixes := strings.Fields("AGENTBOX_ ANTIGRAVITY_ AGY_LLM_GATEWAY_")
+	hasPrefix := func(name string, prefixes []string) bool {
+		return slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) })
+	}
+	cfg := Default()
+	rules := cfg.EnvRules()
+	corpus := slices.Concat(keys, never, []string{"GOOGLE_API_KEY", "AGY_OTHER", "FTP_PROXY", "UNLISTED"})
+	for _, prefix := range slices.Concat(prefixes, neverPrefixes) {
+		corpus = append(corpus, prefix, prefix+"FIXTURE", strings.TrimSuffix(prefix, "_"))
+	}
+	for _, pattern := range slices.Concat(cfg.Session.Env, neverEnv) {
+		corpus = append(corpus, strings.ReplaceAll(pattern, "*", "FIXTURE"))
+	}
+	for _, name := range corpus {
+		want := (slices.Contains(keys, name) || hasPrefix(name, prefixes)) &&
+			!slices.Contains(never, name) && !hasPrefix(name, neverPrefixes)
+		if got := rules.Allows(name); got != want {
+			t.Errorf("%s forwarded = %v, dc8b294 = %v", name, got, want)
 		}
 	}
 }

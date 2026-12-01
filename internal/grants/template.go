@@ -64,6 +64,14 @@ workspace = %q
 # NVIDIA devices must use the top-level gpu key instead.
 `
 	}
+	s += `
+# Session list changes take effect on the next exec.
+# [session]
+# env = ["!HF_*"]
+# [routing.host_commands]
+# claude = ["!mcp"]
+`
+
 	return s
 }
 

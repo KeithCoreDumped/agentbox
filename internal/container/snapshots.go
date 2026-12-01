@@ -463,6 +463,10 @@ func saveContainerChanges(ctx context.Context, id string, st *envstate.File, sou
 		if err != nil {
 			return "", err
 		}
+		// A /tmp kept in the commit skipped the export that creates it.
+		if err := os.MkdirAll(transfer.dir, 0700); err != nil {
+			return "", err
+		}
 	}
 	snap, err := flattenImage(op.CommitImageID, baseLayers, SnapshotTag(id), labels, transfer)
 	if err != nil {

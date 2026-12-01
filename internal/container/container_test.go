@@ -21,6 +21,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
@@ -34,7 +35,9 @@ import (
 func fakeDocker(t *testing.T, script string) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	oldRefresh := refreshRunTools
-	refreshRunTools = func(Info, bool) (map[string]tools.Entry, pkgcfg.Report, error) { return nil, pkgcfg.Report{}, nil }
+	refreshRunTools = func(Info, bool, ...*hostinput.Reader) (map[string]tools.Entry, pkgcfg.Report, error) {
+		return nil, pkgcfg.Report{}, nil
+	}
 	oldPrepare := prepareStartTools
 	prepareStartTools = func(*Info, string) error { return nil }
 	// Inspect fixtures name host paths that do not exist here.
@@ -46,8 +49,8 @@ func fakeDocker(t *testing.T, script string) {
 	oldDXG := dxgDevice
 	dxgDevice = filepath.Join(t.TempDir(), "no-dxg")
 	oldEstimate, oldTmpHelper, oldTmpExec := estimateReplacement, tmpHelper, tmpExec
-	estimateReplacement = func(Info, string) (ReplacementEstimate, error) {
-		return ReplacementEstimate{Free: 1 << 30}, nil
+	estimateReplacement = func(_ Info, _ string, tmpInCommit bool) (ReplacementEstimate, error) {
+		return ReplacementEstimate{Free: 1 << 30, TmpUnknown: tmpInCommit}, nil
 	}
 	tmpHelper = func(Info, string, string, string) (string, func(), error) {
 		return GuestExecBin, func() {}, nil
@@ -65,14 +68,14 @@ func fakeDocker(t *testing.T, script string) {
 	oldFlatten := flattenImage
 	var flattenMu sync.Mutex
 	flattenN := 0
-	flattenImage = func(commitID string, base []string, tag string, labels map[string]string, _ snapshotTransfer) (string, error) {
+	flattenImage = func(commitID string, base []string, tag string, labels map[string]string, transfer snapshotTransfer) (string, error) {
 		flattenMu.Lock()
 		defer flattenMu.Unlock()
 		flattenN++
 		if dockerBin != "" {
 			f, err := os.OpenFile(filepath.Join(filepath.Dir(dockerBin), "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 			if err == nil {
-				fmt.Fprintf(f, "flatten %s base=%d tag=%s\n", commitID, len(base), tag)
+				fmt.Fprintf(f, "flatten %s base=%d tag=%s exclude-tmp=%v\n", commitID, len(base), tag, transfer.excludeTmp)
 				f.Close()
 			}
 		}
@@ -307,6 +310,9 @@ case "$1" in
     case " $* " in *" --home-stat "*) printf '%s\n' "$entry" ;; esac ;;
   create)
     echo "$@" >> "$dir/calls"
+    # Labels and mounts are applied below; without python3 the container
+    # would silently keep the template's and fail candidate validation.
+    if ! command -v python3 >/dev/null 2>&1; then echo "fake docker create needs python3 on PATH" >&2; exit 1; fi
     name=""; gen=1; prev=""
     for a in "$@"; do
       if [ "$prev" = "--name" ]; then name="$a"; fi
@@ -649,7 +655,7 @@ func TestCreateArgsLayout(t *testing.T) {
 	})
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
-		"create --name proj-managed-abc-g1 --init --hostname managed-proj",
+		"create --name proj-managed-abc-g1 --init --cap-drop MKNOD --hostname managed-proj",
 		"--label agentbox.managed=true",
 		"--label agentbox.schema=2",
 		"--label agentbox.generation=1",
@@ -1149,6 +1155,7 @@ func TestCreateArgsProxyNetwork(t *testing.T) {
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"--network agentbox-proxy",
+		"--cap-drop MKNOD",
 		"--label agentbox.network=proxy",
 		"--label agentbox.proxy-topology=topo",
 		"-v /run/n/resolv.conf:/etc/resolv.conf:ro",

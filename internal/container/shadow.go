@@ -21,6 +21,9 @@ type ShadowConflict struct {
 	OldSource string
 	NewSource string
 	Reason    string
+	// Unchecked marks a path whose content could not be checked. The
+	// check is best effort: such a path is listed, not refused.
+	Unchecked bool
 }
 
 func (c ShadowConflict) String() string {
@@ -52,7 +55,9 @@ type LiveMount struct {
 func (m LiveMount) key() string { return path.Clean(m.Destination) }
 
 // CheckShadow compares old container mounts with the mounts a recreate
-// would apply. exists reports whether guestPath currently has content.
+// would apply. exists reports whether guestPath currently has content; a
+// path it cannot check is returned as an Unchecked conflict. The unsafe
+// rules only compare paths and always apply.
 func CheckShadow(old []LiveMount, g grants.Grant, workspace, runDir, home string, exists func(guestPath string) (bool, error)) ([]ShadowConflict, error) {
 	newMounts := plannedMounts(g, workspace, runDir, home)
 	packageMounts := map[string]bool{}
@@ -107,7 +112,8 @@ func CheckShadow(old []LiveMount, g grants.Grant, workspace, runDir, home string
 		}
 		ok, err := exists(dest)
 		if err != nil {
-			return nil, fmt.Errorf("cannot check %s for mount shadowing: %w", dest, err)
+			add(ShadowConflict{Path: dest, OldSource: o.Source, NewSource: n.Source, Reason: "not checked: " + err.Error(), Unchecked: true})
+			continue
 		}
 		if ok {
 			reason := "would hide existing files"

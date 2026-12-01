@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/reserved"
 	"github.com/KeithCoreDumped/agentbox/internal/rundir"
@@ -75,8 +76,8 @@ func ProjectableKeys(keys []string) []string {
 // whitelist entries and an unusable statusLine produce warnings — key
 // names only, never values. A parse
 // error is fatal for managed sessions and never echoes file content.
-func Project(path string, keys []string) (projection map[string]any, warnings []string, err error) {
-	data, err := os.ReadFile(path)
+func Project(path string, keys []string, input ...*hostinput.Reader) (projection map[string]any, warnings []string, err error) {
+	data, err := hostinput.ReadFile(hostinput.First(input), path, hostinput.MaxConfigSize)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return map[string]any{}, nil, nil

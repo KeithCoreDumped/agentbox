@@ -17,6 +17,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/reserved"
 	"github.com/KeithCoreDumped/agentbox/internal/rundir"
@@ -67,7 +68,7 @@ func ConfigPath(getenv func(string) string) string {
 
 // overlayEnv are Grok's config overlay variables. Managed sessions do
 // not support caller overlays: they are never forwarded (session
-// envNever) and the projection is always installed (design 02 §8.5).
+// the built-in env rules) and the projection is always installed (design 02 §8.5).
 var overlayEnv = []string{"GROK_CONFIG", "GROK_CONFIG_PATH"}
 
 // DroppedOverlays returns the names of caller Grok config overlays that
@@ -91,12 +92,12 @@ func OverlayWarning(names []string) string {
 // Load assembles the bridge from the caller's environment and host Grok
 // state, projecting the config keys whitelisted in [session.grok_config].
 // Errors never contain file content.
-func Load(getenv func(string) string, keys []string, fullAccess bool) (*Bridge, error) {
+func Load(getenv func(string) string, keys []string, fullAccess bool, input ...*hostinput.Reader) (*Bridge, error) {
 	b := &Bridge{}
 	if names := DroppedOverlays(getenv); len(names) > 0 {
 		b.ConfigWarnings = append(b.ConfigWarnings, OverlayWarning(names))
 	}
-	host, err := ReadConfig(ConfigPath(getenv))
+	host, err := ReadConfig(ConfigPath(getenv), input...)
 	if err != nil {
 		return nil, err
 	}
@@ -114,9 +115,9 @@ func Load(getenv func(string) string, keys []string, fullAccess bool) (*Bridge, 
 
 // ReadConfig parses the host config.toml; a missing file means defaults.
 // Parse errors include only the path and line/column, never content.
-func ReadConfig(configPath string) (map[string]any, error) {
+func ReadConfig(configPath string, input ...*hostinput.Reader) (map[string]any, error) {
 	host := map[string]any{}
-	data, err := os.ReadFile(configPath)
+	data, err := hostinput.ReadFile(hostinput.First(input), configPath, hostinput.MaxConfigSize)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:

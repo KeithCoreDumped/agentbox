@@ -21,6 +21,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/grokbridge"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/logging"
 	"github.com/KeithCoreDumped/agentbox/internal/oauthbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
@@ -84,7 +85,7 @@ func Run(role Role, argv []string) int {
 		return exitRecursion
 	}
 
-	roots, err := workspace.ManagedRoots()
+	entries, err := workspace.Entries()
 	if err != nil {
 		// Fail closed: with the registry unreadable we cannot tell a
 		// managed workspace from an unmanaged one, so a passthrough
@@ -92,6 +93,10 @@ func Run(role Role, argv []string) int {
 		record(name, argv, cwd, "reject", "", string(routing.ReasonStateError), "", "agentbox")
 		fmt.Fprintf(os.Stderr, "Agentbox: cannot read workspace state: %v\n", err)
 		return exitStateError
+	}
+	roots := make([]string, 0, len(entries))
+	for root := range entries {
+		roots = append(roots, root)
 	}
 	defaultCfg := config.Default()
 	decision := routing.Decide(name, argv[1:], os.Getenv, cwd, defaultCfg.Routing.HostCommands[name], roots)
@@ -102,25 +107,32 @@ func Run(role Role, argv []string) int {
 	if canonical, err := workspace.Canonicalize(cwd); err == nil {
 		matchedRoot = workspace.MatchManagedRoot(canonical, roots)
 	}
-	if decision.Mode == routing.ModeHost && decision.Reason != routing.ReasonVersionProbe && matchedRoot == "" {
-		return passthrough(name, argv, decision, cwd, "")
-	}
-	if decision.Mode == routing.ModeManaged && matchedRoot == "" {
-		return managed(name, argv, decision, cwd, roots, defaultCfg)
-	}
 	cfg, cfgErr := config.Load()
 	if cfgErr != nil {
-		if decision.Reason == routing.ReasonVersionProbe {
+		if decision.Reason == routing.ReasonVersionProbe || (decision.Mode == routing.ModeHost && matchedRoot == "") {
 			return passthrough(name, argv, decision, cwd, cfgErr.Error())
 		}
 		id := recordError(name, argv, cwd, "reject", "managed", string(decision.Reason), decision.Workspace, "config", cfgErr.Error())
 		fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `agentbox config check`\ndetails: agentbox logs %s\n", cfgErr, shortExecID(id))
 		return exitConfig
 	}
+	profile := workspace.DefaultProfile
+	if matchedRoot != "" {
+		if entry := entries[matchedRoot]; entry.Profile != "" {
+			profile = entry.Profile
+		}
+		lists, err := grants.LoadLists(matchedRoot, profile)
+		if err != nil {
+			id := recordError(name, argv, cwd, "reject", "managed", string(decision.Reason), matchedRoot, "config", err.Error())
+			fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `%s`\ndetails: agentbox logs %s\n", err, confighint.Command(err), shortExecID(id))
+			return exitConfig
+		}
+		cfg = cfg.WithWorkspace(lists)
+	}
 	decision = routing.Decide(name, argv[1:], os.Getenv, cwd, cfg.Routing.HostCommands[name], roots)
 
 	if decision.Mode == routing.ModeManaged {
-		return managed(name, argv, decision, cwd, roots, cfg)
+		return managed(name, argv, decision, cwd, matchedRoot, profile, cfg)
 	}
 
 	return passthrough(name, argv, decision, cwd, "")
@@ -131,15 +143,7 @@ func Run(role Role, argv []string) int {
 // real CLI by its absolute in-container path. Failures never fall back
 // to the host CLI — that would run outside the sandbox the user asked
 // for.
-func managed(name string, argv []string, d routing.Decision, cwd string, roots []string, cfg config.Config) int {
-	root := d.Workspace
-	if root == "" {
-		// AGENTBOX_MODE=managed override without a prior workspace
-		// match: resolve the root the same way rule 5 does.
-		if canonical, err := workspace.Canonicalize(cwd); err == nil {
-			root = workspace.MatchManagedRoot(canonical, roots)
-		}
-	}
+func managed(name string, argv []string, d routing.Decision, cwd, root, profile string, cfg config.Config) int {
 	if root == "" {
 		record(name, argv, cwd, "reject", d.Mode.String(), string(d.Reason), "", "agentbox")
 		fmt.Fprintf(os.Stderr, "Agentbox: managed mode requested but no managed workspace matches %s\n", cwd)
@@ -154,13 +158,6 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		return exitNotFound
 	}
 
-	profile := workspace.DefaultProfile
-	if entries, err := workspace.Entries(); err == nil {
-		if e, ok := entries[root]; ok && e.Profile != "" {
-			profile = e.Profile
-		}
-	}
-
 	id := workspace.ID(root, profile)
 	unlockSession, err := container.LockSession(id)
 	if err != nil {
@@ -169,6 +166,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		return exitProvisioning
 	}
 	defer unlockSession()
+	input := container.HostInput()
 
 	// The approval default is read on every exec, before the bridges
 	// that write it (design 02 §8.6). Only the Decode step counts here:
@@ -176,7 +174,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	permission, permissionSource, err := grants.LoadPermission(root, profile)
 	if err != nil {
 		id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
-		fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `%s`\ndetails: agentbox logs %s\n", err, confighint.Grant, shortExecID(id))
+		fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: run `%s`\ndetails: agentbox logs %s\n", err, confighint.Command(err), shortExecID(id))
 		return exitConfig
 	}
 	fullAccess := permission == grants.PermissionFull
@@ -191,7 +189,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	var credSource codexbridge.Source
 	var grokCfg []byte
 	if name == "codex" {
-		b, err := codexBridge(argv[1:], cfg, fullAccess)
+		b, err := codexBridge(argv[1:], cfg, fullAccess, input)
 		if err != nil {
 			id := recordError(name, argv, cwd, "reject", d.Mode.String(), string(d.Reason), root, "config", err.Error())
 			fmt.Fprintf(os.Stderr, "Agentbox: cannot configure managed Codex session\ncause: %v\nhint: run `agentbox doctor`\ndetails: agentbox logs %s\n", err, shortExecID(id))
@@ -209,7 +207,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		extraEnv = []string{codexbridge.APIKeyEnv + "=" + b.APIKey}
 	}
 	if name == "grok" {
-		b, err := grokbridge.Load(os.Getenv, cfg.Session.GrokConfig.Keys, fullAccess)
+		b, err := grokbridge.Load(os.Getenv, cfg.Session.GrokConfig.Keys, fullAccess, input)
 		if err != nil {
 			id := recordError(name, argv, cwd, "reject", d.Mode.String(), string(d.Reason), root, "config", err.Error())
 			fmt.Fprintf(os.Stderr, "Agentbox: cannot configure managed Grok session\ncause: %v\nhint: run `agentbox doctor`\ndetails: agentbox logs %s\n", err, shortExecID(id))
@@ -233,7 +231,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			settingsSkipped = len(skippedKeys) > 0 || fullAccess
 		} else {
 			proj, warnings, err := claudebridge.Project(
-				claudebridge.SettingsPath(os.Getenv), cfg.Session.ClaudeSettings.Keys)
+				claudebridge.SettingsPath(os.Getenv), cfg.Session.ClaudeSettings.Keys, input)
 			if err != nil {
 				id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
 				fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: fix Claude settings and run `agentbox doctor`\ndetails: agentbox logs %s\n", err, shortExecID(id))
@@ -249,17 +247,23 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	// Antigravity CLI (agy): auth mode, OAuth credential loading, settings
 	// projection, approval defaults, and unsupported argv warnings.
 	var agyProj map[string]any
+	var agyStatusLine agybridge.StatusLine
 	var agyAuthMode, agyCredSource string
 	var agyOAuthRaw []byte
 	var agySettingsSkipped []string
 	if name == string(RoleAgy) {
 		hostHome, _ := os.UserHomeDir()
 		configWarnings = append(configWarnings, agybridge.ArgWarnings(argv[1:])...)
-		agyAuthMode = agybridge.AuthMode(os.Getenv)
+		agyAuthMode = agybridge.AuthMode(func(key string) string {
+			if cfg.EnvRules().Allows(key) {
+				return os.Getenv(key)
+			}
+			return ""
+		})
 		if agyAuthMode == agybridge.AuthAPIKey {
 			agyCredSource = agybridge.AuthAPIKey
 		} else {
-			res, err := agyLoadOAuth(hostHome)
+			res, err := agyLoadOAuth(hostHome, input)
 			if err != nil {
 				id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
 				fmt.Fprintf(os.Stderr, "Agentbox: cannot load agy OAuth credential: %v\nhint: sign in on the host with `agy`, or set GEMINI_API_KEY\ndetails: agentbox logs %s\n", err, shortExecID(id))
@@ -273,7 +277,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			agySettingsSkipped = agybridge.SkippedKeys(cfg.Session.AgySettings.Keys, fullAccess, agyAuthMode == agybridge.AuthAPIKey)
 			skippedKeys = agySettingsSkipped
 		} else {
-			proj, warnings, err := agybridge.Project(agybridge.HostSettingsPath(hostHome), cfg.Session.AgySettings.Keys)
+			proj, warnings, err := agybridge.Project(agybridge.HostSettingsPath(hostHome), cfg.Session.AgySettings.Keys, input)
 			if err != nil {
 				id := recordError(name, argv, cwd, "reject", "managed", string(d.Reason), root, "config", err.Error())
 				fmt.Fprintf(os.Stderr, "Agentbox: config error: %v\nhint: fix agy settings and run `agentbox doctor`\ndetails: agentbox logs %s\n", err, shortExecID(id))
@@ -281,6 +285,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			}
 			agybridge.ApplyDefaults(proj, fullAccess, agyAuthMode == agybridge.AuthAPIKey)
 			agyProj = proj
+			agyStatusLine = agybridge.PlanStatusLine(proj, hostHome)
 			configWarnings = append(configWarnings, warnings...)
 		}
 		extraEnv = append(extraEnv, agybridge.FixedEnv()...)
@@ -293,7 +298,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		var err error
 		releaseExec, err = session.LockExecAs(c.RunRW(), execID, name)
 		return err
-	})
+	}, input)
 	if releaseExec != nil {
 		defer releaseExec()
 	}
@@ -325,7 +330,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		return exitProvisioning
 	}
 
-	toolTable, report, err := refreshManagedRuntime(*c)
+	toolTable, report, err := refreshManagedRuntime(*c, input)
 	if errors.Is(err, tools.ErrInterrupted) {
 		fmt.Fprintf(os.Stderr, "Agentbox: tool download interrupted; nothing was published\nhint: %s\n", tools.MirrorHint)
 		return exitInterrupted
@@ -365,7 +370,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			}
 		}
 	}
-	gw, err := prepareGateway(*c, execID, name, os.Environ(), cfg.Session.EnvPassthrough, codexCred)
+	gw, err := prepareGateway(*c, execID, name, os.Environ(), cfg.EnvRules(), codexCred)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Agentbox: cannot prepare gateway credentials")
 		return exitProvisioning
@@ -442,14 +447,28 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	}()
 
 	// Auxiliary config files: snapshot on the host, manifest for the
-	// in-container installer (design 02 §8.4). Applies to both CLIs.
+	// in-container installer (design 02 §8.4).
 	var install, remove []string
 	var optionalMissing []string
 	requiredAux := false
 	removeMarkers := map[string]string{}
 	defer auxfiles.CleanupSnapshot(runDir, execID)
+	var files []config.AuxFile
+	for _, f := range auxfiles.BuiltinFiles() {
+		if f.CLI == "" || f.CLI == name {
+			files = append(files, config.AuxFile{Host: f.Host(), Guest: f.Guest, Optional: true})
+		}
+	}
+	builtinCount := len(files)
 	for _, f := range cfg.Session.Files {
-		action, marker, warn := auxfiles.Snapshot(f.Host, f.Guest, runDir, execID)
+		// Repeats of built-ins that this session skips are still delivered.
+		if builtin, duplicate, _ := f.BuiltinDuplicate(); !duplicate || (builtin.CLI != "" && builtin.CLI != name) {
+			files = append(files, f)
+		}
+	}
+	scriptReady := false
+	for i, f := range files {
+		action, marker, warn := auxfiles.Snapshot(f.Host, f.Guest, runDir, execID, input)
 		if action != auxfiles.ActionInstall && !f.Optional {
 			reason := warn
 			if reason == "" {
@@ -460,14 +479,17 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			fmt.Fprintf(os.Stderr, "Agentbox: config error: %s\nhint: run `agentbox config check`\ndetails: agentbox logs %s\n", cause, shortExecID(id))
 			return exitConfig
 		}
-		if action != auxfiles.ActionInstall && f.Optional && warn == "" {
+		if i >= builtinCount && action != auxfiles.ActionInstall && f.Optional && warn == "" {
 			optionalMissing = append(optionalMissing, f.Guest)
 		}
 		if warn != "" {
-			configWarnings = append(configWarnings, warn)
+			configWarnings = append(configWarnings, auxSkippedWarning(warn))
 		}
 		switch action {
 		case auxfiles.ActionInstall:
+			if f.Guest == auxfiles.PowerlineScript {
+				scriptReady = true
+			}
 			install = append(install, f.Guest)
 			if !f.Optional {
 				requiredAux = true
@@ -537,10 +559,10 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			})
 		}
 	}
-	// confirmRemove: the container's wrapper speaks our protocol, so a
+	// auxProtocolMatches: the container's wrapper speaks our protocol, so a
 	// session that reaches it applies the manifest's removals and their
 	// staged markers can be dropped afterwards.
-	confirmRemove := false
+	auxProtocolMatches := false
 	if len(install) > 0 || len(remove) > 0 || len(auxRequired) > 0 || len(auxCleanupPaths) > 0 {
 		proto, perr := container.AppliedProtocol(*c)
 		switch {
@@ -559,7 +581,7 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 			}
 			configWarnings = append(configWarnings, "aux protocol mismatch")
 		default:
-			confirmRemove = true
+			auxProtocolMatches = true
 		}
 		mp, err := auxfiles.WriteManifestSpec(runDir, execID, auxfiles.Manifest{
 			Install:      install,
@@ -605,6 +627,11 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 		cleanup = append(cleanup, rel)
 		injectArgs = []string{"--settings", claudebridge.GuestFile(execID)}
 	}
+	if name == string(RoleAgy) {
+		if _, warn := agyStatusLine.Apply(agyProj, scriptReady && auxProtocolMatches); warn != "" {
+			configWarnings = append(configWarnings, warn)
+		}
+	}
 	if len(agyProj) > 0 {
 		rel, guestPath, err := agybridge.WriteSettingsFile(runDir, execID, agyProj)
 		if err != nil {
@@ -632,17 +659,17 @@ func managed(name string, argv []string, d routing.Decision, cwd string, roots [
 	}
 	cliArgv = append(cliArgv, userArgs...)
 	var execReport session.ExecReport
-	code, err := session.ExecHeldReport(*c, execID, execCwd, cliArgv, gw.Filter(os.Environ()), cfg.Session.EnvPassthrough, extraEnv, &execReport)
+	code, err := session.ExecHeldReport(*c, execID, execCwd, cliArgv, gw.Filter(os.Environ()), cfg.EnvRules(), extraEnv, &execReport)
 	// err == nil means the wrapper ran, and it installs before spawning
 	// the CLI — whatever the CLI's exit code, the removals were applied.
-	if err == nil && confirmRemove {
+	if err == nil && auxProtocolMatches {
 		for _, g := range remove {
 			if err := auxfiles.ConfirmRemove(runDir, g, removeMarkers[g]); err != nil {
 				fmt.Fprintf(os.Stderr, "agentbox: warning: cannot clear auxiliary file removal marker for %s: %v\n", g, err)
 			}
 		}
 	}
-	dropped := session.DroppedProxyEnv(*c, os.Environ(), cfg.Session.EnvPassthrough)
+	dropped := session.DroppedProxyEnv(*c, os.Environ(), cfg.EnvRules())
 	notices := collectNotices(*c, cfg, dropped, settingsSkipped, agySettingsSkipped, configWarnings)
 	for _, n := range execReport.Notices {
 		if n.Code != "dropped-proxy" {
@@ -686,6 +713,13 @@ func unavailableHint(name string, e tools.Entry) string {
 
 const uvHostMissingPrefix = "uv-host-missing: "
 
+// auxSkippedPrefix marks an optional auxiliary file that exists but was
+// skipped (design 02 §8.4). The auxfiles text names only the declared host
+// path and the reason, never a resolved link target or file content.
+const auxSkippedPrefix = "aux-file-skipped: "
+
+func auxSkippedWarning(warn string) string { return auxSkippedPrefix + warn }
+
 // uvHostMissing reports a container created with uv = true whose host no
 // longer has uv. Grant validation rejects new generations in this state.
 func uvHostMissing(c container.Info, entries map[string]tools.Entry) string {
@@ -722,11 +756,14 @@ func collectNotices(c container.Info, cfg config.Config, dropped []string, setti
 		}
 	}
 	for _, w := range warnings {
-		// Key-type warnings first: they may name a status line key
+		// Auxiliary file skips come first: they embed a host path.
+		// Key-type warnings next: they may name a status line key
 		// (tui.status_line, ui.status_line) without being a dropped
 		// status line command. Fallback warnings come before all of
 		// them: they embed an arbitrary host error text.
 		switch {
+		case strings.HasPrefix(w, auxSkippedPrefix):
+			add("aux-file-skipped", strings.TrimPrefix(w, auxSkippedPrefix))
 		case strings.HasPrefix(w, "uv-link-unavailable: "):
 			add("uv-link-unavailable", w)
 		case strings.HasPrefix(w, "uv-cache-unavailable: "):
@@ -755,6 +792,9 @@ func collectNotices(c container.Info, cfg config.Config, dropped []string, setti
 			add("codex-key-unsupported", w)
 		case strings.Contains(w, "aux protocol"):
 			add("aux-protocol", "container wrapper cannot install optional auxiliary files; run `agentbox upgrade`")
+		default:
+			// Never drop a warning: unclassified ones still reach the user.
+			add("config-warning", w)
 		}
 	}
 	return out
@@ -803,11 +843,11 @@ func codexConfigScopes(defaults, args []string) []string {
 // codexBridge loads the Codex config bridge from the host environment
 // and refuses caller overrides that would undo the key's shell-env
 // exclusion (design 02 §8.2).
-func codexBridge(args []string, cfg config.Config, fullAccess bool) (*codexbridge.Bridge, error) {
+func codexBridge(args []string, cfg config.Config, fullAccess bool, input ...*hostinput.Reader) (*codexbridge.Bridge, error) {
 	if err := codexbridge.CheckUserArgs(args); err != nil {
 		return nil, err
 	}
-	return codexbridge.Load(os.Getenv, cfg.Session.CodexConfig.Keys, fullAccess)
+	return codexbridge.Load(os.Getenv, cfg.Session.CodexConfig.Keys, fullAccess, input...)
 }
 
 // sessionLog is the managed-session record assembled across the

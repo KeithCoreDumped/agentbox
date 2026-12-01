@@ -8,6 +8,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/linkagent"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/proxy"
@@ -558,7 +559,11 @@ func readyProxy(c Info) (proxy.Snapshot, bool) {
 	return s, proxyKeeperReady(a.Digest)
 }
 
-func startContainer(c Info, w io.Writer) (err error) {
+func startContainer(c Info, w io.Writer, readers ...*hostinput.Reader) (err error) {
+	input := hostinput.First(readers)
+	if input == nil {
+		input = HostInput()
+	}
 	if !c.Running() {
 		if e := os.Remove(forwardPath(c.RunDir())); e != nil && !os.IsNotExist(e) {
 			return e
@@ -578,7 +583,7 @@ func startContainer(c Info, w io.Writer) (err error) {
 			return err
 		}
 		// Offline: callers holding the provisioning lock never download here.
-		if _, _, err = refreshRunTools(c, true); err != nil {
+		if _, _, err = refreshRunTools(c, true, input); err != nil {
 			return err
 		}
 	}
@@ -587,7 +592,7 @@ func startContainer(c Info, w io.Writer) (err error) {
 		if err == nil && !c.Running() {
 			recordGPUDriver(c)
 			if c.Labels[uvcache.Label] == "true" {
-				if state := ensureUVCache(); state.Active {
+				if state := ensureUVCache(input); state.Active {
 					if e := ensureUVLinks(c, state); e != nil {
 						_ = linkagent.Unregister(c.RunRW())
 						if w != nil {

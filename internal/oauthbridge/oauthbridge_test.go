@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"github.com/KeithCoreDumped/agentbox/internal/rundir"
+	"github.com/KeithCoreDumped/agentbox/internal/testutil"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -146,7 +147,7 @@ func TestReadLinuxSecretService(t *testing.T) {
 }
 
 func TestReadSourcePriorityAndFallbacks(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.CanonicalTempDir(t)
 	filePath := writeTempCredFile(t, dir, "token.json", []byte(`{"from":"file"}`), 0o600)
 
 	t.Run("keyring preferred over file", func(t *testing.T) {
@@ -266,7 +267,7 @@ func TestReadSourcePriorityAndFallbacks(t *testing.T) {
 }
 
 func TestReadFileValidation(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.CanonicalTempDir(t)
 
 	t.Run("symlink rejected", func(t *testing.T) {
 		target := writeTempCredFile(t, dir, "real.json", []byte(`{"ok":true}`), 0o600)
@@ -325,7 +326,7 @@ func TestReadFileValidation(t *testing.T) {
 }
 
 func TestProbeDoesNotReadSecrets(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.CanonicalTempDir(t)
 	filePath := writeTempCredFile(t, dir, "cred.json", []byte(`{"secret":"never-read"}`), 0o644)
 
 	t.Run("darwin probe omits -w and detects presence", func(t *testing.T) {
@@ -415,7 +416,7 @@ func TestProbeDoesNotReadSecrets(t *testing.T) {
 }
 
 func TestWriteExecFile(t *testing.T) {
-	runDir := t.TempDir()
+	runDir := testutil.CanonicalTempDir(t)
 	data := []byte(`{"token":"secret"}`)
 	rw, err := rundir.Open(runDir)
 	if err != nil {
@@ -472,7 +473,7 @@ func TestWriteExecFile(t *testing.T) {
 // get the credential written there: the link is replaced by a real
 // directory inside the run directory.
 func TestWriteExecFileDoesNotFollowPlantedExecLink(t *testing.T) {
-	runDir, outside := t.TempDir(), t.TempDir()
+	runDir, outside := testutil.CanonicalTempDir(t), testutil.CanonicalTempDir(t)
 	if err := os.Symlink(outside, filepath.Join(runDir, "exec")); err != nil {
 		t.Fatal(err)
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
+	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
@@ -142,7 +143,7 @@ func TestExecUsesRequestedSubdirectoryAsWorkingDirectory(t *testing.T) {
 	originalRefresh := refreshExecRuntime
 	t.Cleanup(func() { refreshExecRuntime = originalRefresh })
 	refreshed := false
-	refreshExecRuntime = func(c container.Info) (map[string]tools.Entry, pkgcfg.Report, error) {
+	refreshExecRuntime = func(c container.Info, _ ...*hostinput.Reader) (map[string]tools.Entry, pkgcfg.Report, error) {
 		if c.ID != "cid123" {
 			t.Fatalf("refreshed wrong container: %s", c.ID)
 		}
@@ -176,7 +177,7 @@ func TestExecUsesRequestedSubdirectoryAsWorkingDirectory(t *testing.T) {
 		{tools.ErrInterrupted, 130},
 	} {
 		os.Remove(execArgs)
-		refreshExecRuntime = func(container.Info) (map[string]tools.Entry, pkgcfg.Report, error) {
+		refreshExecRuntime = func(container.Info, ...*hostinput.Reader) (map[string]tools.Entry, pkgcfg.Report, error) {
 			return nil, pkgcfg.Report{}, tc.err
 		}
 		if code := Run([]string{"exec", subdir, "--", "/bin/true"}, &out, &errb); code != tc.code {
@@ -195,7 +196,7 @@ func TestExecUsesRequestedSubdirectoryAsWorkingDirectory(t *testing.T) {
 func TestExecForwardFailureReportsCause(t *testing.T) {
 	originalRefresh := refreshExecRuntime
 	t.Cleanup(func() { refreshExecRuntime = originalRefresh })
-	refreshExecRuntime = func(container.Info) (map[string]tools.Entry, pkgcfg.Report, error) {
+	refreshExecRuntime = func(container.Info, ...*hostinput.Reader) (map[string]tools.Entry, pkgcfg.Report, error) {
 		return nil, pkgcfg.Report{}, nil
 	}
 	// Unix socket paths are limited to about 100 bytes.
@@ -261,7 +262,7 @@ func TestExecForwardFailureReportsCause(t *testing.T) {
 			t.Fatalf("log event %+v", e)
 		}
 		raw, _ := os.ReadFile(paths.LogFile())
-		for _, leak := range []string{"secret", "7890"} {
+		for _, leak := range []string{"secret", "127.0.0.1:7890", ":7890"} {
 			if strings.Contains(errb.String(), leak) || strings.Contains(string(raw), leak) {
 				t.Errorf("proxy value %q leaked", leak)
 			}

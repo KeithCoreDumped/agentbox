@@ -43,26 +43,24 @@ docker exec
 
 `docker exec` 不继承调用方环境,必须逐个 `-e` 转发。AionCore 通过环境向 CLI 注入 API key、`ANTHROPIC_*`、`NO_COLOR`、`TERM` 等,漏传会直接改变 CLI 行为。
 
-默认白名单:
+通用内置规则允许 `TERM`、`LANG`、`LC_ALL`、`NO_COLOR`、大小写形式的 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`、`ALL_PROXY`，以及 `AIONUI_*`。各集成声明额外规则：
 
-```toml
-[session.env_passthrough]
-keys = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
-        "GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL",
-        "NO_COLOR", "TERM", "LANG", "LC_ALL", "http_proxy", "https_proxy", "no_proxy",
-        "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "all_proxy"]
-prefixes = ["ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_", "GROK_", "XAI_", "AGY_CLI_"]
-```
+| CLI | 转发 |
+|---|---|
+| Claude | `ANTHROPIC_*`、`CLAUDE_*` |
+| Codex | `CODEX_*` |
+| Grok | `GROK_*`、`XAI_*` |
+| agy | `GEMINI_API_KEY`、`GOOGLE_GEMINI_BASE_URL`、`AGY_CLI_*` |
 
-Grok 的 key 与 endpoint(`XAI_API_KEY`、`GROK_XAI_API_BASE_URL` 等)与 Claude 的 `ANTHROPIC_*` 一样经前缀转发(`02` 第 8.5 节)。Agy 的 API key 与可选端点(`GEMINI_API_KEY`、`GOOGLE_GEMINI_BASE_URL`)经显式 `keys` 转发,界面类开关经 `AGY_CLI_` 前缀转发(`02` 第 8.7 节),不放行 `GOOGLE_` 或 `AGY_` 前缀。
+所有 managed 会话和 `agentbox exec` 使用这些规则的并集。全局与 workspace 的 `[session] env` 可用精确名或尾部 `*` 追加变量，或用 `!` 拒绝变量。任一层拒绝后，该变量在转发、凭据网关、loopback 代理探测及 agy 认证模式判断中均视同未设置。拒绝精确名可以在允许的前缀中排除单个变量。
 
 环境变量只是三类透传项目之一,CLI 配置键与附属配置文件见 `02` 第 8 节。
 
-不转发(`envNever` / `envNeverPrefixes`):`PATH`、`HOME`、`USER`、`LOGNAME`、`NODE_OPTIONS`、`SHELL`、前缀 `AGENTBOX_` / `ANTIGRAVITY_` / `AGY_LLM_GATEWAY_`、其他未列出的变量。`HOME`、`USER` 在容器 create 时已固化,不可由会话环境覆盖。转发的值不进日志。
+通用硬拒绝及未匹配变量:`PATH`、`HOME`、`USER`、`LOGNAME`、`NODE_OPTIONS`、`SHELL`、前缀 `AGENTBOX_` / `ANTIGRAVITY_` / `AGY_LLM_GATEWAY_`、其他未列出的变量。`HOME`、`USER` 在容器 create 时已固化,不可由会话环境覆盖。转发的值不进日志。
 
 `CODEX_HOME`、`CODEX_API_KEY`、`CODEX_ACCESS_TOKEN` 即使被 `CODEX_` 前缀命中也必须拒绝转发;`CLAUDE_CONFIG_DIR` 即使被 `CLAUDE_` 前缀命中也必须拒绝转发;`GROK_HOME`、`GROK_CONFIG`、`GROK_CONFIG_PATH`、`GROK_AUTH_PROVIDER_COMMAND`、`GROK_LOG_FILE` 即使被 `GROK_` 前缀命中也必须拒绝转发;`AGY_CLI_FORCE_FILE_TOKEN_STORAGE`、`AGY_CLI_DISABLE_AUTO_UPDATE`、`AGY_ACCOUNT`、`AGY_ADC_AUTH`、`GOOGLE_APPLICATION_CREDENTIALS`、`GOOGLE_GENAI_USE_VERTEXAI`,以及前缀 `ANTIGRAVITY_`(宿主路径与控制通道)和 `AGY_LLM_GATEWAY_`(企业模型网关)即使被前缀或手工白名单命中也必须拒绝转发。其中 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 与 `AGY_CLI_DISABLE_AUTO_UPDATE=true` 由 Agentbox 在 `agy` 会话中固定注入,不转发调用者值。`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 与 `GROK_HOME` / `GROK_CONFIG_PATH` / `GROK_LOG_FILE` / `GROK_AUTH_PROVIDER_COMMAND` 会把宿主路径或宿主命令错误带入 Linux 容器(宿主 Claude settings 由 `02` 第 8.3 节投影,宿主 Grok config 由 `02` 第 8.5 节投影,不靠这些变量);`GROK_CONFIG` 是调用者 overlay,managed 会话不支持;`CODEX_API_KEY` / `CODEX_ACCESS_TOKEN` 会绕过单一凭据桥。`AGENTBOX_CODEX_BASE_URL` 与 `AGENTBOX_CODEX_API_KEY` 是 Codex 配置桥的可选输入(`02` 第 8.1 节凭据来源),由 shim 消费,不作为普通 passthrough 变量进入容器。
 
-代理 workspace 不转发任何 `*_proxy` 变量(大小写不敏感,包括 NO_PROXY)。active gateway 开启时,已知 API key 与 endpoint 经宿主登记替换为会话 token/网关地址,`gatewayEnv` 只记录被替换的名字。详见 [06](06-network-proxy.md)。
+代理 workspace 不转发任何 `*_proxy` 变量(大小写不敏感,包括 NO_PROXY)。active gateway 开启时，用户额外追加的变量按原值转发，内置规则中的已知 API key 与 endpoint 经宿主登记替换为会话 token/网关地址,`gatewayEnv` 只记录被替换的名字。详见 [06](06-network-proxy.md)。
 
 ### 2.1 值不进 Docker argv
 
@@ -189,7 +187,7 @@ details: agentbox logs a1b2c3d4
 配置错误同样给出文件、位置与下一步:
 
 ```text
-Agentbox: config error: ~/.config/agentbox/config.toml:12: unknown key session.env_passthroug
+Agentbox: config error: ~/.config/agentbox/config.toml:12: unknown key session.env_passthrough (removed; use [session] env as described in the user configuration documentation)
 hint: run `agentbox config check`
 details: agentbox logs a1b2c3d4
 ```
@@ -218,6 +216,8 @@ details: agentbox logs a1b2c3d4
 | `uv-link-unavailable` | 已授权 uv 的宿主代办或容器 listener 不可用，附失败原因并建议 doctor；非 uv 会话继续，uv 拒绝执行。下一次 managed 调用尝试恢复代办并重新检查 listener |
 | `tool-fallback` | 宿主工具准备失败,本次使用已发布的旧版本(工具层计划 4.5) |
 | `aux-protocol` | 容器 helper 协议不一致会拒绝会话，提示 upgrade 或安装较新 CLI(`02` 第 8.4 节) |
+| `aux-file-skipped` | 可选附属文件存在但不可读或被宿主输入读取层拒绝(链接逃出容器可写路径、非普通文件、超过大小上限等),本次未投递;只含声明路径与原因,不含解析出的目标(`02` 第 8.4 节) |
+| `config-warning` | 未归入上述 code 的其余配置告警,原文记录,保证告警不被丢弃 |
 | `stale-hostname` | 容器 hostname 与推导值不一致,随下一次必要的换容器生效(`02` 第 3、6 节)。只是外观差异,只在 `list` / `status --details` / `doctor` 显示,不作为会话提示 |
 
 uv 启动器对范围外、跨文件系统和 archive 不一致等自然失败打印 `uv-link: …; uv may copy this wheel`，并将 errno 交给 uv。代办断链、握手错误或 listener 探针未确认则终止此次 uv 调用，不能静默复制。`no_new_privs` 限制该进程树内 sudo；listener 在 uv 结束后关闭，脱离进程的链接调用随后返回 ENOSYS。

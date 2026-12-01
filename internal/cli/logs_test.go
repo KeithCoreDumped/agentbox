@@ -68,11 +68,12 @@ func TestLogAdviceConfigSources(t *testing.T) {
 			t.Errorf("%q: got %q, want %q", tc.message, got, tc.want)
 		}
 	}
-	for _, tc := range []struct{ message, want string }{
-		{"statusLine command names a host path that cannot run inside the container; statusLine is not projected", "Claude settings"},
-		{"ui.status_line command names a host path that cannot run inside the container; ui.status_line is not projected", "Grok config"},
+	for _, tc := range []struct{ cli, message, want string }{
+		{"claude", "statusLine command names a host path that cannot run inside the container; statusLine is not projected", "Claude settings"},
+		{"grok", "ui.status_line command names a host path that cannot run inside the container; ui.status_line is not projected", "Grok config"},
+		{"agy", "statusLine dropped: agy-powerline script unavailable for delivery", "Agy statusLine"},
 	} {
-		got := logAdvice(logging.Event{Notices: []logging.Notice{{Code: "statusline-dropped", Message: tc.message}}})
+		got := logAdvice(logging.Event{CLI: tc.cli, Notices: []logging.Notice{{Code: "statusline-dropped", Message: tc.message}}})
 		if !strings.Contains(got, tc.want) {
 			t.Errorf("statusline-dropped %q: got %q", tc.message, got)
 		}
@@ -87,6 +88,7 @@ func TestLogAdviceConfigSources(t *testing.T) {
 		{"grok-arg-unsupported", "outside the managed workspace"},
 		{"agy-settings-skipped", "--settings"},
 		{"agy-arg-unsupported", "outside the managed workspace"},
+		{"aux-file-skipped", "[[session.files]]"},
 	} {
 		got := logAdvice(logging.Event{Notices: []logging.Notice{{Code: tc.code}}})
 		if !strings.Contains(got, tc.want) {

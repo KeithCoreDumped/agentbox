@@ -22,7 +22,12 @@ const tmpResolve = unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLV
 
 type tmpStats struct {
 	Entries, Bytes, Sockets, Mounts int64
+	SkippedDevices                  int64
 }
+
+var errTmpDeviceSkipped = errors.New("device node could not be created")
+
+var mknodTmpEntry = unix.Mknodat
 
 func tmpMain(action string) int {
 	if err := transferTmp(action); err != nil {
@@ -76,7 +81,7 @@ func transferTmp(action string) error {
 		return fmt.Errorf("unknown /tmp operation %s", action)
 	}
 	if err == nil {
-		fmt.Fprintf(os.Stderr, "tmp entries=%d bytes=%d sockets=%d mounts=%d\n", stats.Entries, stats.Bytes, stats.Sockets, stats.Mounts)
+		fmt.Fprintf(os.Stderr, "tmp entries=%d bytes=%d sockets=%d mounts=%d skipped_devices=%d\n", stats.Entries, stats.Bytes, stats.Sockets, stats.Mounts, stats.SkippedDevices)
 	}
 	return err
 }
@@ -244,6 +249,7 @@ func tmpArchivePath(p string) bool {
 func importTmp(root int, r *tar.Reader, stats *tmpStats, restore bool) error {
 	created := make(map[string]bool)
 	seen := make(map[string]bool)
+	skipped := make(map[string]bool)
 	var dirs []tar.Header
 	for {
 		h, err := r.Next()
@@ -265,8 +271,16 @@ func importTmp(root int, r *tar.Reader, stats *tmpStats, restore bool) error {
 			return fmt.Errorf("duplicate /tmp archive path %q", h.Name)
 		}
 		seen[h.Name] = true
-		added, err := importTmpEntry(root, r, h, created, restore)
-		if err != nil {
+		var added bool
+		if h.Typeflag == tar.TypeLink && skipped[h.Linkname] {
+			err = errTmpDeviceSkipped
+		} else {
+			added, err = importTmpEntry(root, r, h, created, restore)
+		}
+		if errors.Is(err, errTmpDeviceSkipped) {
+			skipped[h.Name] = true
+			stats.SkippedDevices++
+		} else if err != nil {
 			return fmt.Errorf("importing %q: %w", h.Name, err)
 		}
 		if added {
@@ -360,7 +374,10 @@ func importTmpEntry(root int, r io.Reader, h *tar.Header, created map[string]boo
 		} else if h.Typeflag == tar.TypeBlock {
 			mode = unix.S_IFBLK
 		}
-		if err := unix.Mknodat(dir, name, mode|0600, int(unix.Mkdev(uint32(h.Devmajor), uint32(h.Devminor)))); err != nil {
+		if err := mknodTmpEntry(dir, name, mode|0600, int(unix.Mkdev(uint32(h.Devmajor), uint32(h.Devminor)))); err != nil {
+			if h.Typeflag != tar.TypeFifo && errors.Is(err, unix.EPERM) {
+				return false, errTmpDeviceSkipped
+			}
 			return false, err
 		}
 	default:

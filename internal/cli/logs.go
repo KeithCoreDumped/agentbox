@@ -337,6 +337,9 @@ func logAdvice(e logging.Event) string {
 		case "grant-error":
 			return "run `agentbox grant check`"
 		case "statusline-dropped":
+			if e.CLI == "agy" {
+				return "review host Agy statusLine with `agentbox doctor`"
+			}
 			if strings.Contains(n.Message, "ui.status_line") {
 				return "review host Grok config"
 			}
@@ -357,6 +360,8 @@ func logAdvice(e logging.Event) string {
 			return "run the invocation outside the managed workspace"
 		case "dropped-proxy":
 			return "run agentbox upgrade for loopback forwarding; proxy workspaces do not forward proxy variables"
+		case "aux-file-skipped":
+			return "run `agentbox doctor`; fix or remove the host file or its [[session.files]] entry"
 		}
 	}
 	return ""

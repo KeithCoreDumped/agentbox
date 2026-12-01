@@ -4,7 +4,6 @@
 package config
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -19,7 +18,6 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/proxy"
-	"github.com/KeithCoreDumped/agentbox/internal/reserved"
 )
 
 // Config mirrors config.toml. Missing file or keys fall back to Default.
@@ -30,6 +28,8 @@ type Config struct {
 	Routing Routing       `toml:"routing"`
 	Session Session       `toml:"session"`
 	Logging Logging       `toml:"logging"`
+	global  Lists
+	lists   []ListResult
 }
 
 type Tools struct {
@@ -51,18 +51,8 @@ type Routing struct {
 // (design 03 §2), CLI config keys (design 02 §§8.1,8.3), and auxiliary
 // config files (design 02 §8.4).
 type Session struct {
-	EnvPassthrough EnvPassthrough `toml:"env_passthrough"`
-	ClaudeSettings ClaudeSettings `toml:"claude_settings"`
-	CodexConfig    CodexConfig    `toml:"codex_config"`
-	GrokConfig     GrokConfig     `toml:"grok_config"`
-	AgySettings    AgySettings    `toml:"agy_settings"`
-	Files          []AuxFile      `toml:"files"`
-}
-
-// EnvPassthrough selects which host env vars are forwarded via -e NAME.
-type EnvPassthrough struct {
-	Keys     []string `toml:"keys"`
-	Prefixes []string `toml:"prefixes"`
+	SessionLists
+	Files []AuxFile `toml:"files"`
 }
 
 // ClaudeSettings selects the top-level keys projected from the host
@@ -105,6 +95,30 @@ type AuxFile struct {
 	Optional bool   `toml:"optional"`
 }
 
+// BuiltinDuplicate reports the built-in delivery the file repeats, if any.
+func (f AuxFile) BuiltinDuplicate() (auxfiles.BuiltinFile, bool, error) {
+	for _, builtin := range auxfiles.BuiltinFiles() {
+		if filepath.Clean(f.Guest) != builtin.Guest {
+			continue
+		}
+		host, err := auxfiles.ExpandHome(f.Host)
+		expected, builtinErr := auxfiles.ExpandHome(builtin.Host())
+		if f.Host == builtin.Host() || (err == nil && builtinErr == nil && filepath.Clean(host) == filepath.Clean(expected)) {
+			return builtin, true, nil
+		}
+		return builtin, false, fmt.Errorf("guest %q conflicts with built-in %s delivery from %s", f.Guest, builtin.Integration, builtin.Host())
+	}
+	return auxfiles.BuiltinFile{}, false, nil
+}
+
+// DuplicateNote describes where a repeated built-in entry is ignored.
+func DuplicateNote(builtin auxfiles.BuiltinFile) string {
+	if builtin.CLI == "" {
+		return "repeats a built-in delivery; ignored"
+	}
+	return "repeats a built-in delivery; ignored in " + builtin.CLI + " sessions"
+}
+
 // Logging controls execution logging (design 04 §§4–5).
 type Logging struct {
 	// Sensitive enables the opt-in debug mode that may record more detail.
@@ -116,70 +130,50 @@ type Logging struct {
 // so a released CLI pins the environment it was released against.
 var defaultImage = "ghcr.io/keithcoredumped/agentbox-base:dev"
 
-// Default returns the built-in defaults from the design docs.
-func Default() Config {
-	return Config{
-		Image: Image{Tag: defaultImage},
-		Routing: Routing{HostCommands: map[string][]string{
-			"claude": {"update", "doctor", "login", "logout", "auth", "mcp", "config", "setup-token", "--help", "-h"},
-			"codex":  {"login", "logout", "mcp", "completion", "completions", "update", "--help", "-h"},
-			"grok":   {"update", "login", "logout", "mcp", "plugin", "setup", "completions", "doctor", "leader", "clone", "cursor-worker", "--help", "-h"},
-			"agy":    {"update", "install", "changelog", "help", "--help", "-h", "--version"},
+var builtinLists = Lists{
+	Routing: Routing{HostCommands: map[string][]string{
+		"claude": {"update", "doctor", "login", "logout", "auth", "mcp", "config", "setup-token", "--help", "-h"},
+		"codex":  {"login", "logout", "mcp", "completion", "completions", "update", "--help", "-h"},
+		"grok":   {"update", "login", "logout", "mcp", "plugin", "setup", "completions", "doctor", "leader", "clone", "cursor-worker", "--help", "-h"},
+		"agy":    {"update", "install", "changelog", "help", "--help", "-h", "--version"},
+	}},
+	Session: SessionLists{
+		Env: builtinEnv,
+		ClaudeSettings: ClaudeSettings{Keys: []string{
+			"model", "statusLine", "theme",
 		}},
-		Session: Session{
-			EnvPassthrough: EnvPassthrough{
-				Keys: []string{
-					"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
-					"GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL",
-					"NO_COLOR", "TERM", "LANG", "LC_ALL",
-					"http_proxy", "https_proxy", "no_proxy",
-					"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "all_proxy",
-				},
-				// Codex credentials do not ride the passthrough: they come
-				// from the host auth.json via the config bridge (design 02 §8).
-				// Grok keys and endpoints ride these like Claude's
-				// (design 02 §8.5).
-				Prefixes: []string{"ANTHROPIC_", "AIONUI_", "CLAUDE_", "CODEX_", "GROK_", "XAI_", "AGY_CLI_"},
-			},
-			ClaudeSettings: ClaudeSettings{Keys: []string{
-				"model", "statusLine", "theme",
-			}},
-			CodexConfig: CodexConfig{Keys: []string{
-				"model", "model_reasoning_effort", "model_verbosity",
-				"model_context_window", "model_auto_compact_token_limit",
-				"disable_response_storage", "personality",
-				"tui.status_line", "tui.status_line_use_colors",
-			}},
-			GrokConfig: GrokConfig{Keys: []string{
-				"models.default", "models.default_reasoning_effort",
-				"ui.status_line", "ui.simple_mode", "ui.vim_mode", "ui.screen_mode",
-			}},
-			AgySettings: AgySettings{Keys: []string{
-				"model",
-			}},
-			Files: []AuxFile{{
-				Host:     "~/.config/ccstatusline/settings.json",
-				Guest:    ".config/ccstatusline/settings.json",
-				Optional: true,
-			}},
-		},
-	}
+		CodexConfig: CodexConfig{Keys: []string{
+			"model", "model_reasoning_effort", "model_verbosity",
+			"model_context_window", "model_auto_compact_token_limit",
+			"disable_response_storage", "personality",
+			"tui.status_line", "tui.status_line_use_colors",
+		}},
+		GrokConfig: GrokConfig{Keys: []string{
+			"models.default", "models.default_reasoning_effort",
+			"ui.status_line", "ui.simple_mode", "ui.vim_mode", "ui.screen_mode",
+		}},
+		AgySettings: AgySettings{Keys: []string{"model", "statusLine"}},
+	},
+}
+
+// Default returns the effective configuration without any user layers.
+func Default() Config {
+	return (Config{Image: Image{Tag: defaultImage}}).WithWorkspace(Lists{})
 }
 
 // Load reads ~/.config/agentbox/config.toml over Default(). A missing file
 // is not an error; keys absent from the file keep their defaults.
 func Load() (Config, error) {
-	cfg := Default()
+	cfg := Config{Image: Image{Tag: defaultImage}}
 	path := filepath.Join(paths.ConfigDir(), "config.toml")
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return cfg, nil
+		return Default(), nil
 	}
 	if err != nil {
 		return cfg, err
 	}
-	// Decoding into the pre-populated struct leaves unset keys at their
-	// defaults. Callers must not use the merged result after an error.
+	// Decode user lists separately from the built-in values.
 	md, err := toml.Decode(string(data), &cfg)
 	if err != nil {
 		var parse toml.ParseError
@@ -196,19 +190,19 @@ func Load() (Config, error) {
 		}
 		cfg.Proxy.FinalExplicit = md.IsDefined("proxy", "final")
 	}
-	// Array-of-table entries must not inherit fields from the built-in
-	// first element. In particular, omitted optional means false.
-	if md.IsDefined("session", "files") {
-		var supplied Config
-		if _, err := toml.Decode(string(data), &supplied); err != nil {
-			return cfg, fmt.Errorf("%s: invalid configuration value type", path)
-		}
-		cfg.Session.Files = supplied.Session.Files
-	}
 	var problems []string
+	legacyReported := false
 	for _, k := range md.Undecoded() {
 		line := keyLine(data, k)
-		problems = append(problems, fmt.Sprintf("%s:%d: unknown key %s", path, line, k.String()))
+		problem := fmt.Sprintf("%s:%d: unknown key %s", path, line, k.String())
+		if len(k) >= 2 && k[0] == "session" && k[1] == "env_passthrough" {
+			if legacyReported {
+				continue
+			}
+			legacyReported = true
+			problem += " (removed; use [session] env as described in the user configuration documentation)"
+		}
+		problems = append(problems, problem)
 	}
 	for _, e := range Validate(cfg) {
 		problems = append(problems, fmt.Sprintf("%s: %v", path, e))
@@ -216,7 +210,8 @@ func Load() (Config, error) {
 	if len(problems) > 0 {
 		return cfg, errors.New(strings.Join(problems, "\n"))
 	}
-	return cfg, nil
+	cfg.global = Lists{Routing: cfg.Routing, Session: cfg.Session.SessionLists}
+	return cfg.WithWorkspace(Lists{}), nil
 }
 
 func keyLine(data []byte, key toml.Key) int {
@@ -260,36 +255,8 @@ func Validate(c Config) []error {
 	if strings.TrimSpace(c.Image.Tag) == "" {
 		add("image.tag is empty")
 	}
-	for _, k := range c.Session.ClaudeSettings.Keys {
-		if reserved.Claude(k) {
-			add("session.claude_settings key %q is reserved", k)
-		}
-	}
-	for _, k := range c.Session.CodexConfig.Keys {
-		if reserved.Codex(k) {
-			add("session.codex_config key %q is reserved", k)
-		}
-	}
-	for _, k := range c.Session.GrokConfig.Keys {
-		if reserved.Grok(k) {
-			add("session.grok_config key %q is reserved", k)
-		}
-	}
-	for _, k := range c.Session.AgySettings.Keys {
-		if reserved.Agy(k) {
-			add("session.agy_settings key %q is reserved", k)
-		}
-	}
-	for _, k := range c.Session.EnvPassthrough.Keys {
-		if k == "" {
-			add("session.env_passthrough.keys contains an empty name")
-		}
-	}
-	for _, p := range c.Session.EnvPassthrough.Prefixes {
-		if p == "" {
-			add("session.env_passthrough.prefixes contains an empty prefix")
-		}
-	}
+	lists := Lists{Routing: c.Routing, Session: c.Session.SessionLists}
+	errs = append(errs, lists.Validate()...)
 	for key, value := range c.Tools.Mirrors {
 		if key != "github" && key != "claude" && key != "npm" {
 			add("tools.mirrors contains unsupported key %s", key)
@@ -308,27 +275,69 @@ func Validate(c Config) []error {
 		if !auxfiles.ValidGuestPath(f.Guest) {
 			add("session.files[%d].guest is not a safe relative path", i)
 		}
-		if seen[f.Guest] {
+		_, duplicate, err := f.BuiltinDuplicate()
+		if err != nil {
+			add("session.files[%d]: %v", i, err)
+		}
+		if duplicate {
+			continue
+		}
+		guest := filepath.Clean(f.Guest)
+		if seen[guest] {
 			add("session.files[%d].guest %q is duplicated", i, f.Guest)
 		}
-		seen[f.Guest] = true
+		seen[guest] = true
 	}
 	return errs
 }
 
-// Template keeps every default commented so later built-in changes still apply.
+// Template documents list changes without copying the built-in lists.
 func Template() (string, error) {
-	var b bytes.Buffer
-	if err := toml.NewEncoder(&b).Encode(Default()); err != nil {
-		return "", err
-	}
-	return "# Agentbox configuration. Uncomment a setting to override its built-in default.\n" +
-		"# Lists replace their complete built-in list. Compatible image updates use `agentbox upgrade`;\n" +
-		"# Workspace grants apply with `agentbox grant apply`; [proxy] with `agentbox config apply`.\n" +
-		"# Other settings apply on the next invocation. files.optional defaults to false.\n" +
-		"# Optional network proxy: workspace grant network = \"proxy\".\n" +
-		"# [proxy]\n# mode = \"host\"\n# final = \"proxy\"\n# reject = []\n# direct = []\n# proxy = []\n# [proxy.host]\n# upstream = \"socks5://127.0.0.1:7890\"\n# relay_port = 17890\n# [proxy.gateway]\n# enable = false\n# port = 18080\n# Whitelist: final=reject; blacklist: reject=[...]; split: direct=[...].\n" +
-		"# " + strings.ReplaceAll(strings.TrimSuffix(b.String(), "\n"), "\n", "\n# ") + "\n", nil
+	return `# Agentbox configuration
+# Lists extend the built-in values. Prefix entries with ! to deny them.
+# The list examples also work in a workspace file (agentbox grant edit .).
+# Workspace grant changes apply with agentbox grant apply.
+# List changes apply on the next invocation.
+#
+# [session]
+# env = ["GITHUB_TOKEN", "HF_*", "!CLAUDE_CODE_ENTRYPOINT"]
+# [session.claude_settings]
+# keys = ["!theme", "outputStyle"]
+# [session.codex_config]
+# keys = ["!personality", "tui.animations"]
+# [session.grok_config]
+# keys = ["!ui.vim_mode"]
+# [session.agy_settings]
+# keys = ["!model"]
+# [routing.host_commands]
+# claude = ["!mcp"]
+#
+# [image]
+# tag = "ghcr.io/keithcoredumped/agentbox-base:YOUR_TAG"
+# [logging]
+# sensitive = true
+#
+# Extra files are appended to built-in deliveries. optional defaults to false.
+# [[session.files]]
+# host = "~/example.json"
+# guest = ".config/example.json"
+# optional = true
+#
+# Optional network proxy for workspaces with network = "proxy".
+# Apply proxy changes with agentbox config apply.
+# [proxy]
+# mode = "host"
+# final = "proxy"
+# reject = []
+# direct = []
+# proxy = []
+# [proxy.host]
+# upstream = "socks5://127.0.0.1:7890"
+# relay_port = 17890
+# [proxy.gateway]
+# enable = false
+# port = 18080
+`, nil
 }
 
 // Ref returns a configured immutable digest when present, otherwise the tag.

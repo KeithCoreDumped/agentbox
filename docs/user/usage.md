@@ -36,9 +36,13 @@ agentbox manage .
 
 输出 `Managed <path> (id <12 位 ID>)` 与 grant 路径。容器在首次 claude/codex/grok/agy 或 `agentbox exec` 调用时创建；在终端中 `manage` 会询问 `Create the container now? [y/N]`（默认 N，非交互时不询问）。
 
+登记 `~/.config`、`~/.ssh`、`~/.agy-powerline` 等 HOME 敏感目录或其子目录时，`manage` 和 `doctor` 会提示 workspace 对容器可写。宿主 CLI 运行指向 workspace 的 agy-powerline 或 Claude hook 脚本时，执行的是容器可修改的宿主文件。
+
 首次创建时若 base 镜像不在本地会自动拉取，进度写到 stderr，GUI（如 AionUI）首个会话可能因此超时。建议先运行 `agentbox pull`，或在终端回答 y、运行 `agentbox exec . -- true`。
 
 未登记的目录仍运行宿主 CLI。
+
+新建或替换后的 workspace 容器即使以 `sudo` 运行也无法创建字符或块设备节点。以 root 解开含设备节点的 rootfs 归档或运行需要创建设备节点的 `debootstrap` 会失败。FIFO 和 grant 授权的设备仍可用。`/tmp` 迁移遇到无权创建的设备节点时，会跳过这些条目并报告数量。
 
 ## grant
 
@@ -51,7 +55,7 @@ agentbox grant check .    # 校验
 agentbox grant show .     # 显示内容
 ```
 
-`permission`、`gpu`、`shm_size`、`cuda`、`uv`、`conda`、`network` 等顶层键须写在所有 TOML 表之前。其中 `permission = "full"`（默认）或 `"ask"` 控制 Claude、Codex、Grok、Agy 的起始审批默认，每次会话直接读取，无需 `grant apply`。已有容器的 grant 或宿主派生资源（CUDA Toolkit、uv 托管 Python 目录、conda prefix 等）变化后运行 `agentbox grant apply`：保存当前可写层后换容器。新挂载遮蔽容器中已有文件时，会列出路径并询问 `Continue? [y/N]`。保存可写层前会列出 `/tmp`、其他改动、已有快照层的大小与所需宿主临时空间，并询问 `Continue? [y/N]`；空间不足时直接退出，不做改动。`/tmp` 不进入保存的镜像，而是原样搬到新容器中，大量临时文件不再拖慢 commit 与 save。
+`permission`、`gpu`、`shm_size`、`cuda`、`uv`、`conda`、`network` 等顶层键须写在所有 TOML 表之前。其中 `permission = "full"`（默认）或 `"ask"` 控制 Claude、Codex、Grok、Agy 的起始审批默认，每次会话直接读取，无需 `grant apply`。已有容器的 grant 或宿主派生资源（CUDA Toolkit、uv 托管 Python 目录、conda prefix 等）变化后运行 `agentbox grant apply`：保存当前可写层后换容器。新挂载遮蔽容器中已有文件时，会列出路径并询问 `Continue? [y/N]`；被遮住的文件仍保留，去掉挂载后可见。检查需要启动旧容器，旧容器无法启动（如挂载目录已被删除）时无法检查，新挂载会标为 `not checked` 列出，确认后照常替换。保存可写层前会列出 `/tmp`、其他改动、已有快照层的大小与所需宿主临时空间，并询问 `Continue? [y/N]`；空间不足时直接退出，不做改动。`/tmp` 不进入保存的镜像，而是原样搬到新容器中，大量临时文件不再拖慢 commit 与 save。
 
 ## 状态与列表
 
@@ -65,7 +69,7 @@ agentbox grant show .     # 显示内容
 
 * 同一 epoch 的组件迁移在原容器内完成，保留容器 ID。迁移会覆盖用户安装的更高版本组件时列出组件并询问 `Replace? [y/N]`。
 * 跨 epoch 或从 unversioned 切换到发布环境时以新镜像创建容器，执行前询问 `Continue? [y/N]`；HOME、workspace 与 grant 挂载不受影响。跨 epoch 时会尝试在新容器中重放旧容器的系统级改动，见下文。
-* 新挂载遮蔽已有文件时列出路径并询问 `Continue? [y/N]`。
+* 新挂载遮蔽已有文件时列出路径并询问 `Continue? [y/N]`；无法检查的路径标为 `not checked`。
 * 非交互时须加 `--yes`，否则退出 2 并列出动作。
 
 `agentbox upgrade --all` 先汇总所有 workspace 的动作并统一确认一次，再逐个升级；忙碌或失败的 workspace 不影响后续处理，任何失败都会令最终退出码非零。

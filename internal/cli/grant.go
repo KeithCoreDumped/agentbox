@@ -195,6 +195,7 @@ func grantEdit(root, profile string, stdout, stderr io.Writer) int {
 		return code
 	}
 	fmt.Fprintf(stdout, "grant valid: %s\n", path)
+	fmt.Fprintln(stdout, "Session list changes apply on the next exec. Resource changes to an existing container require `agentbox grant apply`.")
 	state, err := grantApplyState(root, profile)
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: cannot tell whether the container needs the change: %v\nhint: run `agentbox grant apply` to apply it\n", err)

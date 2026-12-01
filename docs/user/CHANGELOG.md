@@ -4,6 +4,33 @@
 
 记录从下列版本开始，此前的版本不再补记。
 
+## 未发布
+
+### 破坏性变更
+
+* 移除 `[session.env_passthrough]`，旧段会导致配置校验失败（退出码 95）。删除该段，在 `[session]` 中用 `env = ["GITHUB_TOKEN", "HF_*", "!HTTP_PROXY"]` 表示自定义差异。常用变量的内置转发规则继续生效。
+* 投影键和宿主命令的列表改为在默认值上追加。此前依赖整体替换来移除的默认项，现在须显式写成 `!条目`，例如在 `[session.claude_settings]` 中写 `keys = ["!theme"]`。这些列表支持 workspace 级配置，改动下次 exec 生效。详见 [会话列表](configuration.md#会话列表)。
+
+### 新增
+
+* managed `agy` 会话开箱支持 agy-powerline：宿主按安装器默认位置 `~/.agy-powerline/` 安装时，脚本与配置每次 `agy` exec 复制进容器，`statusLine` 改用容器内的 `node` 运行同一脚本，`exec` 部件（如 `hostname -s`）可用。宿主卸载后，容器内副本在下一次 `agy` 会话中删除。自定义 `AGY_POWERLINE_HOME` 不受支持，`doctor` 会告警。详见 [配置](configuration.md#会话附属文件)。
+* `[session.agy_settings] keys` 默认加入 `statusLine`。首词引用宿主路径（含 `/`、`~`、`$`）且不是 agy-powerline 的命令被丢弃并记录 `statusline-dropped`，规则与 Claude、Grok 一致。
+
+### 变更
+
+* 宿主配置和附属投递使用统一的读取规则。指向 workspace 内的 dotfiles 链接仍可使用，路径进入容器可写目录后必须留在该目录内。旧 run 布局需先运行 `agentbox upgrade --all`。
+* 新建及替换的 workspace 容器禁用创建设备节点。迁移 `/tmp` 时，无法创建的设备条目会跳过并告警。
+* grant 拒绝 `~/.agy-powerline` 及其子路径。`manage` 与 `doctor` 对位于 HOME 敏感目录内的 workspace 提示容器可写。
+* ccstatusline 配置改为内置投递，`[[session.files]]` 默认为空，用户条目追加在内置投递之后，不再替换默认值。此前写了其他 `[[session.files]]` 条目的配置现在也会投递 ccstatusline 配置（宿主文件存在时）。
+* 与内置目标和来源都相同的旧条目视为重复并忽略，`config check` 以 info 提示，无需迁移；给内置目标指定其他来源为配置错误（退出码 95）。
+* `doctor` 的 Files 段列出内置条目，Agy 段报告 `statusLine` 的投影结果与 agy-powerline 文件状态。
+
+### 修复
+
+* 可选附属文件存在但无法读取（含被统一读取规则拒绝）时，会话此前不显示任何提示；现在记为 `aux-file-skipped`，`agentbox logs` 给出处理建议。未归入已知类别的配置告警以 `config-warning` 显示，不再被丢弃。
+* 已停止的容器因 bind 源（如 grant 挂载目录、CUDA Toolkit 目录）缺失无法启动时，此前 `grant apply` 也无法去掉该挂载，替换在确认前失败。现在若缺失的源都不在新容器的挂载中，不再启动旧容器：确认中 `/tmp` 显示为未知，`/tmp` 随其他变更经 commit 保存进新容器，耗时与 v2.9.0 之前相同。缺失的源仍要挂载（如 `upgrade` 或 grant 未删除该挂载）时维持原有报错。以此方式开始的替换若中断，须用当前或更新的 CLI 重跑完成，较早的 CLI 续做时会因无法启动旧容器而报错。
+* 新挂载遮挡已有文件的检查改为尽力而为。此前旧容器无法启动时检查报错，`grant apply` 不能在删除缺失挂载的同时加入新挂载。现在无法检查的路径标为 `not checked`，在遮挡确认中列出，确认后照常替换。替换 HOME、覆盖 CLI 状态或 `/run/agentbox` 的挂载仍始终拒绝。
+
 ## v2.9.1-alpha.1
 
 ### 修复

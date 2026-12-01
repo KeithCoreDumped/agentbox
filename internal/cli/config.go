@@ -98,7 +98,8 @@ func staticConfigProblems(cfg config.Config) []string {
 		}
 	}
 	for _, f := range cfg.Session.Files {
-		if f.Optional {
+		// A repeat of a per-CLI built-in is still delivered elsewhere.
+		if builtin, duplicate, _ := f.BuiltinDuplicate(); (duplicate && builtin.CLI == "") || f.Optional {
 			continue
 		}
 		host, err := auxfiles.ExpandHome(f.Host)
@@ -142,6 +143,16 @@ func configCheck(stdout, stderr io.Writer) int {
 	if cfg.Proxy != nil {
 		if code := proxyRuntimeCheck(stderr); code != 0 {
 			return code
+		}
+	}
+	for _, list := range cfg.ListResults() {
+		for _, note := range list.Info {
+			fmt.Fprintf(stdout, "[info] %s: %s\n", list.Name, note)
+		}
+	}
+	for i, f := range cfg.Session.Files {
+		if builtin, duplicate, _ := f.BuiltinDuplicate(); duplicate {
+			fmt.Fprintf(stdout, "[info] session.files[%d] guest %q %s\n", i, f.Guest, config.DuplicateNote(builtin))
 		}
 	}
 	fmt.Fprintln(stdout, "config valid")
@@ -259,7 +270,7 @@ func configShow(stdout, stderr io.Writer) int {
 		header += " (absent; built-in defaults)"
 	}
 	fmt.Fprintln(stdout, header)
-	fmt.Fprintln(stdout, "# each value is marked with its source: default or file")
+	fmt.Fprintln(stdout, "# scalar values are marked default or file; lists show each entry source")
 	proxyNote := ""
 	if cfg.Proxy != nil {
 		p := cfg.Proxy.Redacted()
@@ -284,6 +295,18 @@ func configShow(stdout, stderr io.Writer) int {
 	if data, err := os.ReadFile(path); err == nil {
 		md, _ = toml.Decode(string(data), &struct{}{})
 		_, _ = toml.Decode(string(data), &arraySources)
+	}
+	listSources := make(map[string]string)
+	for _, list := range cfg.ListResults() {
+		var sources []string
+		for _, entry := range list.Entries {
+			note := fmt.Sprintf("%q (%s)", entry.Value, entry.Source)
+			if entry.DeniedBy != "" {
+				note += ", denied (" + entry.DeniedBy + ")"
+			}
+			sources = append(sources, note)
+		}
+		listSources[list.Name] = strings.Join(sources, ", ")
 	}
 	section := []string{}
 	fileIndex := -1
@@ -312,6 +335,9 @@ func configShow(stdout, stderr io.Writer) int {
 		}
 		if md.IsDefined(append(append([]string{}, section...), key)...) || arrayKeyPresent {
 			source = "file"
+		}
+		if list, ok := listSources[strings.Join(append(append([]string{}, section...), key), ".")]; ok {
+			source = list
 		}
 		fmt.Fprintf(stdout, "%s # %s\n", line, source)
 	}

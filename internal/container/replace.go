@@ -46,6 +46,9 @@ type replaceSpec struct {
 	ref string
 	// target is the environment version of a reset or rebuild.
 	target envver.Version
+	// tmpInCommit keeps /tmp in the commit of an OpReplace whose stopped
+	// source cannot start (tmp_commit.go), decided when it was planned.
+	tmpInCommit bool
 }
 
 // beginReplace records a new replacement operation for old.
@@ -90,6 +93,7 @@ func beginReplace(root, profile, id string, old Info, st *envstate.File, spec re
 			return err
 		}
 		st.Operation.TmpToken = token
+		st.Operation.TmpInCommit = spec.tmpInCommit
 	}
 	return envstate.Save(id, st)
 }
@@ -130,9 +134,10 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 	}
 	wasRunning := op.OldRunning
 	fail := func(err error) error {
-		if op.TmpImported {
-			// The candidate owns the imported data. Resume the switch
-			// without rolling back the source.
+		if op.TmpImported || (op.TmpInCommit && old == nil && phaseAtLeast(op, envstate.PhaseSwitching)) {
+			// The candidate owns the imported data, or holds the only
+			// copy besides the snapshot once the source was removed.
+			// Resume the switch without rolling back the source.
 			return failMaintenance(id, st, nil, false, err)
 		}
 		if restoreErr := restoreTmpSource(context.Background(), id, st, old, progress, false); restoreErr != nil {
@@ -150,7 +155,10 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 	}
 
 	keep := op.Kind == envstate.OpReplace
-	if op.TmpToken != "" && !op.TmpImported {
+	if err := switchToTmpInCommit(root, id, st, old, g, progress); err != nil {
+		return nil, fail(err)
+	}
+	if transferTmp(op) && !op.TmpImported {
 		if op.TmpClearing {
 			if err := restoreTmpSource(ctx, id, st, old, progress, true); err != nil {
 				return nil, fmt.Errorf("recovering /tmp from %s: %w; rerun agentbox %s %q", op.TmpArchive, err, op.Command, root)
@@ -236,7 +244,7 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 		}
 	}
 
-	if op.TmpToken != "" && !op.TmpImported {
+	if transferTmp(op) && !op.TmpImported {
 		if err := importTmpTransfer(ctx, *candidate, op, progress, "importing /tmp", false); err != nil {
 			return nil, fail(err)
 		}
@@ -469,7 +477,11 @@ func replacing(op *envstate.Operation) bool {
 // shadowPrompt checks whether the grant's mounts would hide content the
 // old container has. Unsafe conflicts are errors; mounts that only hide
 // existing files need confirmation (formerly --allow-shadow). A stopped
-// container is started for the check and stopped again.
+// container is started for the check and stopped again. The content check
+// is best effort: when the container cannot be started or a path cannot
+// be checked, the paths are listed as not checked instead of refusing,
+// because hidden content stays in the saved changes and the grant that
+// adds the mount is the user's own.
 func shadowPrompt(c Info, g grants.Grant, root string) (*Prompt, error) {
 	_, home, err := createHostUser(root)
 	if err != nil {
@@ -485,45 +497,76 @@ func shadowPrompt(c Info, g grants.Grant, root string) (*Prompt, error) {
 			restoreRunning(c.ID, wasRunning)
 		}
 	}()
+	var startErr error
 	if !c.Running() {
 		if err := Start(c.ID); err != nil {
-			return nil, fmt.Errorf("cannot start %s to check whether new mounts hide its files: %w", c.Name, err)
+			startErr = err
+		} else {
+			started = true
 		}
-		started = true
 	}
 	conflicts, err := CheckShadow(c.LiveMounts(), g, root, c.RunDir(), home, func(p string) (bool, error) {
+		if startErr != nil {
+			return false, errContainerNotStarted
+		}
 		return pathHasContentIn(c.ID, p)
 	})
 	if err != nil {
 		return nil, err
 	}
-	hard, soft := classifyShadow(conflicts)
+	hard, soft, unchecked := classifyShadow(conflicts)
 	if len(hard) > 0 {
 		return nil, fmt.Errorf("refusing to create the new container; a mount would replace HOME, cover its CLI state or cover /run/agentbox: %s", strings.Join(hard, "; "))
 	}
-	if len(soft) == 0 {
+	if len(soft) == 0 && len(unchecked) == 0 {
 		return nil, nil
+	}
+	summary := fmt.Sprintf("New mounts would hide existing content in %s (the content stays in the saved changes but is not visible while mounted):", c.Name)
+	if len(unchecked) > 0 {
+		why := ""
+		if startErr != nil {
+			why = fmt.Sprintf(" because it cannot be started (%s)", firstLine(startErr.Error()))
+		}
+		summary = fmt.Sprintf("Could not check whether new mounts hide existing content in %s%s. Hidden content stays in the saved changes and is visible again once the mount is removed:", c.Name, why)
 	}
 	return &Prompt{
 		Kind:      "shadow",
 		Workspace: c.WorkspaceID(),
-		Summary:   fmt.Sprintf("New mounts would hide existing content in %s (the content stays in the saved changes but is not visible while mounted):", c.Name),
-		Items:     soft,
+		Summary:   summary,
+		Items:     append(soft, unchecked...),
 		Question:  "Continue?",
 	}, nil
 }
 
+// errContainerNotStarted marks paths left unchecked because the old
+// container could not be started; the prompt gives the start error once.
+var errContainerNotStarted = errors.New("container not started")
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return strings.TrimSpace(s[:i])
+	}
+	return s
+}
+
 // classifyShadow splits conflicts into unsafe ones, which always refuse,
 // and ones that only hide existing files, which need confirmation.
-func classifyShadow(conflicts []ShadowConflict) (hard, soft []string) {
+func classifyShadow(conflicts []ShadowConflict) (hard, soft, unchecked []string) {
 	for _, x := range conflicts {
-		if isUnsafeShadow(x) {
+		switch {
+		case isUnsafeShadow(x):
 			hard = append(hard, x.String())
-		} else {
+		case x.Unchecked && x.Reason == "not checked: "+errContainerNotStarted.Error():
+			x.Reason = "not checked"
+			unchecked = append(unchecked, x.String())
+		case x.Unchecked:
+			unchecked = append(unchecked, x.String())
+		default:
 			soft = append(soft, x.String())
 		}
 	}
-	return hard, soft
+	return hard, soft, unchecked
 }
 
 func stateFromContainer(c Info, imageTag string) *envstate.File {
