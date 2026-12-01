@@ -70,13 +70,15 @@ func TestRunWrappedWritesAndRemovesPID(t *testing.T) {
 	pidPath := filepath.Join(pidDir, "testid1.pid")
 	var pid int
 	for deadline := time.Now().Add(5 * time.Second); ; {
+		// The wrapper creates the file empty before Start and fills it
+		// in afterwards; wait for the pid itself.
 		data, err := os.ReadFile(pidPath)
-		if err == nil {
-			pid, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+		if text := strings.TrimSpace(string(data)); err == nil && text != "" {
+			pid, _ = strconv.Atoi(text)
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("pid file never appeared")
+			t.Fatal("pid never published")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
