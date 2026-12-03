@@ -55,7 +55,7 @@ agentbox grant check .    # 校验
 agentbox grant show .     # 显示内容
 ```
 
-`permission`、`gpu`、`shm_size`、`cuda`、`uv`、`conda`、`network` 等顶层键须写在所有 TOML 表之前。其中 `permission = "full"`（默认）或 `"ask"` 控制 Claude、Codex、Grok、Agy 的起始审批默认，每次会话直接读取，无需 `grant apply`。已有容器的 grant 或宿主派生资源（CUDA Toolkit、uv 托管 Python 目录、conda prefix 等）变化后运行 `agentbox grant apply`：保存当前可写层后换容器。新挂载遮蔽容器中已有文件时，会列出路径并询问 `Continue? [y/N]`；被遮住的文件仍保留，去掉挂载后可见。检查需要启动旧容器，旧容器无法启动（如挂载目录已被删除）时无法检查，新挂载会标为 `not checked` 列出，确认后照常替换。保存可写层前会列出 `/tmp`、其他改动、已有快照层的大小与所需宿主临时空间，并询问 `Continue? [y/N]`；空间不足时直接退出，不做改动。`/tmp` 不进入保存的镜像，而是原样搬到新容器中，大量临时文件不再拖慢 commit 与 save。
+`permission`、`gpu`、`shm_size`、`cuda`、`uv`、`conda`、`network` 等顶层键须写在所有 TOML 表之前。其中 `permission = "full"`（默认）或 `"ask"` 控制 Claude、Codex、Grok、Agy 的起始审批默认，每次会话直接读取，无需 `grant apply`。`full` 下 Claude 会话还会带上 `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`（Claude Code 2.1.311 起支持），bypass 模式下 `rm` / `rmdir` 删除关键路径不再确认，无人值守会话的 subagent 不会因此卡住；宿主将该变量设为空值即可关闭。已有容器的 grant 或宿主派生资源（CUDA Toolkit、uv 托管 Python 目录、conda prefix 等）变化后运行 `agentbox grant apply`：保存当前可写层后换容器。新挂载遮蔽容器中已有文件时，会列出路径并询问 `Continue? [y/N]`；被遮住的文件仍保留，去掉挂载后可见。检查需要启动旧容器，旧容器无法启动（如挂载目录已被删除）时无法检查，新挂载会标为 `not checked` 列出，确认后照常替换。保存可写层前会列出 `/tmp`、其他改动、已有快照层的大小与所需宿主临时空间，并询问 `Continue? [y/N]`；空间不足时直接退出，不做改动。`/tmp` 不进入保存的镜像，而是原样搬到新容器中，大量临时文件不再拖慢 commit 与 save。
 
 ## 状态与列表
 

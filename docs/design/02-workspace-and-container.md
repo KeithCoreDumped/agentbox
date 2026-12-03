@@ -374,18 +374,19 @@ managed 的 `cliArgv` 是工具层内 Grok ELF 的绝对路径 + 调用者 argv,
 
 容器即隔离边界,内层沙箱(bwrap)在默认 seccomp 下不可用(`00` 第 10 节)。Codex 的 `sandbox_mode` 属于基础设施,与审批默认分开写入。
 
-每次 exec 读取 workspace 文件的顶层 `permission`(`15` 节),省略或文件不存在视为 `full`。合法值只有 `full` 与 `ask`;其它值是配置错误,会话以退出码 95 失败。该键每次 exec 生效,不进 grant digest,不用 `grant apply`。不扫描调用者 argv 再决定写不写:配置永远作为默认写入,flag 自己盖。调用者自带 `--settings` 时 Claude(8.3 节)与 Agy(8.7 节)通道整份让位,是不写入审批默认的情况。
+每次 exec 读取 workspace 文件的顶层 `permission`(`15` 节),省略或文件不存在视为 `full`。合法值只有 `full` 与 `ask`;其它值是配置错误,会话以退出码 95 失败。该键每次 exec 生效,不进 grant digest,不用 `grant apply`。不扫描调用者 argv 再决定写不写:配置永远作为默认写入,flag 自己盖。调用者自带 `--settings` 时 Claude(8.3 节)与 Agy(8.7 节)的 settings 通道整份让位,是不写入审批默认的情况;Claude 的会话环境变量不受影响。
 
 优先级(高到低):本次 argv 上的原生模式 flag → Agentbox 写入的配置 → 各 CLI 内置默认(近期 Claude 交互会话常常是 `auto`)。
 
-| `permission` | Claude `--settings` | Codex 前置 `-c` | Grok 生成块 | Agy `--settings` |
+| `permission` | Claude `--settings` 与会话环境 | Codex 前置 `-c` | Grok 生成块 | Agy `--settings` |
 |---|---|---|---|---|
-| 缺省 / `full` | `permissions.defaultMode = "bypassPermissions"`,顶层 `skipDangerousModePermissionPrompt = true` | `sandbox_mode=danger-full-access` 与 `approval_policy=never` | 宿主投影之后 `ui.permission_mode = "always-approve"` | `toolPermission = "always-proceed"` |
-| `ask` | 两键都不写 | 只写 `sandbox_mode=danger-full-access` | 不写 `permission_mode` | 不写审批键 |
+| 缺省 / `full` | `permissions.defaultMode = "bypassPermissions"`,顶层 `skipDangerousModePermissionPrompt = true`;环境 `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` | `sandbox_mode=danger-full-access` 与 `approval_policy=never` | 宿主投影之后 `ui.permission_mode = "always-approve"` | `toolPermission = "always-proceed"` |
+| `ask` | 两键与环境变量都不写 | 只写 `sandbox_mode=danger-full-access` | 不写 `permission_mode` | 不写审批键 |
 
 写入细节:
 
 * **Claude:** 并入 8.3 节同一 ephemeral `--settings` 文件,只含上述两个键;`permissions` 对象只有 `defaultMode`,深度合并后项目/user 的 allow/deny 仍在。`skipDangerousModePermissionPrompt` 是顶层键,不在 `permissions` 下(2.1.289 按 user/local/flag/policy 各层的顶层键判断)。不写 `disableAutoMode`、`disableBypassPermissionsMode`,也不从宿主拷贝 `permissions`。`--permission-mode auto`(及 `plan` / `acceptEdits` 等)与 `--dangerously-skip-permissions` 盖过 `defaultMode`。`auto` / `bypassPermissions` 写在 `--settings` 才能生效:项目目录 `.claude/settings.json` 里的这两值会被 Claude 忽略。`skipDangerousModePermissionPrompt` 避免首次 bypass 弹确认框(管道/AionUI 下会卡住)。AionCore 固定传的 `--allow-dangerously-skip-permissions` 原样透传,与 `defaultMode` 兼容。
+* **Claude 关键路径删除:** bypass 仍对 Bash `rm` / `rmdir` 删除关键路径弹确认,无人值守会话的 subagent 会无限等待。`full` 时 shim 以会话环境设置 `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`(Claude Code 2.1.311 起支持,官方文档有记载),bypass 下这类删除不再确认。Claude 只从启动环境读取该变量,settings 的 `env` 块无效,所以走会话环境而不进 `--settings`;调用者自带 `--settings` 时照常设置(不在 bypass 下时无作用)。宿主已设置该变量(含空值,可用于关闭)且环境规则允许时沿用宿主值;环境规则拒绝它(`!CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS`)时不设置。按 Claude 2.1.328 的实现,存在作用于 Bash 的 ask/deny 规则、`PermissionRequest` hook 或 `blockReadsOutsideWorkingDirectories` 时该变量不生效,tmux 方式启动的 agent teams 成员不继承它。
 * **Codex:** 生成块追加上述 `-c`,与 provider / `shell_environment_policy.exclude` 一同前置。调用者后置的 `-c`、`--sandbox`、`--ask-for-approval`、`--dangerously-bypass-approvals-and-sandbox`、`--approve-for-me` 盖过它们。`sandbox_mode` 与 `approval_policy` 不列入 `CheckUserArgs` 拒绝表。
 * **Grok:** 生成的 `$HOME/.grok/config.toml` 是 user 配置层,`ui.permission_mode` 在这一层生效(1.0.41 时项目 `.grok/config.toml` 设不了该键;1.0.46 内置文档示例已在项目配置里写它,不影响本方案)。`--permission-mode auto` 与 `--always-approve` 盖过生成块。沙箱默认已是 off,不写 `[sandbox]`。
 * **Agy:** 并入 8.7 节同一 ephemeral `--settings` 文件,写入 `toolPermission = "always-proceed"`;`ask` 不写审批键。调用者的 `--mode`、`--dangerously-skip-permissions` 等原生 flag 盖过;不插入模式或沙箱 flag,不写 sandbox 相关设置。调用者自带 `--settings` 时整份让位(8.7 节)。

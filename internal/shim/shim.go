@@ -226,6 +226,8 @@ func managed(name string, argv []string, d routing.Decision, cwd, root, profile 
 	var skippedKeys []string
 	settingsSkipped := false
 	if name == "claude" {
+		// Also under caller --settings: the waiver only acts in bypass mode.
+		extraEnv = append(extraEnv, claudebridge.PermissionEnv(fullAccess, os.LookupEnv, cfg.EnvRules().Allows)...)
 		if claudebridge.CallerSettings(argv[1:]) {
 			skippedKeys = claudebridge.ProjectableKeys(cfg.Session.ClaudeSettings.Keys)
 			settingsSkipped = len(skippedKeys) > 0 || fullAccess
