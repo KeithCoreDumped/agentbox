@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline managed uv acceptance on a Linux rootless Docker host.
 
-Run only after authorization: CLI IMAGE --lower /path/to/host/uv/cache.
+Usage: CLI IMAGE --lower /path/to/host/uv/cache. Run only on a dedicated test host.
 Uses an existing image and host uv, isolated HOME/XDG under a temporary HOME
 subdirectory, and two managed workspaces. Docker create/run is forced offline;
 pulls/builds are rejected. Only the isolated FUSE process is killed. Real lower
@@ -98,10 +98,10 @@ def main():
     parser.add_argument('cli')
     parser.add_argument('image')
     parser.add_argument('--lower', required=True)
-    parser.add_argument('--hardlinks', action='store_true', help='run hardlink acceptance (items 11-20)')
+    parser.add_argument('--hardlinks', action='store_true', help='run the hardlink checks')
     parser.add_argument('--hardlink-phase', choices=('all', 'fixtures', 'upgrade'), default='all',
-                        help='run all checks, private-fixture checks, or only item 18 upgrade checks')
-    parser.add_argument('--only-hardlinks', action='store_true', help='skip the separate I1-I4 regression suite')
+                        help='run all checks, private-fixture checks, or only the legacy-container upgrade checks')
+    parser.add_argument('--only-hardlinks', action='store_true', help='skip the base shared-cache checks')
     parser.add_argument('--legacy-cli', type=Path, help='previous-protocol CLI for genuine existing-container upgrade acceptance')
     parser.add_argument('--legacy-manifest', type=Path, help='cached manifest matching the previous-protocol image')
     parser.add_argument('--legacy-image', default='ghcr.io/keithcoredumped/agentbox-base:e2-r2')
@@ -305,7 +305,7 @@ def main():
             if args.hardlink_phase == 'upgrade':
                 from validate_uv_links import validate_broker_protocol
                 validate_broker_protocol(locals())
-                result['acceptance_scope'] = '18: existing-container upgrade and broker protocol mismatch only'
+                result['acceptance_scope'] = 'existing-container upgrade and broker protocol mismatch only'
             else:
                 validate(locals())
             if args.only_hardlinks:

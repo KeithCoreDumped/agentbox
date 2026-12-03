@@ -164,8 +164,8 @@ def validate(ctx):
     sources = {}
     versions = {'requests': '2.34.2', 'torch': '2.9.1'}
     for package in ('requests', 'torch'):
-        # This acceptance host's credential-free index and cp313 wheel were
-        # identified in I5. Select the actual registry entry, not every archive
+        # The index and cp313 wheel below are specific to the original test host's
+        # shared cache. Select the actual registry entry, not every archive
         # with the same package/version (the shared cache holds many duplicates).
         directory = lower/'wheels-v5/index/04d06397519f81df'/package
         tag = '2.34.2-py3-none-any' if package == 'requests' else '2.9.1-cp313-cp313-manylinux_2_28_x86_64'
@@ -374,7 +374,7 @@ for q in REQUESTS:
         managed(wa)
         check('i17_after_kill_managed_recovers', guest(ca, 'uv', '--version').returncode == 0)
         fixture_checks(ctx, root, shell)
-        result['hardlink_pending'] = [] if args.legacy_cli else ['18: previous-protocol existing-container upgrade requires --legacy-cli']
+        result['hardlink_pending'] = [] if args.legacy_cli else ['previous-protocol existing-container upgrade requires --legacy-cli']
     finally:
         shell('rm -rf '+shlex.quote(str(root))+' /tmp/abx-hardlink-outside'+
               (' '+shlex.quote(home_root) if home_root else ''), check=False)

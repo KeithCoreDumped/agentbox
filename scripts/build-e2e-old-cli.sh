@@ -13,8 +13,8 @@ fi
 src=$(mktemp -d)
 trap 'rm -rf -- "$src"' EXIT
 
-# Last pre-261102 CLI used by the original legacy state migration test.
-git archive 409bb35bd39463fcb175da1e5296d6ffc8bd676d | tar -x -C "$src"
+# Legacy CLI paired with the e2-r5 image, used by the legacy state migration test.
+git archive v2.5.0-alpha.1 | tar -x -C "$src"
 # This revision predates the build tag. Give it the same isolated volume.
 python3 - "$src/internal/homes/homes.go" "$volume" <<'PY'
 import pathlib

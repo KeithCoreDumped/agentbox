@@ -41,6 +41,7 @@ body:
         - claude
         - codex
         - grok
+        - agy
         - agentbox exec
         - agentbox 管理命令（manage、grant、upgrade 等）
         - 安装脚本

@@ -4,11 +4,15 @@
 
 记录从下列版本开始，此前的版本不再补记。
 
-## 未发布
+## v2.11.1
 
 ### 破坏性变更
 
 * 宿主的 `AIONUI_*` 环境变量不再默认转发。需要继续转发时，在 `[session]` 下的 `env` 列表中加入 `"AIONUI_*"`，例如 `env = ["AIONUI_*"]`。
+
+### 变更
+
+* 发布与安装地址迁到 `KeithCoreDumped/agentbox`，`agentbox-releases` 不再更新。已安装的 CLI 用新地址的 `install.sh` 重新安装即可更新，安装命令见仓库 README。
 
 ## v2.11.1-alpha.1
 
