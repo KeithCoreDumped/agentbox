@@ -4,6 +4,12 @@
 
 记录从下列版本开始，此前的版本不再补记。
 
+## v2.11.1-alpha.1
+
+### 变更
+
+* `permission = "full"`（默认）的 Claude 会话设置 `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`，bypass 模式下 Bash `rm` / `rmdir` 删除关键路径不再弹确认。此前无人值守会话中 subagent 执行这类删除会一直等待审批。需要 Claude Code 2.1.311 或更高版本；宿主已设置该变量时沿用宿主值（设为空值即关闭），`ask` 模式不设置。存在作用于 Bash 的 ask/deny 规则或 `PermissionRequest` hook 时该变量不生效。
+
 ## v2.11.0-alpha.1
 
 ### 破坏性变更

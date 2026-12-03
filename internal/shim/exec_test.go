@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/claudebridge"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
@@ -1111,6 +1112,9 @@ func TestManagedPermissionAsk(t *testing.T) {
 	if !strings.Contains(string(execArgs), "-- /opt/agentbox/tools/claude/fixture/bin/claude --print hi") {
 		t.Fatalf("ask must not inject --settings:\n%s", execArgs)
 	}
+	if strings.Contains(string(execArgs), claudebridge.RmWaiverEnv) {
+		t.Fatalf("ask must not set %s:\n%s", claudebridge.RmWaiverEnv, execArgs)
+	}
 	data, err := os.ReadFile(h.logFile())
 	if err != nil {
 		t.Fatal(err)
@@ -1194,6 +1198,13 @@ exit 0
 	perms, _ := got["permissions"].(map[string]any)
 	if perms["defaultMode"] != "bypassPermissions" || len(perms) != 1 || got["skipDangerousModePermissionPrompt"] != true {
 		t.Fatalf("settings = %s", data)
+	}
+	execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(execArgs), "-e "+claudebridge.RmWaiverEnv+" ") {
+		t.Fatalf("full must forward %s:\n%s", claudebridge.RmWaiverEnv, execArgs)
 	}
 }
 

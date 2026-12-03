@@ -180,6 +180,29 @@ func ApplyPermission(projection map[string]any, fullAccess bool) {
 	projection["skipDangerousModePermissionPrompt"] = true
 }
 
+// RmWaiverEnv is Claude Code's variable (v2.1.311+) that turns off the
+// critical-path removal prompt for Bash rm/rmdir in bypassPermissions
+// mode. bypass alone keeps that prompt, and a subagent of an unattended
+// session waits on it forever (design 02 §8.6). Claude reads it from the
+// launch environment only, not from a settings env block, so it travels
+// as session environment rather than in the --settings projection.
+const RmWaiverEnv = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"
+
+// PermissionEnv returns the environment Agentbox adds to a Claude
+// session for the approval default. With full access it sets
+// RmWaiverEnv=1 unless the caller already set the variable (any value,
+// including empty, which turns the waiver off; the env rules forward it)
+// or the env rules deny it.
+func PermissionEnv(fullAccess bool, lookup func(string) (string, bool), allows func(string) bool) []string {
+	if !fullAccess || !allows(RmWaiverEnv) {
+		return nil
+	}
+	if _, set := lookup(RmWaiverEnv); set {
+		return nil
+	}
+	return []string{RmWaiverEnv + "=1"}
+}
+
 // FileName is the per-session projection file name under the run dir's
 // exec/ directory (and, in-container, under GuestExecDir).
 func FileName(execID string) string {

@@ -209,6 +209,29 @@ func TestWriteFile(t *testing.T) {
 	}
 }
 
+func TestPermissionEnv(t *testing.T) {
+	unset := func(string) (string, bool) { return "", false }
+	empty := func(string) (string, bool) { return "", true }
+	allow := func(string) bool { return true }
+	deny := func(string) bool { return false }
+	for _, tc := range []struct {
+		name   string
+		full   bool
+		lookup func(string) (string, bool)
+		allows func(string) bool
+		want   string
+	}{
+		{"full", true, unset, allow, RmWaiverEnv + "=1"},
+		{"ask", false, unset, allow, ""},
+		{"caller value kept", true, empty, allow, ""},
+		{"denied by env rules", true, unset, deny, ""},
+	} {
+		if got := strings.Join(PermissionEnv(tc.full, tc.lookup, tc.allows), ","); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestApplyPermission(t *testing.T) {
 	proj := map[string]any{"model": "opus"}
 	ApplyPermission(proj, false)
