@@ -42,17 +42,24 @@ make install
 
 ## 设计文档
 
-设计文档按主题拆分在 `docs/design/`，从 `00-overview.md` 开始阅读，再按 `00` 第 8 节的开发顺序逐个模块阅读对应文档：
+设计文档按组件拆分在 `docs/design/`，从 [overview.md](docs/design/overview.md) 开始阅读，其中的文档索引列出各组件文档：
 
 | 文件 | 内容 |
 |---|---|
-| [00-overview.md](docs/design/00-overview.md) | 定位、边界、平台、架构、MVP 验收、开发顺序、已知限制 |
-| [01-shim-and-routing.md](docs/design/01-shim-and-routing.md) | shim 机制、host passthrough、递归护栏、routing 判定、版本探测 |
-| [02-workspace-and-container.md](docs/design/02-workspace-and-container.md) | workspace 规范化、容器身份、镜像、provisioning、文件系统、凭据、审批默认、profile |
-| [03-session-execution.md](docs/design/03-session-execution.md) | docker exec 调用、env 转发、退出码、取消与 reaper、错误行为 |
-| [04-host-state-and-logging.md](docs/design/04-host-state-and-logging.md) | host 侧状态布局、锁、执行日志与隐私 |
-| [05-aionui-integration.md](docs/design/05-aionui-integration.md) | 对 AionUI/AionCore 的实测结论及其对设计的约束 |
-| [06-network-proxy.md](docs/design/06-network-proxy.md) | workspace 网络代理 sidecar 与 API 凭据网关 |
+| [overview.md](docs/design/overview.md) | 定位、边界、平台、代码结构、原则、安全模型、已知限制 |
+| [shim-and-routing.md](docs/design/shim-and-routing.md) | shim 机制、host passthrough、递归护栏、routing 判定、版本探测 |
+| [workspace.md](docs/design/workspace.md) | workspace 路径一致、canonicalization、identity、容器名与 hostname、labels |
+| [container.md](docs/design/container.md) | 容器创建参数、运行目录、HOME volume、可写层、provisioning 与生命周期 |
+| [container-user.md](docs/design/container-user.md) | 容器运行用户、passwd 与 ensure-user、sudo、rootless 适配与限制 |
+| [grants.md](docs/design/grants.md) | workspace grant 文件、挂载与设备规则、digest 与变更、doctor 检查 |
+| [gpu.md](docs/design/gpu.md) | GPU 透传、驱动变化恢复、共享内存、宿主 CUDA Toolkit |
+| [session-execution.md](docs/design/session-execution.md) | docker exec 调用、env 转发、loopback 代理隧道、退出码、取消与 reaper、错误与提示 |
+| [host-state-and-logging.md](docs/design/host-state-and-logging.md) | 宿主侧状态布局、登记、管理命令约束、执行日志与隐私 |
+| [network-proxy.md](docs/design/network-proxy.md) | workspace 网络代理 sidecar 与 API 凭据网关 |
+| [agent-config.md](docs/design/agent-config.md) | 各 CLI 的配置桥、凭据、附属文件、OAuth 透传与审批默认 |
+| [image.md](docs/design/image.md) | managed 镜像内容、固定入口、版本标识、构建、发布与拉取 |
+| [tool-layer.md](docs/design/tool-layer.md) | 统一工具层、包管理器配置、conda 与 uv 共享缓存 |
+| [upgrade-and-migration.md](docs/design/upgrade-and-migration.md) | 环境版本与兼容判定、维护命令、保留可写层的替换、跨 epoch 重放、旧状态迁移 |
 
 ## 实施计划
 

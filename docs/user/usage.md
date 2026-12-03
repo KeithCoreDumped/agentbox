@@ -38,7 +38,7 @@ agentbox manage .
 
 登记 `~/.config`、`~/.ssh`、`~/.agy-powerline` 等 HOME 敏感目录或其子目录时，`manage` 和 `doctor` 会提示 workspace 对容器可写。宿主 CLI 运行指向 workspace 的 agy-powerline 或 Claude hook 脚本时，执行的是容器可修改的宿主文件。
 
-首次创建时若 base 镜像不在本地会自动拉取，进度写到 stderr，GUI（如 AionUI）首个会话可能因此超时。建议先运行 `agentbox pull`，或在终端回答 y、运行 `agentbox exec . -- true`。
+首次创建时若 base 镜像不在本地会自动拉取，进度写到 stderr，GUI 或其他后台调用方的首个会话可能因此超时。建议先运行 `agentbox pull`，或在终端回答 y、运行 `agentbox exec . -- true`。
 
 未登记的目录仍运行宿主 CLI。
 
@@ -133,7 +133,7 @@ agentbox import < ws.tar           # 只导入到原路径，未登记时一并�
 ```sh
 agentbox logs --last       # 最近一次调用
 agentbox logs <exec-id>    # 某次调用的详情，接受前缀
-agentbox logs -f           # 跟随 AionUI 等后台调用
+agentbox logs -f           # 跟随 GUI 等后台调用
 agentbox logs --proxy -f   # 代理 sidecar 与 keeper 日志
 ```
 

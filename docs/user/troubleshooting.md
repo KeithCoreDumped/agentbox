@@ -4,7 +4,7 @@
 
 1. `agentbox status [PATH]`：可用性、待处理项和下一步命令；`--details` 展开版本、挂载、HOME、GPU、CUDA Toolkit 等。
 2. `agentbox doctor`：只读检查全局环境和全部 managed workspace，诊断过程不启动容器。CLI 更新后建议手动运行一次。
-3. `agentbox logs --last`：最近一次调用；`agentbox logs <exec-id>` 查看详情；`agentbox logs -f` 跟随 AionUI 等后台调用；`agentbox logs --proxy` 查看代理日志。
+3. `agentbox logs --last`：最近一次调用；`agentbox logs <exec-id>` 查看详情；`agentbox logs -f` 跟随 GUI 等后台调用；`agentbox logs --proxy` 查看代理日志。
 
 ## 退出码
 
