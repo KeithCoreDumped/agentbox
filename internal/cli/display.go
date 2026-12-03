@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// Identifier display rules (plan 261102-cli-workspace-unit §5): every
+// Identifier display rules: every
 // hex identifier is shown as its first 12 characters; profile is never
 // shown.
 
@@ -20,7 +20,7 @@ func shortID(id string) string {
 	return id
 }
 
-// shortCommit is the 12-char display form of a commit hash (plan §5).
+// shortCommit is the 12-char display form of a commit hash.
 // Only a bare hex hash is shortened; a describe-style version such as
 // v2.5.0-3-gabc1234, or "dev", is shown as is.
 func shortCommit(s string) string {

@@ -1,6 +1,6 @@
 // Package metadata defines /run/agentbox/container.json, the file the host
 // writes into each container's run directory before create/start.
-// See docs/design/02-workspace-and-container.md §10.
+// See docs/design/container.md §3.
 package metadata
 
 // Container is written to run/<container>/container.json on the host and

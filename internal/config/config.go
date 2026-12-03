@@ -1,6 +1,7 @@
 // Package config loads ~/.config/agentbox/config.toml: image tag/digest,
 // routing whitelists, env passthrough, logging switches.
-// See docs/design/01-shim-and-routing.md §6 and 02 §§5,8.
+// See docs/design/shim-and-routing.md §6, docs/design/image.md,
+// and docs/design/agent-config.md.
 package config
 
 import (
@@ -36,20 +37,20 @@ type Tools struct {
 	Mirrors map[string]string `toml:"mirrors"`
 }
 
-// Image pins the managed image shared by all workspaces (design 02 §5).
+// Image pins the managed image shared by all workspaces (docs/design/image.md §6).
 type Image struct {
 	Tag    string `toml:"tag"`
 	Digest string `toml:"digest"`
 }
 
-// Routing holds the per-CLI host-management whitelist (design 01 §6).
+// Routing holds the per-CLI host-management whitelist (docs/design/shim-and-routing.md §6).
 type Routing struct {
 	HostCommands map[string][]string `toml:"host_commands"`
 }
 
 // Session holds the docker-exec passthrough whitelists: env vars
-// (design 03 §2), CLI config keys (design 02 §§8.1,8.3), and auxiliary
-// config files (design 02 §8.4).
+// (docs/design/session-execution.md §2), CLI config keys (docs/design/agent-config.md §7.1; docs/design/agent-config.md §6), and auxiliary
+// config files (docs/design/agent-config.md §3).
 type Session struct {
 	SessionLists
 	Files []AuxFile `toml:"files"`
@@ -57,21 +58,21 @@ type Session struct {
 
 // ClaudeSettings selects the top-level keys projected from the host
 // Claude settings.json into each session's ephemeral --settings file
-// (design 02 §8.3). Reserved keys are refused regardless of this list.
+// (docs/design/agent-config.md §6). Reserved keys are refused regardless of this list.
 type ClaudeSettings struct {
 	Keys []string `toml:"keys"`
 }
 
 // CodexConfig selects the host config.toml keys the Codex bridge
 // projects as `-c` overrides; dotted paths read nested tables
-// (design 02 §8.1). Reserved keys are refused regardless of this list.
+// (docs/design/agent-config.md §7.1). Reserved keys are refused regardless of this list.
 type CodexConfig struct {
 	Keys []string `toml:"keys"`
 }
 
 // GrokConfig selects the host $GROK_HOME/config.toml keys the Grok
 // bridge projects into the generated container config; dotted paths
-// read nested tables (design 02 §8.5). Reserved keys are refused
+// read nested tables (docs/design/agent-config.md §8). Reserved keys are refused
 // regardless of this list.
 type GrokConfig struct {
 	Keys []string `toml:"keys"`
@@ -85,7 +86,7 @@ type AgySettings struct {
 }
 
 // AuxFile is one auxiliary config file snapshotted into the container
-// $HOME before each session (design 02 §8.4). The host file is
+// $HOME before each session (docs/design/agent-config.md §3). The host file is
 // authoritative: in-container edits are overwritten on the next exec.
 type AuxFile struct {
 	// Host is the source path; a leading ~ expands to the user home.
@@ -119,7 +120,7 @@ func DuplicateNote(builtin auxfiles.BuiltinFile) string {
 	return "repeats a built-in delivery; ignored in " + builtin.CLI + " sessions"
 }
 
-// Logging controls execution logging (design 04 §§4–5).
+// Logging controls execution logging (docs/design/host-state-and-logging.md §§4–5).
 type Logging struct {
 	// Sensitive enables the opt-in debug mode that may record more detail.
 	// Default off; prompts/argv values stay redacted regardless.

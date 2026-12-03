@@ -21,8 +21,7 @@ var verbInteractive = func() bool {
 	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 }
 
-// confirmVerb asks question with a [y/N] suffix on stderr (plan
-// 261102-cli-workspace-unit §4). Edit has already required a terminal.
+// confirmVerb asks question with a [y/N] suffix on stderr. Edit has already required a terminal.
 func confirmVerb(question string, stderr io.Writer) bool {
 	return prompt.Ask(stderr, question)
 }

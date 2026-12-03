@@ -105,7 +105,7 @@ func TestRunWrappedWritesAndRemovesPID(t *testing.T) {
 }
 
 // TestRunWrappedInstallsAuxFiles: the host-staged manifest + snapshot
-// land in $HOME before the CLI spawns (design 02 §8.4).
+// land in $HOME before the CLI spawns (docs/design/agent-config.md §3).
 func TestRunWrappedInstallsAuxFiles(t *testing.T) {
 	pidDir = t.TempDir()
 	origFilesDir := filesDir
@@ -391,7 +391,7 @@ func TestKillSessionNoPidFile(t *testing.T) {
 
 // TestKillSessionWaitsForPublish: a pid file created empty (wrapper
 // between createPIDFile and Start) must be waited out — the kill fires
-// once the pid lands (design 03 §4).
+// once the pid lands (docs/design/session-execution.md §4).
 func TestKillSessionWaitsForPublish(t *testing.T) {
 	pidDir = t.TempDir()
 	pidPublishWait = 3 * time.Second

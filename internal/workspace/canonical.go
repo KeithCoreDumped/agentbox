@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// Canonicalize resolves p to its canonical form (design 02 §2):
+// Canonicalize resolves p to its canonical form (docs/design/workspace.md §2):
 // leading ~ expanded, made absolute, symlinks resolved through the
 // filesystem (realpath semantics — so macOS /tmp becomes /private/tmp),
 // each component respelled with the on-disk case, and the result
@@ -26,7 +26,7 @@ func Canonicalize(p string) (string, error) {
 // AbsClean expands a leading ~ and returns the lexical absolute form of
 // p without resolving symlinks. `manage` compares it against the
 // canonical result to tell the user which path was actually recorded
-// (design 02 §2).
+// (docs/design/workspace.md §2).
 func AbsClean(p string) (string, error) {
 	if p == "~" || strings.HasPrefix(p, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {
@@ -79,7 +79,7 @@ func onDiskCase(p string) string {
 
 // Covers reports whether path is target or an ancestor of target on
 // path-element boundaries. Used to refuse a workspace at $HOME or above
-// it, which would collide with the home volume (design 02 §15).
+// it, which would collide with the home volume (docs/design/grants.md).
 func Covers(path, target string) bool {
 	if path == "/" {
 		return filepath.IsAbs(target)
@@ -88,7 +88,7 @@ func Covers(path, target string) bool {
 }
 
 // MatchManagedRoot returns the longest managed root containing cwd
-// (design 01 §6: longest prefix wins, nested roots allowed), or "".
+// (docs/design/shim-and-routing.md §6: longest prefix wins, nested roots allowed), or "".
 // Both cwd and roots are expected canonical; matching respects path
 // boundaries so /foo/bar never matches /foo/barbaz.
 func MatchManagedRoot(cwd string, roots []string) string {

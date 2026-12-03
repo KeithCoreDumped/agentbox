@@ -86,7 +86,7 @@ func HomeNotes(c Info) []string {
 }
 
 // HostnameNotes reports containers whose display hostname predates or
-// differs from the derived one (design 02 §6). Cosmetic only: shown by
+// differs from the derived one (docs/design/workspace.md §3). Cosmetic only: shown by
 // list/inspect/doctor, not as a session notice.
 func HostnameNotes(c Info) []string {
 	if c.Hostname != workspace.Hostname(c.Workspace(), c.Profile()) {

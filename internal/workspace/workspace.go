@@ -1,6 +1,6 @@
 // Package workspace handles canonicalization, workspace identity, and
-// managed-workspace state. See docs/design/02-workspace-and-container.md
-// §§2–3 and docs/design/04-host-state-and-logging.md §2.
+// managed-workspace state. See docs/design/workspace.md §§2–3
+// and docs/design/host-state-and-logging.md §2.
 package workspace
 
 import (
@@ -11,7 +11,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// idNamespace scopes the identity hash, per design 02 §3.
+// idNamespace scopes the identity hash, per docs/design/workspace.md §3.
 const idNamespace = "v1\x00"
 
 // ID computes the workspace identity:
@@ -28,15 +28,14 @@ func ShortID(canonicalPath, profile string) string {
 }
 
 // Project returns the sanitized project slug for a canonical workspace
-// root — the last path element per design 02 §3. Used in container names
+// root — the last path element per docs/design/workspace.md §3. Used in container names
 // and labels.
 func Project(canonicalPath string) string {
 	return SanitizeProject(projectName(canonicalPath))
 }
 
 // ContainerName returns "<project>-<short-hash>" where project is the
-// sanitized last path element of the canonical root (design 02 §3, plan
-// 261102-container-replacement §4). A workspace has exactly one container.
+// sanitized last path element of the canonical root (docs/design/workspace.md §3). A workspace has exactly one container.
 func ContainerName(canonicalPath, profile string) string {
 	return Project(canonicalPath) + "-" + ShortID(canonicalPath, profile)
 }
@@ -49,14 +48,14 @@ func CandidateName(canonicalPath, profile string) string {
 }
 
 // LegacyContainerName is the "<project>-managed-<short-hash>" prefix used
-// before plan 261102-container-replacement; old containers carry it with a
+// in the legacy layout. Old containers carry it with a
 // "-gN" suffix and are migrated by `agentbox upgrade`.
 func LegacyContainerName(canonicalPath, profile string) string {
 	return Project(canonicalPath) + "-managed-" + ShortID(canonicalPath, profile)
 }
 
 // Hostname returns the display-only container hostname
-// "managed-<project>[-<profile>]" (design 02 §6). The profile is appended
+// "managed-<project>[-<profile>]" (docs/design/workspace.md §3). The profile is appended
 // only when it is not the default. The result is a single RFC 1123
 // label — no "." so `hostname -s` and bash \h keep the whole name. It
 // takes no part in container identity.
@@ -100,7 +99,7 @@ func projectName(canonicalPath string) string {
 }
 
 // SanitizeProject maps a directory name to a container-name-safe project
-// slug: [a-z0-9_.-], lowercase, at most 32 chars (design 02 §3).
+// slug: [a-z0-9_.-], lowercase, at most 32 chars (docs/design/workspace.md §3).
 func SanitizeProject(name string) string {
 	name = strings.ToLower(name)
 	var b strings.Builder
@@ -126,7 +125,7 @@ func SanitizeProject(name string) string {
 	return s
 }
 
-// normalizeNFC applies Unicode NFC normalization before hashing (design 02 §2).
+// normalizeNFC applies Unicode NFC normalization before hashing (docs/design/workspace.md §2).
 func normalizeNFC(s string) string {
 	return norm.NFC.String(s)
 }

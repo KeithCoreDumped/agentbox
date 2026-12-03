@@ -15,7 +15,7 @@ import (
 
 // Under `docker exec -t` the wrapper is a session leader whose controlling
 // terminal is the pty; the setpgid'd CLI must own that terminal's
-// foreground group or its first read stops it with SIGTTIN (design 03 §4).
+// foreground group or its first read stops it with SIGTTIN (docs/design/session-execution.md §4).
 func TestRunWrappedForegroundOnTTY(t *testing.T) {
 	master, slave := openPTY(t)
 	cmd := exec.Command(os.Args[0])

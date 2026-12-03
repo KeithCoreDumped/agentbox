@@ -27,8 +27,8 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
-// Upgrade applies image-side maintenance (plan 261102-container-replacement
-// §2): it migrates state left by an earlier Agentbox version (§5), then
+// Upgrade applies image-side maintenance. It migrates legacy state
+// (docs/design/upgrade-and-migration.md §9), then
 // either migrates the environment in the existing container (same epoch;
 // the container ID is kept and new image files are copied in) or, across
 // epochs, creates a new system environment (crossEpochRebuild). Every
@@ -185,7 +185,7 @@ func planUpgradeLocked(root, profile, id, imageTag string) (*Plan, error) {
 	}
 	plan.Container = c.Name
 	if c.HomeLayout() != homes.LayoutVersion {
-		return nil, fmt.Errorf("legacy shared HOME is not migrated; preserve its volume and follow https://github.com/KeithCoreDumped/agentbox-releases/blob/main/migration/fresh-install.md")
+		return nil, fmt.Errorf("legacy shared HOME is not migrated; preserve its volume and follow https://github.com/KeithCoreDumped/agentbox/blob/main/docs/user/migration/fresh-install.md")
 	}
 	if p, err := AppliedProtocol(*c); err != nil {
 		return nil, err

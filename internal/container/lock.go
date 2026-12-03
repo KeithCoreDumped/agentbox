@@ -20,7 +20,7 @@ var (
 )
 
 // LockSession takes the shared maintain lock without blocking. The
-// caller holds it until the session ends (plan 260927-retain-states).
+// caller holds it until the session ends.
 func LockSession(workspaceID string) (func() error, error) {
 	unlock, acquired, err := fslock.TryLockShared(paths.MaintainLock(workspaceID))
 	if err != nil {
@@ -128,7 +128,7 @@ func pendingOperationError(st *envstate.File) error {
 		hint = "run `agentbox upgrade` to resume it"
 	case op.Kind == envstate.OpRecreate, op.Kind == envstate.OpRebuild, op.Kind == envstate.OpReset,
 		op.Kind == envstate.OpRollback, op.Kind == envstate.OpRemove:
-		// Journals written by an earlier Agentbox version (§5).
+		// Journals written by a CLI using the legacy layout.
 		hint = "it was started by an earlier Agentbox version; run `agentbox upgrade` to settle it"
 	}
 	msg := fmt.Sprintf("unfinished %s operation (%s", OperationName(op), op.Status)

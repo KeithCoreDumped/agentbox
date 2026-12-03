@@ -1,7 +1,7 @@
 // Package homes implements the shared Docker volume that stores one
 // isolated container HOME per workspace ID.
 //
-// See docs/plans/260927-workspace-cli-home.md and design 02 §7.
+// See docs/design/container.md §4.
 package homes
 
 import (

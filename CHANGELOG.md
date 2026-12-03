@@ -1,8 +1,14 @@
 # CHANGELOG
 
-本文件按版本记录 Agentbox 的用户可见变化，最新版本在前。每个版本一节，标题为版本号；破坏性变更与需要执行的迁移步骤单独标出。版本号 `vE.R.P` 与 managed 环境的对应关系见 [安装](install.md#版本号与环境)。
+本文件按版本记录 Agentbox 的用户可见变化，最新版本在前。每个版本一节，标题为版本号；破坏性变更与需要执行的迁移步骤单独标出。版本号 `vE.R.P` 与 managed 环境的对应关系见 [安装](docs/user/install.md#版本号与环境)。
 
 记录从下列版本开始，此前的版本不再补记。
+
+## 未发布
+
+### 破坏性变更
+
+* 宿主的 `AIONUI_*` 环境变量不再默认转发。需要继续转发时，在 `[session]` 下的 `env` 列表中加入 `"AIONUI_*"`，例如 `env = ["AIONUI_*"]`。
 
 ## v2.11.1-alpha.1
 
@@ -15,11 +21,11 @@
 ### 破坏性变更
 
 * 移除 `[session.env_passthrough]`，旧段会导致配置校验失败（退出码 95）。删除该段，在 `[session]` 中用 `env = ["GITHUB_TOKEN", "HF_*", "!HTTP_PROXY"]` 表示自定义差异。常用变量的内置转发规则继续生效。
-* 投影键和宿主命令的列表改为在默认值上追加。此前依赖整体替换来移除的默认项，现在须显式写成 `!条目`，例如在 `[session.claude_settings]` 中写 `keys = ["!theme"]`。这些列表支持 workspace 级配置，改动下次 exec 生效。详见 [会话列表](configuration.md#会话列表)。
+* 投影键和宿主命令的列表改为在默认值上追加。此前依赖整体替换来移除的默认项，现在须显式写成 `!条目`，例如在 `[session.claude_settings]` 中写 `keys = ["!theme"]`。这些列表支持 workspace 级配置，改动下次 exec 生效。详见 [会话列表](docs/user/configuration.md#会话列表)。
 
 ### 新增
 
-* managed `agy` 会话开箱支持 agy-powerline：宿主按安装器默认位置 `~/.agy-powerline/` 安装时，脚本与配置每次 `agy` exec 复制进容器，`statusLine` 改用容器内的 `node` 运行同一脚本，`exec` 部件（如 `hostname -s`）可用。宿主卸载后，容器内副本在下一次 `agy` 会话中删除。自定义 `AGY_POWERLINE_HOME` 不受支持，`doctor` 会告警。详见 [配置](configuration.md#会话附属文件)。
+* managed `agy` 会话开箱支持 agy-powerline：宿主按安装器默认位置 `~/.agy-powerline/` 安装时，脚本与配置每次 `agy` exec 复制进容器，`statusLine` 改用容器内的 `node` 运行同一脚本，`exec` 部件（如 `hostname -s`）可用。宿主卸载后，容器内副本在下一次 `agy` 会话中删除。自定义 `AGY_POWERLINE_HOME` 不受支持，`doctor` 会告警。详见 [配置](docs/user/configuration.md#会话附属文件)。
 * `[session.agy_settings] keys` 默认加入 `statusLine`。首词引用宿主路径（含 `/`、`~`、`$`）且不是 agy-powerline 的命令被丢弃并记录 `statusline-dropped`，规则与 Claude、Grok 一致。
 
 ### 变更
@@ -70,7 +76,7 @@
 
 ### 新增
 
-* 默认网络的 loopback 环境代理（如 `http://127.0.0.1:7890`）经 `docker exec` stdio 隧道转发到宿主，默认 `env_passthrough` 新增 `ALL_PROXY`/`all_proxy`；会话结束后后台进程仍可使用已登记的代理，`status`/`doctor` 可检查隧道，容器端口冲突时自动改写本次会话的代理变量。详见 [配置](configuration.md#默认网络的宿主-loopback-代理)。
+* 默认网络的 loopback 环境代理（如 `http://127.0.0.1:7890`）经 `docker exec` stdio 隧道转发到宿主，默认 `env_passthrough` 新增 `ALL_PROXY`/`all_proxy`；会话结束后后台进程仍可使用已登记的代理，`status`/`doctor` 可检查隧道，容器端口冲突时自动改写本次会话的代理变量。详见 [配置](docs/user/configuration.md#默认网络的宿主-loopback-代理)。
 
 ### 变更
 
@@ -91,7 +97,7 @@
 
 ### 新增
 
-* 支持 Antigravity CLI（`agy`）作为第四个受管 CLI：`agentbox setup` 安装 `agy` shim；`update`、`install`、`changelog`、`help`、`--help`、`-h`、`--version` 默认在宿主执行；macOS 宿主按宿主 `agy --version` 从 GitHub release 下载对应的 Linux 产物并校验 SHA-256。详见 [配置](configuration.md#antigravity-cliagy)。
+* 支持 Antigravity CLI（`agy`）作为第四个受管 CLI：`agentbox setup` 安装 `agy` shim；`update`、`install`、`changelog`、`help`、`--help`、`-h`、`--version` 默认在宿主执行；macOS 宿主按宿主 `agy --version` 从 GitHub release 下载对应的 Linux 产物并校验 SHA-256。详见 [配置](docs/user/configuration.md#antigravity-cliagy)。
 * `agy` 宿主 OAuth 凭证透传：未设置 `GEMINI_API_KEY` 时，使用宿主已登录的个人 Google 账号。凭证每次会话从宿主（macOS Keychain、Linux Secret Service 或 `~/.gemini/antigravity-cli/antigravity-oauth-token`）读取，只在会话期间存在于容器内，会话结束后尽力删除，不回传宿主。企业账号、ADC 与会轮换 refresh token 的账号不支持。
 * `agy` API Key 模式：设置 `GEMINI_API_KEY`（可选 `GOOGLE_GEMINI_BASE_URL`）时使用，两种模式互斥、不静默回退。
 * `[session.agy_settings] keys`（默认 `["model"]`）从宿主 `settings.json` 投影白名单键；`permission = "full"` 时以 `toolPermission = "always-proceed"` 起始。

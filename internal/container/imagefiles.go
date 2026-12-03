@@ -10,7 +10,7 @@ import (
 
 // Files the image adds from image/rootfs. Containers created from an older
 // image lack them; `agentbox upgrade` copies them in from the current
-// image (plan 261102-container-replacement §2.3).
+// image.
 const (
 	ProfileScript  = "/etc/profile.d/agentbox.sh"
 	CUDALinkerConf = "/etc/ld.so.conf.d/zz-agentbox-cuda.conf"

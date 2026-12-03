@@ -2,7 +2,7 @@
 // run directory (container.Info.RunRW). The container can replace any entry
 // there with a symlink, FIFO or device, so the host never resolves a path
 // under it: every access goes through an *os.Root opened on that directory
-// with a relative name, so no symlink can lead outside it (design 02 §10).
+// with a relative name, so no symlink can lead outside it (docs/design/container.md §3).
 //
 // Entries the host creates are repaired in place: a symlink or special file
 // where a directory or file belongs is removed (never followed) and

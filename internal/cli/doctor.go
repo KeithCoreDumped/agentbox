@@ -47,7 +47,7 @@ const (
 	ansiRed    = "\x1b[31m"
 )
 
-// managedCLIs are the CLIs agentbox can shim (design 00 §1).
+// managedCLIs are the CLIs agentbox can shim (docs/design/overview.md §1).
 var managedCLIs = []string{"claude", "codex", "grok", "agy"}
 
 // doctorProbeAgyOAuth probes host agy OAuth credential presence without
@@ -162,7 +162,7 @@ func statusTag(color bool, kind string) string {
 	}
 }
 
-// cmdDoctor implements `agentbox doctor` (design 04 §3): docker and the
+// cmdDoctor implements `agentbox doctor` (docs/design/host-state-and-logging.md §3.2): docker and the
 // managed image are reachable, the shim dir sits early on PATH, host CLIs
 // resolve to usable host binaries, Claude and Grok
 // credential env vars are present, the Codex and Grok config bridge inputs
@@ -259,7 +259,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	// 4–8. Per CLI: host binary, image-vs-host version (design 01 §8),
+	// 4–8. Per CLI: host binary, image-vs-host version (docs/design/shim-and-routing.md §8),
 	// then credentials and projected settings. Values are never printed.
 	d.begin("Claude")
 	d.hostCLI("claude", hostPath["claude"], imagePresent, cfg.Image.Ref())
@@ -280,7 +280,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 
 	d.toolLayer(cfg)
 
-	// 9. Auxiliary config files (design 02 §8.4): configured host files
+	// 9. Auxiliary config files (docs/design/agent-config.md §3): configured host files
 	// must be usable; absent ones only warn, like the Codex inputs. The
 	// image wrapper must speak the same protocol or files stay uninstalled.
 	d.begin("Files")
@@ -301,7 +301,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 		d.info("target environment checks skipped until config.toml is valid")
 	}
 
-	// 10. Workspace grants (design 02 §15.6).
+	// 10. Workspace grants (docs/design/grants.md §7).
 	d.begin("Workspaces")
 	if _, err := platform.ContainerUser(); err != nil {
 		d.warn("container user: unknown: %v", err)
@@ -315,9 +315,9 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	d.begin("Home")
 	d.homeVolume()
 
-	// 11. Loopback proxies are withheld from managed sessions (design 03
-	// §2.2): the container would reach its own loopback, not the host
-	// proxy. Names only; values are never printed.
+	// 11. Without a tunnel, a loopback proxy would reach the container
+	// rather than the host proxy. Diagnostics report names without values
+	// (docs/design/session-execution.md §2.2).
 	if cfg.Proxy != nil {
 		d.begin("Proxy")
 		d.flushSection()
@@ -381,7 +381,7 @@ func (d *doctor) hostCLI(name, hostPath string, _ bool, _ string) {
 }
 
 // claudeCredentials reports whether a Claude credential env var is set
-// (design 04 §3). ANTHROPIC_AUTH_TOKEN is the usual setting (bearer token
+// (docs/design/host-state-and-logging.md §3.2). ANTHROPIC_AUTH_TOKEN is the usual setting (bearer token
 // for a custom base URL); ANTHROPIC_API_KEY is also accepted. Values are
 // never printed.
 func (d *doctor) claudeCredentials() {
@@ -402,7 +402,7 @@ func (d *doctor) claudeCredentials() {
 }
 
 // codexBridge checks the Codex bridge inputs for the credential source
-// the current environment selects (design 02 §8.1). Only the source name
+// the current environment selects (docs/design/agent-config.md §7.1). Only the source name
 // is printed, never the endpoint or key. The host source is a warning:
 // managed sessions then share the host Codex login. Under the host source
 // a missing auth.json only warns — a Claude-only setup never needs it —
@@ -466,9 +466,9 @@ func (d *doctor) codexBridge(cfg config.Config) {
 	}
 }
 
-// claudeSettings checks the host Claude settings projection (design 02
-// §8.3): the file must parse, and a projected statusLine command must be
-// resolvable inside the image. A missing settings file is fine — the
+// claudeSettings checks the host Claude settings projection
+// (docs/design/agent-config.md §6). The file must parse, and a projected
+// statusLine command must resolve inside the image. A missing settings file is fine — the
 // projection is simply empty.
 func (d *doctor) claudeSettings(cfg config.Config) {
 	path := claudebridge.SettingsPath(os.Getenv)
@@ -492,7 +492,7 @@ func (d *doctor) claudeSettings(cfg config.Config) {
 }
 
 // grokBridge checks the Grok credential env var and host config
-// projection (design 02 §8.5). Like Claude, the key rides the env
+// projection (docs/design/agent-config.md §8). Like Claude, the key rides the env
 // passthrough, so a missing XAI_API_KEY only warns: this shell may not
 // be the caller, and a Claude-only setup never needs it. Values are
 // never printed.
@@ -962,8 +962,8 @@ func (d *doctor) grantWorkspace(cfg config.Config, root, path string, g grants.G
 				m.Path, strings.Join(escaped, ", "))
 		}
 	}
-	// Access follows the grant, not host group membership (design 02
-	// §15.3); point out the difference so it is not mistaken for a bug.
+	// Report the difference between the grant and host group membership
+	// (docs/design/grants.md §3).
 	for _, dev := range g.Devices {
 		if !hostCanAccessDevice(dev.Path) {
 			d.info("grant device %s is not read-write for the host user; rootful containers still get access through its group (gid %d), rootless may not", dev.Path, dev.GID)
@@ -1011,7 +1011,7 @@ var hostCanAccessDevice = func(path string) bool {
 
 // replacedMounts lists grant mount sources whose (dev, inode) no longer
 // match the create-time snapshot in runDir: the bind mount still points
-// at the old directory (design 02 §15.4). A missing snapshot reports none.
+// at the old directory (docs/design/grants.md §5). A missing snapshot reports none.
 func replacedMounts(runDir string) []string {
 	snap, err := grants.ReadSnapshot(runDir)
 	if err != nil {
@@ -1318,7 +1318,7 @@ func networkHint(e tools.Entry) string {
 	return ""
 }
 
-// uvPython reports the recorded host Python mount (plan 261029 §3.1).
+// uvPython reports the recorded host Python mount.
 func (d *doctor) uvPython(c container.Info) {
 	findings := container.UVPythonFindings(c)
 	for _, f := range findings {
@@ -1345,7 +1345,7 @@ func (d *doctor) uvPython(c container.Info) {
 }
 
 // workspaceVenvs reads `.venv*` under the workspace root and reports whether
-// each interpreter starts on both sides (plan 261029 §3.3). It changes nothing.
+// each interpreter starts on both sides. It changes nothing.
 func (d *doctor) workspaceVenvs(c container.Info) {
 	venvs := container.WorkspaceVenvs(c)
 	for _, v := range venvs {

@@ -1,5 +1,5 @@
 // Package routing decides whether a shim invocation goes to the host CLI
-// or to a managed container. See docs/design/01-shim-and-routing.md §6.
+// or to a managed container. See docs/design/shim-and-routing.md §6.
 package routing
 
 import (
@@ -24,7 +24,7 @@ func (m Mode) String() string {
 }
 
 // Reason identifies the routing rule that fired; it is recorded in the
-// execution log (design 04 §4).
+// execution log (docs/design/host-state-and-logging.md §4).
 type Reason string
 
 const (
@@ -47,11 +47,11 @@ type Decision struct {
 	Reason Reason
 
 	// Managed sessions only: the canonical managed workspace root that
-	// matched the cwd (longest prefix wins, design 01 §6).
+	// matched the cwd (longest prefix wins, docs/design/shim-and-routing.md §6).
 	Workspace string
 }
 
-// Decide applies the ordered routing rules of design 01 §6; the first
+// Decide applies the ordered routing rules of docs/design/shim-and-routing.md §6; the first
 // rule that hits wins. args excludes argv[0]. managedRoots are the
 // canonical managed workspace roots; hostCommands is the invoking CLI's
 // host-management whitelist (config.toml routing.host_commands).
@@ -73,7 +73,7 @@ func Decide(cli string, args []string, getenv func(string) string, cwd string, h
 	}
 	// 4. Version probe: bare --version/-v. Routing itself stays pure —
 	// the shim intercepts this reason and answers from the managed image
-	// when it exists locally, else host passthrough (design 01 §8).
+	// when it exists locally, else host passthrough (docs/design/shim-and-routing.md §8).
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "-v") {
 		return Decision{Mode: ModeHost, Reason: ReasonVersionProbe}
 	}
@@ -88,7 +88,7 @@ func Decide(cli string, args []string, getenv func(string) string, cwd string, h
 	return Decision{Mode: ModeHost, Reason: ReasonNoMatch}
 }
 
-// isHostCommand implements the whitelist match of design 01 §6: the
+// isHostCommand implements the whitelist match of docs/design/shim-and-routing.md §6: the
 // first non-flag argument equals a whitelist entry, or every argument is
 // a whitelisted flag. An empty argv is never a host command — bare
 // `claude` must still reach the workspace-match rule.

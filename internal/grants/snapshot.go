@@ -10,7 +10,7 @@ import (
 )
 
 // SnapshotMount is one mount as recorded at docker create, including the
-// source (dev, inode) doctor compares against the live host (design 02 §15.4).
+// source (dev, inode) doctor compares against the live host (docs/design/grants.md §5).
 type SnapshotMount struct {
 	Path  string `json:"path"`
 	Mode  string `json:"mode"`

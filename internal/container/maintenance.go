@@ -39,10 +39,9 @@ type ApplyResult struct {
 // device groups, user uid). When only session-level keys (permission)
 // changed nothing is done; otherwise the writable layer is saved
 // (flattened to base + 1 layer), a new container is created with the new
-// parameters, and the old one is removed after the new one is ready
-// (plan 261102-container-replacement §2.1). imageTag is the configured
-// image; it supplies the HOME helper. An unfinished `grant apply` is
-// resumed.
+// parameters, and the old one is removed after the new one is ready.
+// The configured imageTag supplies the HOME helper. Repeating
+// `grant apply` resumes any unfinished operation.
 func ApplyGrant(root, profile, imageTag string, opts Options, progress io.Writer) (*ApplyResult, error) {
 	if profile == "" {
 		profile = workspace.DefaultProfile
@@ -393,7 +392,7 @@ func hostDrift(c Info, g grants.Grant) []string {
 
 // Reset replaces the container with a clean one created from the current
 // image and the current grant; the writable layer is discarded after
-// confirmation (plan 261102-container-replacement §2). HOME, the workspace
+// confirmation. HOME, the workspace
 // and grant mounts are kept. A container removed outside Agentbox is
 // recreated without confirmation, and a workspace without a container gets
 // its first one. An unfinished reset is resumed.

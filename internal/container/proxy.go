@@ -802,8 +802,7 @@ func ProxyStatus(w io.Writer) error {
 		if s.Config.Gateway.Enable {
 			fmt.Fprintf(w, "Active gateway listener: %s:%d\n", s.Config.KeeperIP(), s.Config.Gateway.Port)
 		}
-		// Configuration digests are not shown (plan
-		// 261102-cli-workspace-unit §5); only whether they match.
+		// Configuration digests are not shown; only whether they match.
 		applied := "unknown"
 		var t proxyTopology
 		if proxy.ReadJSON(filepath.Join(paths.ProxyDir(), "topology.json"), &t) == nil {

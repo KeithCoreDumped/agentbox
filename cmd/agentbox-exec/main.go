@@ -7,7 +7,7 @@
 // real CLI in its own process group, records the child PID under
 // /run/agentbox/exec/<exec-id>.pid, and forwards the exit code. The
 // `--kill <exec-id>` mode terminates a session's process group on behalf of
-// the host-side reaper. See docs/design/03-session-execution.md §4.
+// the host-side reaper. See docs/design/session-execution.md §4.
 package main
 
 import (
@@ -30,7 +30,7 @@ import (
 )
 
 // pidDir and filesDir are GuestExecDir and GuestFilesDir inside the
-// container — the bind-mounted host run dir (design 02 §6). Vars so
+// container — the bind-mounted host run dir (docs/design/container.md §3). Vars so
 // tests can redirect them.
 var (
 	pidDir   = paths.GuestExecDir
@@ -39,7 +39,7 @@ var (
 
 const (
 	// killGrace is the TERM grace period --kill allows before escalating
-	// to SIGKILL (design 03 §4).
+	// to SIGKILL (docs/design/session-execution.md §4).
 	killGrace = 5 * time.Second
 )
 
@@ -51,7 +51,7 @@ const (
 var pidPublishWait = 5 * time.Second
 
 // stdinIsCtty reports whether stdin is this process's controlling
-// terminal — the `docker exec -t` case (design 03 §1.1). TIOCGPGRP fails
+// terminal — the `docker exec -t` case (docs/design/session-execution.md §1.1). TIOCGPGRP fails
 // with ENOTTY for pipes and for ttys that are not our controlling one,
 // where TIOCSPGRP would fail too. A var so tests can pin it.
 var stdinIsCtty = func() bool {
@@ -135,7 +135,7 @@ func runWrapped(argv []string) int {
 	}
 
 	// Install auxiliary and required files staged by the host before spawning,
-	// so the CLI sees them on first read (design 02 §8.4). Required file
+	// so the CLI sees them on first read (docs/design/agent-config.md §3). Required file
 	// failures abort before starting the CLI; auxiliary config warns only.
 	if tracked {
 		var err error
@@ -162,7 +162,7 @@ func runWrapped(argv []string) int {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	// Own process group: --kill signals the whole group so subprocesses
 	// the CLI spawned die with it, while the wrapper itself stays outside
-	// the group and keeps waiting (design 03 §4).
+	// the group and keeps waiting (docs/design/session-execution.md §4).
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if stdinIsCtty() {
 		// Under a TTY the new group must also own the terminal, or the CLI
@@ -225,7 +225,7 @@ func runWrapped(argv []string) int {
 // normalizeUmask replaces a umask of 0 with 022 before the session starts.
 // Some Docker runtimes (OrbStack) start exec processes with umask 0, which
 // would leave new workspace files world-writable on the host. Any other
-// value, such as a user's 077 or the usual 022, is kept (design 03 §4).
+// value, such as a user's 077 or the usual 022, is kept (docs/design/session-execution.md §4).
 func normalizeUmask() {
 	if old := syscall.Umask(0o022); old != 0 {
 		syscall.Umask(old)
@@ -268,7 +268,7 @@ func cleanupResidual(cli string, guestPaths []string) int {
 	return 0
 }
 
-// killSession implements `--kill <exec-id>` (design 03 §4): wait out the
+// killSession implements `--kill <exec-id>` (docs/design/session-execution.md §4): wait out the
 // publish window for the session's pid, then TERM the process group,
 // allow a grace period for clean exits, and KILL whatever remains.
 func killSession(execID string) int {

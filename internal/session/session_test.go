@@ -23,42 +23,41 @@ func testWhitelist() config.EnvRules {
 func TestPassthroughEnv(t *testing.T) {
 	env := []string{
 		"ANTHROPIC_API_KEY=sk-secret",
-		"CLAUDE_CODE_ENTRYPOINT=cli",              // prefix CLAUDE_
-		"AIONUI_SESSION=abc",                      // prefix AIONUI_
-		"TERM=xterm-256color",                     // exact key
-		"PATH=/usr/bin",                           // never
-		"HOME=/Users/alice",                       // never
-		"USER=intruder",                           // never
-		"LOGNAME=intruder",                        // never
-		"SHELL=/bin/zsh",                          // never
-		"NODE_OPTIONS=--inspect",                  // never
-		"AGENTBOX_MANAGED=0",                      // never (prefix)
-		"AGENTBOX_EXEC_ID=spoofed",                // never (prefix)
-		"AGENTBOX_CODEX_API_KEY=x",                // never (internal, bridge-generated)
-		"CODEX_HOME=/Users/alice/.codex",          // never, despite CODEX_ prefix
-		"CODEX_API_KEY=sk-bypass",                 // never, despite CODEX_ prefix
-		"CODEX_ACCESS_TOKEN=tok",                  // never, despite CODEX_ prefix
-		"OPENAI_API_KEY=sk-openai",                // no longer whitelisted
-		"CODEX_INTERNAL_ORIGINATOR_OVERRIDE=aion", // prefix CODEX_
-		"CLAUDE_CONFIG_DIR=/Users/alice/.claude",  // never, despite CLAUDE_ prefix
-		"GROK_HOME=/Users/alice/.grok",            // never, despite GROK_ prefix
-		"GROK_CONFIG=inline",                      // never: overlay unsupported
-		"GROK_CONFIG_PATH=/tmp/g.toml",            // never
-		"GROK_AUTH_PROVIDER_COMMAND=/bin/auth",    // never
-		"GROK_LOG_FILE=/tmp/grok.log",             // never
-		"XAI_API_KEY=sk-xai",                      // prefix XAI_, like ANTHROPIC_API_KEY
-		"GROK_XAI_API_BASE_URL=https://gw/v1",     // prefix GROK_
-		"UNRELATED=x",                             // not whitelisted
-		"NO_EQUALS_SIGN",                          // malformed, skipped
+		"CLAUDE_CODE_ENTRYPOINT=cli",                 // prefix CLAUDE_
+		"AIONUI_SESSION=abc",                         // custom rule only
+		"TERM=xterm-256color",                        // exact key
+		"PATH=/usr/bin",                              // never
+		"HOME=/Users/alice",                          // never
+		"USER=intruder",                              // never
+		"LOGNAME=intruder",                           // never
+		"SHELL=/bin/zsh",                             // never
+		"NODE_OPTIONS=--inspect",                     // never
+		"AGENTBOX_MANAGED=0",                         // never (prefix)
+		"AGENTBOX_EXEC_ID=spoofed",                   // never (prefix)
+		"AGENTBOX_CODEX_API_KEY=x",                   // never (internal, bridge-generated)
+		"CODEX_HOME=/Users/alice/.codex",             // never, despite CODEX_ prefix
+		"CODEX_API_KEY=sk-bypass",                    // never, despite CODEX_ prefix
+		"CODEX_ACCESS_TOKEN=tok",                     // never, despite CODEX_ prefix
+		"OPENAI_API_KEY=sk-openai",                   // no longer whitelisted
+		"CODEX_INTERNAL_ORIGINATOR_OVERRIDE=example", // prefix CODEX_
+		"CLAUDE_CONFIG_DIR=/Users/alice/.claude",     // never, despite CLAUDE_ prefix
+		"GROK_HOME=/Users/alice/.grok",               // never, despite GROK_ prefix
+		"GROK_CONFIG=inline",                         // never: overlay unsupported
+		"GROK_CONFIG_PATH=/tmp/g.toml",               // never
+		"GROK_AUTH_PROVIDER_COMMAND=/bin/auth",       // never
+		"GROK_LOG_FILE=/tmp/grok.log",                // never
+		"XAI_API_KEY=sk-xai",                         // prefix XAI_, like ANTHROPIC_API_KEY
+		"GROK_XAI_API_BASE_URL=https://gw/v1",        // prefix GROK_
+		"UNRELATED=x",                                // not whitelisted
+		"NO_EQUALS_SIGN",                             // malformed, skipped
 	}
 	got := passthroughEnv(env, testWhitelist())
 	joined := strings.Join(got, "\n")
 	for _, want := range []string{
 		"ANTHROPIC_API_KEY=sk-secret",
 		"CLAUDE_CODE_ENTRYPOINT=cli",
-		"AIONUI_SESSION=abc",
 		"TERM=xterm-256color",
-		"CODEX_INTERNAL_ORIGINATOR_OVERRIDE=aion",
+		"CODEX_INTERNAL_ORIGINATOR_OVERRIDE=example",
 		"XAI_API_KEY=sk-xai",
 		"GROK_XAI_API_BASE_URL=https://gw/v1",
 	} {
@@ -67,7 +66,7 @@ func TestPassthroughEnv(t *testing.T) {
 		}
 	}
 	for _, banned := range []string{"PATH=", "HOME=", "USER=", "LOGNAME=", "SHELL=", "NODE_OPTIONS=", "AGENTBOX_",
-		"CODEX_HOME=", "CODEX_API_KEY=", "CODEX_ACCESS_TOKEN=", "OPENAI_", "CLAUDE_CONFIG_DIR=",
+		"CODEX_HOME=", "CODEX_API_KEY=", "CODEX_ACCESS_TOKEN=", "OPENAI_", "AIONUI_", "CLAUDE_CONFIG_DIR=",
 		"GROK_HOME=", "GROK_CONFIG=", "GROK_CONFIG_PATH=", "GROK_AUTH_PROVIDER_COMMAND=",
 		"GROK_LOG_FILE="} {
 		for _, kv := range got {
@@ -75,6 +74,11 @@ func TestPassthroughEnv(t *testing.T) {
 				t.Errorf("passthroughEnv forwarded %q", kv)
 			}
 		}
+	}
+	custom := testWhitelist()
+	custom.Allow = append(custom.Allow, "AIONUI_*")
+	if got := passthroughEnv([]string{"AIONUI_SESSION=abc"}, custom); len(got) != 1 || got[0] != "AIONUI_SESSION=abc" {
+		t.Errorf("explicit AIONUI_* forwarding = %v", got)
 	}
 	if strings.Contains(joined, "UNRELATED") {
 		t.Errorf("passthroughEnv forwarded non-whitelisted var: %v", got)
@@ -307,14 +311,14 @@ func TestExecArgLayout(t *testing.T) {
 		"exec -i -w /work/dir",
 		"-e AGENTBOX_EXEC_ID=execid1",
 		"-e AGENTBOX_CODEX_API_KEY -e ANTHROPIC_API_KEY ",
-		// The real CLI runs under the in-container wrapper (design 03 §4).
+		// The real CLI runs under the in-container wrapper (docs/design/session-execution.md §4).
 		"cid123 /usr/local/bin/agentbox-exec -- /usr/local/bin/claude --version",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("docker exec args missing %q:\n%s", want, got)
 		}
 	}
-	// Values must never appear in docker argv (design 03 §2.1).
+	// Values must never appear in docker argv (docs/design/session-execution.md §2.1).
 	for _, banned := range []string{"sk-anthropic", "sk-bridge", "spoofed", "UNRELATED", "-e PATH"} {
 		if strings.Contains(got, banned) {
 			t.Errorf("docker exec argv contains %q:\n%s", banned, got)
@@ -355,11 +359,11 @@ func TestExecTTYOnlyForInteractiveTerminal(t *testing.T) {
 		wantArgs   string
 		wantStdout string
 	}{
-		// Pipe mode (AionCore): argv identical to the pre-TTY layout,
+		// Pipe mode: argv identical to the pre-TTY layout,
 		// stdout sampled for docker-error classification.
 		{false, "exec -i -w /w ", "pipe"},
 		// Interactive terminal: docker must own the terminal as stdout to
-		// read and track the window size (design 03 §1.1).
+		// read and track the window size (docs/design/session-execution.md §1.1).
 		{true, "exec -i -t -w /w ", "direct"},
 	} {
 		setTerminal(t, tc.tty)
@@ -397,7 +401,7 @@ func TestExecEmptyRequiredEnvIsProvisionError(t *testing.T) {
 }
 
 // TestExecLockLifecycle: the exec-id flock under run/<container>/exec/ is
-// held for the session and removed on a clean exit (design 03 §4).
+// held for the session and removed on a clean exit (docs/design/session-execution.md §4).
 func TestExecLockLifecycle(t *testing.T) {
 	installDockerStub(t)
 	code, err := Exec(runningInfo(), "lockid1", "/w",

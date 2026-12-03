@@ -785,7 +785,7 @@ func TestInspectUnmanaged(t *testing.T) {
 
 // TestListMarksStaleContainer covers the dev-order-7 list check: a
 // container whose image label differs from the configured tag is stale
-// (design 02 §5).
+// (docs/design/image.md §1).
 func TestListMarksStaleContainer(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 
@@ -830,7 +830,7 @@ esac
 // TestListMarksStaleSameTag covers the same-tag update case: the image
 // label still matches the configured tag, but the tag now resolves to a
 // different local digest than the container was created with
-// (design 02 §5).
+// (docs/design/image.md §1).
 func TestListMarksStaleSameTag(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 

@@ -53,7 +53,7 @@ def main():
                CONDA_EXE=str(prefix / "bin/conda"),
                DOCKER_CONFIG=os.environ.get("DOCKER_CONFIG", str(real_home / ".docker")))
     for key in list(env):
-        if key.startswith(("ANTHROPIC_", "CLAUDE_", "CODEX_", "GROK_", "XAI_", "AIONUI_", "UV_", "PIP_")):
+        if key.startswith(("ANTHROPIC_", "CLAUDE_", "CODEX_", "GROK_", "XAI_", "UV_", "PIP_")):
             env.pop(key)
     shim = home / ".local/lib/agentbox/bin"
     shim.mkdir(parents=True)

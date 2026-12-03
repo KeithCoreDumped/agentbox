@@ -1,4 +1,4 @@
-// The per-container reaper (design 03 §4): a detached host process that
+// The per-container reaper (docs/design/session-execution.md §4): a detached host process that
 // watches <run dir>/exec/ and kills in-container sessions whose
 // shim died without cleaning them up.
 //
@@ -34,7 +34,7 @@ import (
 // GuestExecBin is the in-container wrapper baked into the managed image
 // (image/Dockerfile). session.Exec prepends it to the CLI argv; KillExec
 // invokes its --kill mode. Always by absolute path — a shim must never
-// be hit in-container (design 01 §4).
+// be hit in-container (docs/design/shim-and-routing.md §4).
 const GuestExecBin = "/usr/local/bin/agentbox-exec"
 
 var (
@@ -42,7 +42,7 @@ var (
 	// re-checks the container state. A var so tests can shorten it.
 	reaperPollInterval = 2 * time.Second
 	// reaperIdleTimeout lets the reaper exit once the exec dir has stayed
-	// empty; the next provisioning call respawns it (design 03 §4).
+	// empty; the next provisioning call respawns it (docs/design/session-execution.md §4).
 	reaperIdleTimeout = 5 * time.Minute
 	// killExecTimeout bounds one `docker exec ... --kill` call — it must
 	// outlast the wrapper's in-container TERM grace (5 s) plus docker
@@ -114,7 +114,7 @@ var spawnReaper = func(containerID string, lockFile *os.File) error {
 	// __reaper-spawn is the first fork: it runs setsid-detached and
 	// immediately re-execs __reaper, so the real reaper's parent is
 	// init/launchd — never the shim — keeping it out of the shim's
-	// process group and out of any descendant snapshot (design 03 §4).
+	// process group and out of any descendant snapshot (docs/design/session-execution.md §4).
 	cmd := exec.Command(self, "__reaper-spawn", containerID)
 	cmd.SysProcAttr = platform.DetachAttr()
 	cmd.ExtraFiles = []*os.File{lockFile}
@@ -126,7 +126,7 @@ var spawnReaper = func(containerID string, lockFile *os.File) error {
 }
 
 // ensureReaper spawns the container's reaper when none is running,
-// detected by a LOCK_NB probe on reaper.lock (design 03 §4). The probe
+// detected by a LOCK_NB probe on reaper.lock (docs/design/session-execution.md §4). The probe
 // fd is passed to the spawned chain rather than released first, so the
 // lock is never free between "no reaper found" and "reaper running".
 func ensureReaper(c Info) error {
@@ -194,7 +194,7 @@ func inheritedReaperLock() *os.File {
 	return f
 }
 
-// RunReaper implements `agentbox __reaper <container>` (design 03 §4):
+// RunReaper implements `agentbox __reaper <container>` (docs/design/session-execution.md §4):
 // hold reaper.lock (the singleton guarantee), then poll the exec dir.
 // Every <exec-id>.lock gets a goroutine blocked on its flock, which
 // returns the moment the holding shim dies — no busy-waiting. The reaper
@@ -288,7 +288,7 @@ func RunReaper(containerID string) int {
 // initializing — the wrapper publishes its pid file after spawn — so the
 // kill always goes through --kill, which waits out the publish window
 // in-container rather than concluding "no pid file" means "ended". Both
-// files are cleaned up afterwards (design 03 §4).
+// files are cleaned up afterwards (docs/design/session-execution.md §4).
 //
 // Every access goes through rw, confined to the container-writable run
 // directory; a lock entry that is not a regular file is skipped.
@@ -316,7 +316,7 @@ func reapExec(containerID string, rw *rundir.Dir, execID string) {
 	_ = rw.Remove(dir + execID + ".pid")
 	// Any other per-exec file (settings projection, file manifest, …)
 	// is named <execID>.* so a rename of one producer cannot leave the
-	// reaper silently skipping it (design 02 §§8.3–8.4, 03 §4). Remove
+	// reaper silently skipping it (docs/design/agent-config.md §6; docs/design/agent-config.md §3, docs/design/session-execution.md §4). Remove
 	// deletes a planted link itself, never its target.
 	if entries, err := rw.ReadDir(paths.GuestExecDirName); err == nil {
 		for _, e := range entries {
@@ -353,7 +353,7 @@ func CleanupResidualExec(nameOrID, cli string, guestPaths []string) error {
 }
 
 // KillExec asks the in-container agentbox-exec wrapper to terminate the
-// process group recorded for execID (design 03 §4). Used by the shim's
+// process group recorded for execID (docs/design/session-execution.md §4). Used by the shim's
 // reverse-kill fast path and by the reaper. Bounded by killExecTimeout:
 // the caller is often on a dying shim's exit path.
 func KillExec(nameOrID, execID string) error {

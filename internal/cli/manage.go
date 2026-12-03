@@ -22,8 +22,7 @@ import (
 // tests replace it.
 var startWorkspace = container.StartWorkspace
 
-// cmdManage implements `agentbox manage [PATH]` (plan
-// 261102-cli-workspace-unit §3.2): canonicalize, reject unshareable
+// cmdManage implements `agentbox manage [PATH]`: canonicalize, reject unshareable
 // paths, register the workspace and write the grant template. The
 // container is created on the first session or `agentbox exec`; in a
 // terminal the user may create it now.

@@ -40,7 +40,7 @@ func lock(path string, how int) (func() error, error) {
 
 // TryLock is Lock without blocking: acquired reports whether the lock was
 // taken (false means another process holds it). Used to probe singleton
-// liveness — e.g. whether a container's reaper is running (design 03 §4).
+// liveness — e.g. whether a container's reaper is running (docs/design/session-execution.md §4).
 func TryLock(path string) (unlock func() error, acquired bool, err error) {
 	return tryLock(path, syscall.LOCK_EX)
 }
@@ -64,7 +64,7 @@ func tryLock(path string, how int) (func() error, bool, error) {
 // closing it releases the lock, and passing it to a child via
 // cmd.ExtraFiles keeps the lock held across the handoff (same open file
 // description). The reaper spawn path relies on that to keep reaper.lock
-// continuously held from probe to running reaper (design 03 §4).
+// continuously held from probe to running reaper (docs/design/session-execution.md §4).
 func TryLockFile(path string) (f *os.File, acquired bool, err error) {
 	return tryLockFile(path, syscall.LOCK_EX)
 }

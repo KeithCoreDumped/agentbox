@@ -10,7 +10,7 @@ import (
 
 func BuiltIn() (allow, deny []string) {
 	allow = []string{
-		"NO_COLOR", "TERM", "LANG", "LC_ALL", "AIONUI_*",
+		"NO_COLOR", "TERM", "LANG", "LC_ALL",
 		"http_proxy", "https_proxy", "no_proxy", "all_proxy",
 		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
 	}

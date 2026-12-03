@@ -13,7 +13,7 @@ import (
 // When a stopped container cannot start because a bind source is gone,
 // its /tmp cannot be exported. If the replacement drops every missing
 // source, /tmp is instead kept in the docker commit of the stopped
-// container (plan 261129-host-input-trust §2.8): no helper, export, clear
+// container: no helper, export, clear
 // or import, and flattening keeps /tmp. The operation records this as
 // TmpInCommit; its TmpToken is still set, so it is never mistaken for a
 // journal of an earlier CLI.

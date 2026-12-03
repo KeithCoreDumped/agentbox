@@ -29,7 +29,7 @@ func executable(t *testing.T, p string) {
 	}
 }
 
-// Plan 261029 §2: interpreter location decides two-sided availability.
+// Interpreter location decides two-sided availability.
 func TestWorkspaceVenvClassification(t *testing.T) {
 	base := t.TempDir()
 	root, home := filepath.Join(base, "ws"), filepath.Join(base, "home")

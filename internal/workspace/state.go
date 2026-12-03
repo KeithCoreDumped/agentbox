@@ -15,7 +15,7 @@ import (
 )
 
 // DefaultProfile is the only profile in the first version
-// (design 02 §12); it still participates in the identity hash.
+// (docs/design/workspace.md §5); it still participates in the identity hash.
 const DefaultProfile = "default"
 
 // storeSchemaVersion is workspaces.json's schemaVersion field.
@@ -27,7 +27,7 @@ type Entry struct {
 	ManagedAt string `json:"managedAt"`
 }
 
-// storeFile mirrors workspaces.json (design 04 §2). Keys are canonical
+// storeFile mirrors workspaces.json (docs/design/host-state-and-logging.md §2). Keys are canonical
 // workspace paths.
 type storeFile struct {
 	SchemaVersion int              `json:"schemaVersion"`
@@ -36,7 +36,7 @@ type storeFile struct {
 
 // Entries returns the full managed-workspace registry keyed by canonical
 // path. A missing registry is empty, not an error; reads are lock-free
-// per design 04 §2.
+// per docs/design/host-state-and-logging.md §2.
 func Entries() (map[string]Entry, error) {
 	s, err := readStore()
 	if err != nil {
@@ -89,7 +89,7 @@ func Manage(canonicalPath, profile string) (bool, error) {
 
 // Unmanage removes the registry entry for path. It only edits
 // workspaces.json — the workspace's container, if any, is left running
-// and shows as `unmanaged` in `agentbox list` (design 04 §2). Returns
+// and shows as `unmanaged` in `agentbox list` (docs/design/host-state-and-logging.md §2). Returns
 // false when the path was not managed.
 func Unmanage(path string) (bool, error) {
 	unlock, err := lockStore()
@@ -111,7 +111,7 @@ func Unmanage(path string) (bool, error) {
 }
 
 // lockStore takes the registry write lock (locks/workspaces.lock,
-// design 04 §2).
+// docs/design/host-state-and-logging.md §2).
 func lockStore() (func() error, error) {
 	return fslock.Lock(filepath.Join(paths.LocksDir(), "workspaces.lock"))
 }
@@ -132,7 +132,7 @@ func readStore() (*storeFile, error) {
 		return nil, fmt.Errorf("workspace registry schema is newer than this CLI; install a newer Agentbox CLI")
 	}
 	if s.SchemaVersion != storeSchemaVersion {
-		return nil, fmt.Errorf("unsupported workspace registry schema; see https://github.com/KeithCoreDumped/agentbox-releases/blob/main/migration/fresh-install.md")
+		return nil, fmt.Errorf("unsupported workspace registry schema; see https://github.com/KeithCoreDumped/agentbox/blob/main/docs/user/migration/fresh-install.md")
 	}
 	if s.Workspaces == nil {
 		s.Workspaces = map[string]Entry{}
@@ -141,7 +141,7 @@ func readStore() (*storeFile, error) {
 }
 
 // writeStore persists s via temp-file + rename so a crash mid-write never
-// leaves a truncated registry (design 04 §2).
+// leaves a truncated registry (docs/design/host-state-and-logging.md §2).
 func writeStore(s *storeFile) error {
 	s.SchemaVersion = storeSchemaVersion
 	data, err := json.MarshalIndent(s, "", "  ")

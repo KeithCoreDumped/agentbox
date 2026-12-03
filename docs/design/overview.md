@@ -2,7 +2,7 @@
 
 > **Agentbox is a workspace-aware CLI-to-container runtime for coding agents.**
 
-本目录描述 Agentbox 当前的内部机制、不变量与理由。命令、配置键与可观察行为等对外约定见 [用户文档](../user/README.md),设计文档只在需要时链接,不重复。
+本目录描述 Agentbox 当前的内部机制、不变量与理由。命令、配置键与可观察行为等对外约定见 [用户文档](../../README.md#文档),设计文档只在需要时链接,不重复。
 
 | 文件 | 内容 |
 |---|---|

@@ -124,10 +124,9 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// containerImage is the image a container was created from, by tag
-// (plan 261102-cli-workspace-unit §5): a container created from the
-// saved changes reports the snapshot image ID, shown as its
-// agentbox-snapshot tag; any other bare image ID is shortened.
+// containerImage reports the tag of the image used to create a container.
+// It displays an Agentbox snapshot by its snapshot tag and shortens
+// any other bare image ID.
 func containerImage(c container.Info) string {
 	if c.SnapshotImage() != "" && c.Image == c.SnapshotImage() {
 		return container.SnapshotTag(c.WorkspaceID())
@@ -140,9 +139,9 @@ func containerImage(c container.Info) string {
 
 // cmdInspect is the detail table of `agentbox status --details`:
 // workspace identity, registry data and the live container state
-// discovered via labels (design 02 §§3–4, 04 §3). Identifiers follow
-// plan 261102-cli-workspace-unit §5: 12-char IDs, no profile, digests
-// replaced by applied yes/no.
+// discovered via labels (docs/design/workspace.md §§3–4 and
+// docs/design/host-state-and-logging.md §3.2). The table uses 12-character
+// IDs, omits the profile, and reports whether the grant was applied.
 func cmdInspect(args []string, stdout, stderr io.Writer) int {
 	root, canonical, entry, err := resolveManaged(args)
 	if err != nil {

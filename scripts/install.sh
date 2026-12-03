@@ -1,7 +1,7 @@
 #!/bin/sh
-# Install or update the agentbox CLI from KeithCoreDumped/agentbox-releases.
+# Install or update the agentbox CLI from KeithCoreDumped/agentbox.
 #
-#   curl -fsSL https://github.com/KeithCoreDumped/agentbox-releases/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/KeithCoreDumped/agentbox/releases/latest/download/install.sh | sh
 #   curl -fsSL -x http://127.0.0.1:7890 .../install.sh | sh -s -- --proxy http://127.0.0.1:7890
 #
 # Options (environment variable in parentheses):
@@ -13,7 +13,7 @@
 #                      SHA256SUMS from the same release must sit next to it
 set -eu
 
-REPO="KeithCoreDumped/agentbox-releases"
+REPO="KeithCoreDumped/agentbox"
 version="${AGENTBOX_VERSION:-}"
 proxy="${AGENTBOX_PROXY:-}"
 bin_dir="${AGENTBOX_BIN_DIR:-$HOME/.local/bin}"

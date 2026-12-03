@@ -3,7 +3,7 @@
 // It doubles as the shim for managed CLIs: when invoked as `claude` or
 // `codex` (via symlinks in the private shim directory) it routes the call;
 // when invoked as `agentbox` it runs the management CLI. See
-// docs/design/01-shim-and-routing.md §2.
+// docs/design/shim-and-routing.md §2.
 package main
 
 import (

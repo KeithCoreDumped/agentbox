@@ -16,7 +16,7 @@ import (
 
 // A rejected uv or pip source is handled like any unreadable source:
 // Refresh succeeds, reports the error, writes agentbox-only settings on the
-// first run and keeps the previous generation afterwards (plan 261129 §2.5).
+// first run and keeps the previous generation afterwards.
 func TestRefreshRejectsUntrustedHostInput(t *testing.T) {
 	const secret = "OUTSIDE_SECRET_VALUE"
 	for _, kind := range []string{"absolute escaping link", "relative escaping link", "FIFO"} {

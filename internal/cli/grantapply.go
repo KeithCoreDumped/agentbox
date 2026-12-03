@@ -8,8 +8,8 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
-// Adapter between `grant apply` / `grant edit` and container.ApplyGrant
-// (plan 261102-container-replacement §2). Tests replace both functions.
+// Adapter between `grant apply` / `grant edit` and container.ApplyGrant.
+// Tests replace both functions.
 
 type grantApplyNeed int
 

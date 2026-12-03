@@ -17,13 +17,13 @@ const (
 	maxVenvCount = 32
 )
 
-// VenvReport describes one workspace-root `.venv*` environment (plan 261029 §3.3).
+// VenvReport describes one workspace-root `.venv*` environment.
 // All strings come from the container-writable workspace; print them sanitized.
 type VenvReport struct {
 	Name        string
 	Interpreter string // bin/python link target, or pyvenv.cfg home
 	Version     string // pyvenv.cfg version_info or version
-	Location    string // host-python, workspace, home or system (plan §2)
+	Location    string // host-python, workspace, home or system
 	Host        string
 	Container   string
 }

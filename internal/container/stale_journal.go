@@ -12,8 +12,7 @@ import (
 // CLI recorded before creating the new container, or nil. Its source
 // container is untouched and its intermediate images still hold /tmp, and
 // its pinned target image may carry an older helper protocol. The command
-// discards it and plans afresh from the configured image (plan
-// 261129-upgrade-without-export §4).
+// discards it and plans afresh from the configured image.
 func staleReplaceJournal(st *envstate.File, command string) *envstate.Operation {
 	op := opOf(st)
 	if op == nil || legacyJournal(op) || op.Command != command || !needsTmpMigration(op) {

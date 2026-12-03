@@ -188,7 +188,7 @@ func mountSafety(dest string, n LiveMount, home string) string {
 	if dest == home && (n.Type != "volume" || n.Source != homes.VolumeName) {
 		return "unsafe: replaces workspace HOME"
 	}
-	// Other HOME subpaths are nested in the volume (CLI HOME plan §4) and
+	// Other HOME subpaths are nested in the volume and
 	// go through the content check; only CLI state and the tool update
 	// mounts are reserved.
 	if dest != home && strings.HasPrefix(dest, home+"/") && homes.CoversCLIState(dest, home) {

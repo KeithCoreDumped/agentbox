@@ -1,5 +1,5 @@
 // Package cli implements the `agentbox` management subcommands.
-// See docs/design/04-host-state-and-logging.md §3.
+// See docs/design/host-state-and-logging.md §3.
 package cli
 
 import (
@@ -124,7 +124,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case "logs":
 		return cmdLogs(args[1:], stdout, stderr)
 	// Hidden internal entrypoints spawned detached by the container
-	// provisioning path (design 03 §4); never user-facing.
+	// provisioning path (docs/design/session-execution.md §4); never user-facing.
 	case "__reaper-spawn", "__reaper":
 		if len(args) != 2 {
 			return 2
@@ -152,7 +152,7 @@ func configFailure(err error, root string, stderr io.Writer) int {
 // resolveManaged maps a PATH argument (default ".") to its canonical
 // target path, managed workspace root, and registry entry via
 // longest-prefix match — the same rule routing applies to the session
-// cwd (design 01 §6). Keeping target separate from root matters for
+// cwd (docs/design/shim-and-routing.md §6). Keeping target separate from root matters for
 // `agentbox exec`: docker exec must use the actual requested directory.
 func resolveManaged(args []string) (string, string, workspace.Entry, error) {
 	if len(args) > 1 {
@@ -181,7 +181,7 @@ func resolveManaged(args []string) (string, string, workspace.Entry, error) {
 	return root, canonical, entries[root], nil
 }
 
-// cmdStop implements `agentbox stop [PATH]` (design 02 §11).
+// cmdStop implements `agentbox stop [PATH]` (docs/design/container.md §6).
 func cmdStop(args []string, stdout, stderr io.Writer) int {
 	root, _, entry, err := resolveManaged(args)
 	if err != nil {
@@ -211,8 +211,8 @@ func cmdStop(args []string, stdout, stderr io.Writer) int {
 
 // cmdExec implements `agentbox exec [PATH] -- CMD [ARGS...]`: provision
 // the workspace container, then run CMD inside it with the session env
-// whitelist (design 03 §§1–2). Provisioning failures exit 92 so they are
-// distinguishable from the command's own exit codes (design 03 §3).
+// whitelist (docs/design/session-execution.md §1; docs/design/session-execution.md §2). Provisioning failures exit 92 so they are
+// distinguishable from the command's own exit codes (docs/design/session-execution.md §3).
 func cmdExec(args []string, stdout, stderr io.Writer) int {
 	sep := -1
 	for i, a := range args {

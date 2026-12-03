@@ -16,8 +16,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
-// Workspace states shown by list and status (plan
-// 261102-cli-workspace-unit §3.1).
+// Workspace states shown by list and status.
 const (
 	stateNotCreated = "not created"
 	stateStopped    = "stopped"
@@ -56,8 +55,7 @@ func containerState(c *container.Info) string {
 	}
 }
 
-// cmdList implements `agentbox list` (plan 261102-cli-workspace-unit
-// §3.5): one row per workspace, `WORKSPACE ID STATE ENV HOME NOTE`.
+// cmdList implements `agentbox list`: one row per workspace, `WORKSPACE ID STATE ENV HOME NOTE`.
 // Registered workspaces come first; containers and HOME directories
 // left without a registration follow.
 func cmdList(args []string, stdout, stderr io.Writer) int {

@@ -1,6 +1,6 @@
 // Package release loads the GHCR environment manifest that binds epoch,
 // revision, image digests, component versions, and the migration chain
-// (plan 260927-retain-states).
+// (docs/design/image.md §3).
 package release
 
 import (

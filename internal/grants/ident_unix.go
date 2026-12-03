@@ -11,7 +11,7 @@ import (
 )
 
 // FileIdent returns the (dev, inode) pair of path for grants.json
-// comparison (design 02 §15.4).
+// comparison (docs/design/grants.md §5).
 func FileIdent(path string) (dev, inode uint64, err error) {
 	fi, err := os.Lstat(path)
 	if err != nil {

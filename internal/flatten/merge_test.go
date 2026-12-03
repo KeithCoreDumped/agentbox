@@ -232,8 +232,7 @@ func TestSparseInputIsWrittenDense(t *testing.T) {
 	}
 }
 
-// The prototype's three rounds (docs/validation/261102-cli-redesign-local
-// §1), expressed as the layers overlay would produce.
+// Three rounds of workspace changes, expressed as overlay layers.
 func TestPrototypeRounds(t *testing.T) {
 	base := [][]byte{baseLayer(t)}
 	big := strings.Repeat("B", 1<<16)

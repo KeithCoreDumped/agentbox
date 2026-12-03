@@ -15,7 +15,7 @@ import (
 )
 
 // A rejected config.toml fails the read like an unreadable one, and Load
-// does not fall back to defaults (plan 261129 §2.5).
+// does not fall back to defaults.
 func TestReadConfigRejectsUntrustedHostInput(t *testing.T) {
 	cases, outside, r := rejectedInputs(t, "config.toml", `model = "`+outsideSecret+`"`)
 	for _, c := range cases {

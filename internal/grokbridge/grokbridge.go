@@ -3,7 +3,7 @@
 // $GROK_HOME/config.toml written as a generated file, plus argv warnings.
 // Credentials and endpoints are not bridged: like Claude's ANTHROPIC_*,
 // XAI_API_KEY and friends ride the env passthrough. See
-// docs/design/02-workspace-and-container.md §8.5.
+// docs/design/agent-config.md §8.
 package grokbridge
 
 import (
@@ -68,7 +68,7 @@ func ConfigPath(getenv func(string) string) string {
 
 // overlayEnv are Grok's config overlay variables. Managed sessions do
 // not support caller overlays: they are never forwarded (session
-// the built-in env rules) and the projection is always installed (design 02 §8.5).
+// the built-in env rules) and the projection is always installed (docs/design/agent-config.md §8).
 var overlayEnv = []string{"GROK_CONFIG", "GROK_CONFIG_PATH"}
 
 // DroppedOverlays returns the names of caller Grok config overlays that
@@ -178,7 +178,7 @@ func Project(host map[string]any, keys []string) (root map[string]any, projected
 }
 
 // ApplyPermission writes the full-access approval default after the host
-// projection (design 02 §8.6). ui.permission_mode is honoured from the
+// projection (docs/design/agent-config.md §5). ui.permission_mode is honoured from the
 // user config this file becomes; --permission-mode and --always-approve
 // still override it. The sandbox already defaults to off.
 func ApplyPermission(root map[string]any, fullAccess bool) {
@@ -300,7 +300,7 @@ func Encode(root map[string]any) ([]byte, error) {
 }
 
 // ArgWarnings flags a few caller argv patterns that are known not to
-// work in a managed session (design 02 §8.5). It matches literal tokens
+// work in a managed session (docs/design/agent-config.md §8). It matches literal tokens
 // only and does not parse Grok's options, so it can miss or over-match;
 // the invocation still runs unchanged. Warnings name the pattern, never
 // other argv content.

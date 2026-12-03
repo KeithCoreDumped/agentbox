@@ -11,8 +11,7 @@ import (
 )
 
 // Confirmations replace --allow-shadow, --overwrite-components and
-// --rebuild; without a terminal a needed confirmation exits 2 (plan
-// 261102-container-replacement §2.2).
+// --rebuild; without a terminal a needed confirmation exits 2.
 func TestMaintenanceConfirmationExitCodes(t *testing.T) {
 	var errb bytes.Buffer
 	need := &container.ConfirmationRequiredError{Prompt: container.Prompt{Summary: "New mounts would hide existing content:", Items: []string{"/data"}, Question: "Continue?"}}

@@ -312,12 +312,12 @@ func TestDefaultListsMatchBaseline(t *testing.T) {
 }
 
 func TestDefaultEnvMatchesBaseline(t *testing.T) {
-	// Exact names and prefixes from dc8b294, including its hard exclusions.
+	// Exact names and prefixes in the built-in rules, including hard exclusions.
 	keys := strings.Fields(`
 		ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_BASE_URL GEMINI_API_KEY GOOGLE_GEMINI_BASE_URL
 		NO_COLOR TERM LANG LC_ALL http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY all_proxy
 	`)
-	prefixes := strings.Fields("ANTHROPIC_ AIONUI_ CLAUDE_ CODEX_ GROK_ XAI_ AGY_CLI_")
+	prefixes := strings.Fields("ANTHROPIC_ CLAUDE_ CODEX_ GROK_ XAI_ AGY_CLI_")
 	never := strings.Fields(`
 		PATH HOME USER LOGNAME NODE_OPTIONS SHELL CODEX_HOME CODEX_API_KEY CODEX_ACCESS_TOKEN CLAUDE_CONFIG_DIR
 		GROK_HOME GROK_CONFIG GROK_CONFIG_PATH GROK_AUTH_PROVIDER_COMMAND GROK_LOG_FILE
@@ -330,7 +330,7 @@ func TestDefaultEnvMatchesBaseline(t *testing.T) {
 	}
 	cfg := Default()
 	rules := cfg.EnvRules()
-	corpus := slices.Concat(keys, never, []string{"GOOGLE_API_KEY", "AGY_OTHER", "FTP_PROXY", "UNLISTED"})
+	corpus := slices.Concat(keys, never, []string{"GOOGLE_API_KEY", "AGY_OTHER", "FTP_PROXY", "AIONUI_SESSION", "UNLISTED"})
 	for _, prefix := range slices.Concat(prefixes, neverPrefixes) {
 		corpus = append(corpus, prefix, prefix+"FIXTURE", strings.TrimSuffix(prefix, "_"))
 	}
@@ -341,7 +341,7 @@ func TestDefaultEnvMatchesBaseline(t *testing.T) {
 		want := (slices.Contains(keys, name) || hasPrefix(name, prefixes)) &&
 			!slices.Contains(never, name) && !hasPrefix(name, neverPrefixes)
 		if got := rules.Allows(name); got != want {
-			t.Errorf("%s forwarded = %v, dc8b294 = %v", name, got, want)
+			t.Errorf("%s forwarded = %v, want %v", name, got, want)
 		}
 	}
 }

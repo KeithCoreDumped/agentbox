@@ -18,7 +18,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 )
 
-// Plan 261129-host-input-trust §2.8: a stopped container whose bind source
+// A stopped container whose bind source
 // is gone cannot start, so its /tmp is kept in the commit when the
 // replacement drops that source.
 

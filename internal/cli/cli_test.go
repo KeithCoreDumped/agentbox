@@ -121,7 +121,7 @@ func TestManageSymlinkReportsCanonical(t *testing.T) {
 		t.Fatalf("manage exit = %d, stderr = %s", code, errb.String())
 	}
 	// The symlinked input differs from the canonical path, so the user
-	// must be told which path was recorded (design 02 §2).
+	// must be told which path was recorded (docs/design/workspace.md §2).
 	if !strings.Contains(errb.String(), canonical) {
 		t.Fatalf("stderr = %q, want canonical %q", errb.String(), canonical)
 	}
@@ -614,8 +614,7 @@ exit 0
 	if _, _, err := container.StartWorkspace(canonical, workspace.DefaultProfile, config.Default().Image.Ref(), &errb); err != nil {
 		t.Fatalf("create: %v, stderr = %s", err, errb.String())
 	}
-	// First creation reports each step on the progress stream (plan
-	// 261102-cli-workspace-unit §3.2).
+	// First creation reports each step on the progress stream.
 	for _, want := range []string{"agentbox: creating container " + name + " for " + canonical, "agentbox: applying grant (none): 0 mounts, gpu off", "agentbox: container ready ("} {
 		if !strings.Contains(errb.String(), want) {
 			t.Fatalf("progress missing %q:\n%s", want, errb.String())

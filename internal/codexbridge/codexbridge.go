@@ -5,7 +5,7 @@
 // provider endpoint plus $CODEX_HOME/auth.json — and an allowlisted
 // projection of the host $CODEX_HOME/config.toml. The result is a list of
 // `-c key=value` overrides plus a key that is injected under an internal
-// env name. See docs/design/02-workspace-and-container.md §§8.1–8.2.
+// env name. See docs/design/agent-config.md §7.1; docs/design/agent-config.md §7.2.
 package codexbridge
 
 import (
@@ -45,7 +45,7 @@ const (
 	// maxAuthSize bounds auth.json; a real API-key file is well under 1 KiB.
 	maxAuthSize = 64 << 10
 	// openAIProviderID is what the host's OpenAI provider (model_provider
-	// unset or "openai") maps to (design 02 §8.1). Codex does not let a
+	// unset or "openai") maps to (docs/design/agent-config.md §7.1). Codex does not let a
 	// user table override the built-in lowercase "openai" — it would keep
 	// its own auth.json/CODEX_API_KEY auth — and ids are case-sensitive,
 	// so "OpenAI" is a distinct provider whose base_url/env_key apply.
@@ -67,7 +67,7 @@ var builtinProviders = map[string]bool{"openai": true, "oss": true, "ollama": tr
 var providerIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // Source names where a managed session's endpoint and key come from
-// (design 02 §8.1). It is logged and reported by doctor; the endpoint and
+// (docs/design/agent-config.md §7.1). It is logged and reported by doctor; the endpoint and
 // key never are.
 type Source string
 
@@ -105,7 +105,7 @@ type Bridge struct {
 	// Source is the credential source in effect.
 	Source Source
 	// Args are `-c key=value` pairs to place before the caller's argv so
-	// that explicit user overrides still win (design 02 §8.1).
+	// that explicit user overrides still win (docs/design/agent-config.md §7.1).
 	Args []string
 	// APIKey is the value for APIKeyEnv. Never log or print it.
 	APIKey string
@@ -114,7 +114,7 @@ type Bridge struct {
 	Warnings []string
 	// ConfigWarnings are static whitelist issues (reserved or unusable
 	// keys). They are logged and shown by doctor, not written to the
-	// CLI's stderr on a healthy session (design 03 §2.2).
+	// CLI's stderr on a healthy session (docs/design/session-execution.md §2.2).
 	ConfigWarnings []string
 }
 
@@ -169,7 +169,7 @@ func Load(getenv func(string) string, keys []string, fullAccess bool, input ...*
 // for SourceEnv; for SourceHost, what the host Codex would use — the
 // selected custom provider's base_url (required), or for the built-in
 // openai provider config.toml's openai_base_url, else Codex's default.
-// Both sources get the same validation (design 02 §8.1).
+// Both sources get the same validation (docs/design/agent-config.md §7.1).
 func Endpoint(getenv func(string) string, src Source, host map[string]any, p Provider, configPath string) (string, error) {
 	if src == SourceEnv {
 		return validateEndpoint(strings.TrimSpace(getenv(BaseURLEnv)), BaseURLEnv)
@@ -215,7 +215,7 @@ func validateEndpoint(v, what string) (string, error) {
 // The file must be a regular file (not a symlink) owned by the current
 // user and within maxAuthSize; permissions wider than 0600 only warn.
 // Anything other than an API-key login is rejected rather than guessed
-// at (design 02 §8.1).
+// at (docs/design/agent-config.md §7.1).
 func ReadAPIKey(path string, input ...*hostinput.Reader) (key string, warnings []string, err error) {
 	data, mode, err := hostinput.First(input).Read(path, maxAuthSize, hostinput.Credentials)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -314,7 +314,7 @@ func ReadConfig(configPath string, input ...*hostinput.Reader) (map[string]any, 
 // tables and keep their dotted form as the `-c` key — plus the
 // Agentbox-owned provider p pointing at endpoint, followed by the shell
 // environment exclusion that keeps the key out of tool subprocesses.
-// Reserved whitelist entries are skipped with a warning (design 02 §8.1).
+// Reserved whitelist entries are skipped with a warning (docs/design/agent-config.md §7.1).
 func Project(host map[string]any, configPath string, p Provider, endpoint string, keys []string) (args []string, warnings []string, err error) {
 	add := func(key string, v any) error {
 		lit, err := tomlLiteral(v)
@@ -400,8 +400,7 @@ type Provider struct {
 // base_url is only read as the SourceHost endpoint. A profile or
 // transports other than Responses are rejected; an auth.command token
 // source is rejected under SourceHost rather than silently replaced by
-// auth.json, while SourceEnv does not use host auth at all (design 02
-// §8.1).
+// auth.json, while SourceEnv does not use host auth at all (docs/design/agent-config.md §7.1).
 func SelectProvider(host map[string]any, configPath string, src Source) (Provider, error) {
 	if p, ok := host["profile"]; ok && p != "" {
 		return Provider{}, fmt.Errorf("%s selects a profile; profile-based provider switching is not supported by the Codex bridge", configPath)
@@ -482,7 +481,7 @@ func tomlLiteral(v any) (string, error) {
 }
 
 // PermissionArgs returns the sandbox and approval `-c` defaults (design
-// 02 §8.6). The inner bwrap sandbox cannot run in the container, so
+// docs/design/agent-config.md §5). The inner bwrap sandbox cannot run in the container, so
 // sandbox_mode is always danger-full-access; approval_policy=never is
 // the full-access approval default. Both precede the caller's argv, so
 // -c, --sandbox and --ask-for-approval from the caller still win.
@@ -496,7 +495,7 @@ func PermissionArgs(fullAccess bool) []string {
 
 // CheckUserArgs rejects caller `-c`/`--config` overrides that would
 // cancel the shell environment exclusion protecting APIKeyEnv
-// (design 02 §8.2). Other overrides are left to the user.
+// (docs/design/agent-config.md §7.2). Other overrides are left to the user.
 func CheckUserArgs(args []string) error {
 	for i := 0; i < len(args); i++ {
 		a := args[i]

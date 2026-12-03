@@ -12,8 +12,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/proxy"
 )
 
-// Image repositories Agentbox creates or pulls (plan
-// 261102-cli-workspace-unit §3.7); matched on the last path element so
+// Image repositories Agentbox creates or pulls; matched on the last path element so
 // registry prefixes do not matter.
 var agentboxRepos = map[string]bool{"agentbox-base": true, "agentbox-env": true, SnapshotTagRepo: true}
 

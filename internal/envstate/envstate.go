@@ -1,6 +1,6 @@
 // Package envstate is the per-workspace environment state file: the
 // authority for the active container generation and the applied
-// epoch/revision (plan 260927-retain-states).
+// epoch/revision.
 package envstate
 
 import (
@@ -20,7 +20,7 @@ import (
 
 // SchemaVersion is the environment-state schema this CLI writes.
 // Schema 3 adds Operation.SnapshotToken; schema 4 marks state written by
-// the single-container CLI (plan 261102-container-replacement): run
+// the single-container layout: run
 // directories keyed by workspace and serial, and replacement operations.
 // Schema 2 and 3 files are read as-is and written as schema 4 on the next
 // save; older CLIs refuse schema 4.
@@ -36,8 +36,7 @@ const compatSchemaVersion = 2
 // replace the container from an image and discard the writable layer
 // (reset, cross-epoch upgrade). OpUpgrade migrates in place.
 //
-// OpRecreate, OpRollback and OpRemove are journals written by CLIs before
-// plan 261102-container-replacement; `agentbox upgrade` settles them.
+// OpRecreate, OpRollback and OpRemove are journals written by older CLIs; `agentbox upgrade` settles them.
 const (
 	OpCreate   = "create"
 	OpUpgrade  = "upgrade"
@@ -138,8 +137,7 @@ type Operation struct {
 	TmpRestored          bool            `json:"tmpRestored,omitempty"`
 	// TmpInCommit marks a replacement whose stopped source cannot start
 	// because bind sources the new container drops are missing: /tmp is
-	// not transferred and stays in the committed snapshot (plan
-	// 261129-host-input-trust §2.8). TmpToken is still set.
+	// not transferred and stays in the committed snapshot. TmpToken is still set.
 	TmpInCommit bool `json:"tmpInCommit,omitempty"`
 
 	// Command is the user command that resumes this operation, for
@@ -174,7 +172,7 @@ type OldFormatError struct {
 }
 
 func (e *OldFormatError) Error() string {
-	msg := "old Agentbox state is not supported; remove the old installation and install this version cleanly (see https://github.com/KeithCoreDumped/agentbox-releases/blob/main/migration/fresh-install.md)"
+	msg := "old Agentbox state is not supported; remove the old installation and install this version cleanly (see https://github.com/KeithCoreDumped/agentbox/blob/main/docs/user/migration/fresh-install.md)"
 	if e.Reason != "" {
 		msg += ": " + e.Reason
 	}

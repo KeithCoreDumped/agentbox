@@ -28,7 +28,7 @@ func stubUVHost(t *testing.T, rootless bool) {
 
 // Rootful Docker with host uv: create must refuse uv = true before it prints
 // progress, writes a create journal or runs docker create, and a fixed grant
-// must then create directly (validation 261105-wsl-host-full finding 1).
+// must then create directly.
 func TestUVRootfulRejectedBeforeCreateJournal(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())

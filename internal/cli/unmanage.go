@@ -33,8 +33,7 @@ type wsTarget struct {
 	Managed bool
 }
 
-// wsSources are the places a workspace ID can be found (plan
-// 261102-cli-workspace-unit §3.6): the registry, labelled containers,
+// wsSources are the places a workspace ID can be found: the registry, labelled containers,
 // HOME entries, plus environment state and grant files.
 type wsSources struct {
 	registry   map[string]workspace.Entry
@@ -201,7 +200,7 @@ func (p unmanagePlan) label() string {
 	return "id " + shortID(p.t.ID)
 }
 
-// actions is the per-resource listing of plan §3.4.
+// actions is the list of resources to remove.
 func (p unmanagePlan) actions() []string {
 	var out []string
 	for _, c := range p.res.Containers {
@@ -269,7 +268,7 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-// printSessions lists the sessions that block maintenance (plan §4).
+// printSessions lists the sessions that block maintenance.
 func printSessions(w io.Writer, sessions []container.Session) {
 	fmt.Fprintln(w, "Active sessions:")
 	for _, s := range sessions {
@@ -292,7 +291,7 @@ func sessionLine(s container.Session) string {
 }
 
 // cmdUnmanage implements `agentbox unmanage [PATH|--id ID] [--yes]
-// [--delete-home]` (plan 261102-cli-workspace-unit §3.4).
+// [--delete-home]`.
 func cmdUnmanage(args []string, stdout, stderr io.Writer) int {
 	var yes, deleteHome bool
 	path, idArg, err := parseTargetArgs(args, map[string]*bool{"--yes": &yes, "-y": &yes, "--delete-home": &deleteHome})

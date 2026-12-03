@@ -1,6 +1,6 @@
 // Package session runs a managed CLI inside its container via docker exec:
 // env whitelist forwarding, byte-level stdio passthrough, and exit-code
-// handling. See docs/design/03-session-execution.md.
+// handling. See docs/design/session-execution.md.
 package session
 
 import (
@@ -34,12 +34,12 @@ var dockerBin = "docker"
 
 // isTerminal reports whether f is a real terminal. A char-device check is
 // not enough: /dev/null would pass and docker would reject -t
-// (design 03 §1.1). Tests override it.
+// (docs/design/session-execution.md §1.1). Tests override it.
 var isTerminal = func(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
 
 // ProvisionError is a failure to start the session inside the container —
 // a docker client/daemon error or a container that is not running —
-// as opposed to the CLI itself exiting non-zero (design 03 §§3,5).
+// as opposed to the CLI itself exiting non-zero (docs/design/session-execution.md §3; docs/design/session-execution.md §5).
 type ProvisionError struct {
 	Cause string
 }
@@ -56,7 +56,7 @@ func NewExecID() string {
 	return hex.EncodeToString(b[:])
 }
 
-// Exec runs argv inside c with cwd as the working directory (design 03 §1):
+// Exec runs argv inside c with cwd as the working directory (docs/design/session-execution.md §1):
 // stdin/stdout/stderr pass through untouched, whitelisted env vars are
 // forwarded one -e NAME at a time, and the child's exit code is returned
 // unchanged. extraEnv holds Agentbox-generated K=V pairs (e.g. the Codex
@@ -65,11 +65,10 @@ func NewExecID() string {
 // never ran; *ProvisionError distinguishes it from a CLI exit.
 //
 // A TTY is allocated only when the shim's stdin and stdout are both
-// terminals — a user running the CLI from a shell. AionCore always pipes
-// stdio (NDJSON), where a TTY would inject ANSI/line-editing bytes; its
-// argv is unchanged (design 03 §1.1).
+// terminals. A TTY would inject ANSI and line-editing bytes into pipes
+// used by non-TTY callers. Pipe mode preserves their argument layout (docs/design/session-execution.md §1.1).
 //
-// Cancellation (design 03 §4): the session holds an exec-id flock for its
+// Cancellation (docs/design/session-execution.md §4): the session holds an exec-id flock for its
 // whole lifetime — the kernel releases it on any exit, SIGKILL included,
 // which is what the per-container reaper blocks on. On TERM/INT/HUP the
 // shim additionally runs the reverse-kill fast path before exiting.
@@ -115,14 +114,14 @@ func execSession(c container.Info, execID, cwd string, argv, environ []string, w
 	if len(argv) == 0 || argv[0] == "" {
 		return 0, &ProvisionError{Cause: "empty command"}
 	}
-	// Required values are checked before docker runs (design 03 §2.1).
+	// Required values are checked before docker runs (docs/design/session-execution.md §2.1).
 	for _, kv := range extraEnv {
 		if k, v, _ := strings.Cut(kv, "="); v == "" {
 			return 0, &ProvisionError{Cause: "required environment variable " + k + " is empty"}
 		}
 	}
 	// Confirm the container is running so a 125/126/127 from docker exec
-	// can be attributed correctly (design 03 §3).
+	// can be attributed correctly (docs/design/session-execution.md §3).
 	running, err := container.Running(c.ID)
 	if err != nil {
 		return 0, &ProvisionError{Cause: err.Error()}
@@ -133,7 +132,7 @@ func execSession(c container.Info, execID, cwd string, argv, environ []string, w
 
 	// Hold the exec-id flock until the session ends. On a clean exit the
 	// file is removed; on SIGKILL only the kernel release remains, which
-	// is precisely what the reaper needs to observe (design 03 §4).
+	// is precisely what the reaper needs to observe (docs/design/session-execution.md §4).
 	if !held {
 		unlock, e := LockExec(c.RunRW(), execID)
 		if e != nil {
@@ -144,7 +143,7 @@ func execSession(c container.Info, execID, cwd string, argv, environ []string, w
 
 	// Values never enter docker argv, which any local process can read:
 	// argv carries only -e NAME and the docker client resolves each value
-	// from its own environment (design 03 §2.1).
+	// from its own environment (docs/design/session-execution.md §2.1).
 	if report == nil {
 		report = &ExecReport{}
 	}
@@ -168,7 +167,7 @@ func execSession(c container.Info, execID, cwd string, argv, environ []string, w
 		args = append(args, "-e", name)
 	}
 	// The in-container wrapper puts the real CLI in its own process group
-	// and records its PID for the --kill path (design 03 §4).
+	// and records its PID for the --kill path (docs/design/session-execution.md §4).
 	args = append(args, c.ID, container.GuestExecBin, "--")
 	args = append(args, argv...)
 
@@ -178,7 +177,7 @@ func execSession(c container.Info, execID, cwd string, argv, environ []string, w
 	// Under -t the docker client must hold the terminal itself as stdout —
 	// it reads the window size and tracks SIGWINCH there — so stdout is
 	// not sampled and runtime exec failures go unclassified; daemon errors
-	// still arrive on the sampled stderr (design 03 §1.1).
+	// still arrive on the sampled stderr (docs/design/session-execution.md §1.1).
 	var outHead, errHead container.SampleWriter
 	cmd := exec.Command(dockerBin, args...)
 	cmd.Env = clientEnv
@@ -190,7 +189,7 @@ func execSession(c container.Info, execID, cwd string, argv, environ []string, w
 	}
 	cmd.Stderr = io.MultiWriter(os.Stderr, &errHead)
 
-	// Reverse-kill fast path (design 03 §4): on TERM/INT/HUP, ask the
+	// Reverse-kill fast path (docs/design/session-execution.md §4): on TERM/INT/HUP, ask the
 	// in-container wrapper to kill the session's process group, then
 	// drop the local docker client so this process can actually exit.
 	// SIGKILL cannot be caught; the reaper covers it via the released
@@ -243,7 +242,7 @@ func execSession(c container.Info, execID, cwd string, argv, environ []string, w
 		return 0, &ProvisionError{Cause: "docker: " + cause}
 	}
 	// The real CLI exited non-zero: forward the code untouched and leave
-	// its stderr unmodified (design 03 §3).
+	// its stderr unmodified (docs/design/session-execution.md §3).
 	return code, nil
 }
 
@@ -251,7 +250,7 @@ func execSession(c container.Info, execID, cwd string, argv, environ []string, w
 // exact keys plus prefix matches, minus the never-forward list and any
 // loopback proxy (see DroppedLoopbackProxies). Sorted
 // for determinism. Values never reach the log or docker argv
-// (design 03 §2).
+// (docs/design/session-execution.md §2).
 func passthroughEnv(environ []string, wl config.EnvRules) []string {
 	var out []string
 	for _, kv := range environ {
@@ -270,7 +269,7 @@ func passthroughEnv(environ []string, wl config.EnvRules) []string {
 // DroppedLoopbackProxies returns the sorted names of whitelisted proxy
 // variables that passthroughEnv withholds because they point at a
 // loopback address: inside the container that is the container's own
-// loopback, never the host proxy (design 03 §2.2). Names only — the
+// loopback, never the host proxy (docs/design/session-execution.md §2.2). Names only — the
 // values stay out of logs and doctor output.
 func DroppedLoopbackProxies(environ []string, wl config.EnvRules) []string {
 	var names []string
@@ -319,7 +318,7 @@ func loopbackProxy(kv string) bool {
 
 // dockerEnv builds the docker client's environment from base with each
 // forwarded K=V overriding any same-named entry, and returns the sorted,
-// de-duplicated names to pass as bare `-e NAME` (design 03 §2.1). A name
+// de-duplicated names to pass as bare `-e NAME` (docs/design/session-execution.md §2.1). A name
 // absent from forwarded gets no -e, so a stray value in base never
 // reaches the container.
 func dockerEnv(base, forwarded []string) (names, env []string) {

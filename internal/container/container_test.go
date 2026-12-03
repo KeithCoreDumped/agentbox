@@ -134,7 +134,7 @@ func fakeReaper(t *testing.T) *[]string {
 
 // Labels arrive from docker inspect as a real JSON map, so a comma inside
 // a label value — legal in a workspace path — survives intact.
-const inspectJSON = `[{"Id":"abc123def456","Name":"/demo-app-managed-a84d21c7e2f1","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"1","agentbox.workspace":"/Users/alice/src/a,b","agentbox.workspace-id":"a84d21c7e2f1ffff","agentbox.project":"a-b","agentbox.profile":"default"}}}]`
+const inspectJSON = `[{"Id":"abc123def456","Name":"/a-b-managed-27e516e6142d","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"1","agentbox.workspace":"/Users/alice/src/a,b","agentbox.workspace-id":"27e516e6142d12011f7f557e9309828f2b8a7f5e8950c751a8fd2caa5166967c","agentbox.project":"a-b","agentbox.profile":"default"}}}]`
 
 const stubDocker = `#!/bin/sh
 case "$1" in
@@ -147,7 +147,7 @@ func TestFindRejectsOldFormat(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	fakeDocker(t, stubDocker)
 
-	_, err := Find("a84d21c7e2f1ffff")
+	_, err := Find("27e516e6142d12011f7f557e9309828f2b8a7f5e8950c751a8fd2caa5166967c")
 	var old *OldFormatError
 	if !errors.As(err, &old) {
 		t.Fatalf("Find old container = %v, want OldFormatError", err)
@@ -157,8 +157,8 @@ func TestFindRejectsOldFormat(t *testing.T) {
 func TestFindUsesEnvState(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	root := "/Users/alice/src/a,b"
-	id := "a84d21c7e2f1ffff"
-	name := "demo-app-managed-a84d21c7e2f1-g7"
+	id := workspace.ID(root, workspace.DefaultProfile)
+	name := workspace.LegacyContainerName(root, workspace.DefaultProfile) + "-g7"
 	tmpl := ensureInspectTemplate(id, root)
 	script := ensureStub()
 	fakeDocker(t, script)

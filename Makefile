@@ -41,7 +41,7 @@ image: build-exec
 		--build-arg AGENTBOX_EPOCH=$(EPOCH) \
 		-t $(IMAGE) -f image/Dockerfile .
 
-# Install layout per design 01 §1: main binary in ~/.local/bin; `agentbox setup`
+# Install layout per docs/design/shim-and-routing.md §1: main binary in ~/.local/bin; `agentbox setup`
 # confines the claude/codex/grok/agy symlinks to the private shim dir
 # (recursion-guard prerequisite).
 install: build

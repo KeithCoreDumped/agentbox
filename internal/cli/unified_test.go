@@ -102,8 +102,7 @@ func TestUnifiedRetiredCommandsAreRemoved(t *testing.T) {
 	}
 }
 
-// A container removed outside Agentbox: status points at reset (plan
-// 261102-cli-workspace-unit §3.3) and unmanage clears the leftover state.
+// A container removed outside Agentbox: status points at reset and unmanage clears the leftover state.
 func TestExternallyRemovedContainerPointsToReset(t *testing.T) {
 	setupDoctor(t, "2.0.5", "2.0.5", false)
 	file := mustLookPath(t, "docker")

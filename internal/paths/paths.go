@@ -1,6 +1,6 @@
 // Package paths locates Agentbox's host-side state, config, and shim
 // directories. The layout is XDG-style on every platform, including
-// macOS. See docs/design/04-host-state-and-logging.md §1.
+// macOS. See docs/design/host-state-and-logging.md §1.
 package paths
 
 import (
@@ -30,7 +30,7 @@ func ConfigDir() string {
 }
 
 // WorkspacesConfigDir is ConfigDir()/workspaces, the per-workspace grant
-// files (design 02 §15, 04 §1).
+// files (docs/design/grants.md, docs/design/host-state-and-logging.md §1).
 func WorkspacesConfigDir() string {
 	return filepath.Join(ConfigDir(), "workspaces")
 }
@@ -43,31 +43,31 @@ func StateDir() string {
 // ShimDir is the private shim directory ~/.local/lib/agentbox/bin. It is
 // deliberately not under a normal PATH-managed location: confining the
 // claude/codex links here is a recursion-guard prerequisite
-// (docs/design/01-shim-and-routing.md §1).
+// (docs/design/shim-and-routing.md §1).
 func ShimDir() string {
 	return filepath.Join(home(), ".local", "lib", "agentbox", "bin")
 }
 
 // WorkspacesFile is StateDir()/workspaces.json, the managed-workspace
-// registry (design 04 §2).
+// registry (docs/design/host-state-and-logging.md §2).
 func WorkspacesFile() string {
 	return filepath.Join(StateDir(), "workspaces.json")
 }
 
 // LocksDir holds provisioning and maintenance locks, StateDir()/locks
-// (design 02 §9, plan 260927-retain-states).
+// (docs/design/container.md §5).
 func LocksDir() string {
 	return filepath.Join(StateDir(), "locks")
 }
 
 // ProvisionLock is the exclusive flock serializing find/create/start
-// for one workspace (design 02 §9).
+// for one workspace (docs/design/container.md §5).
 func ProvisionLock(workspaceID string) string {
 	return filepath.Join(LocksDir(), workspaceID+".lock")
 }
 
 // MaintainLock is the shared/exclusive flock covering sessions versus
-// upgrade/recreate/rollback (plan 260927-retain-states).
+// upgrade/recreate/rollback.
 func MaintainLock(workspaceID string) string {
 	return filepath.Join(LocksDir(), workspaceID+".maintain.lock")
 }
@@ -83,7 +83,7 @@ func ReleaseManifest() string {
 	return filepath.Join(StateDir(), "release", "manifest.json")
 }
 
-// In-container layout of the host run dir (design 02 §6, 04 §1). These
+// In-container layout of the host run dir (docs/design/container.md §3, docs/design/host-state-and-logging.md §1). These
 // names are the host↔image contract: agentbox-exec is baked into the
 // image and reads GuestExecDir / GuestFilesDir / GuestToolsJSON.
 //
@@ -118,7 +118,7 @@ const (
 )
 
 // RunDir is StateDir()/run/<container>, the run directory layout used by
-// containers created before plan 261102-container-replacement. Only
+// containers with the legacy layout. Only
 // legacy containers (without a run-serial label) still use it.
 func RunDir(container string) string {
 	return filepath.Join(StateDir(), "run", container)
@@ -159,7 +159,7 @@ func RunFilesDir(guestRW string) string {
 	return filepath.Join(guestRW, GuestFilesDirName)
 }
 
-// LogFile is StateDir()/logs/agentbox.jsonl (design 04 §4).
+// LogFile is StateDir()/logs/agentbox.jsonl (docs/design/host-state-and-logging.md §4).
 func LogFile() string {
 	return filepath.Join(StateDir(), "logs", "agentbox.jsonl")
 }
@@ -167,7 +167,7 @@ func LogFile() string {
 // CanonicalDir resolves a directory path to its canonical spelling —
 // symlinks evaluated via the filesystem, then made absolute and clean —
 // so PATH entries can be compared without symlinked aliases slipping
-// through (design 01 §3).
+// through (docs/design/shim-and-routing.md §3).
 func CanonicalDir(dir string) string {
 	if r, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = r

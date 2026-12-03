@@ -241,7 +241,7 @@ func TestVersionProbeIgnoresPresentImage(t *testing.T) {
 	}
 }
 
-// TestVersionProbeImageAbsentFallsBack covers rule 3 of design 01 §8:
+// TestVersionProbeImageAbsentFallsBack covers rule 3 of docs/design/shim-and-routing.md §8:
 // without the image locally the probe falls back to host passthrough.
 func TestVersionProbeImageAbsentFallsBack(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
@@ -438,7 +438,7 @@ func TestManagedRunsInContainer(t *testing.T) {
 		"-w " + canonical,
 		"-e AGENTBOX_EXEC_ID=",
 		// The default full-access approval rides an injected --settings
-		// even with no host settings file (design 02 §8.6).
+		// even with no host settings file (docs/design/agent-config.md §5).
 		"cid123 /usr/local/bin/agentbox-exec -- /opt/agentbox/tools/claude/fixture/bin/claude --settings /run/agentbox/exec/",
 		".claude-settings.json --print hi",
 	} {
@@ -490,7 +490,7 @@ func TestUnreadableWorkspaceStateFailsClosed(t *testing.T) {
 
 // TestManagedCodexBridge: a managed codex session gets the config-bridge
 // overrides ahead of the caller's args and the key via the docker client
-// env, never argv, from either credential source (design 02 §8, 03 §2.1).
+// env, never argv, from either credential source (docs/design/agent-config.md, docs/design/session-execution.md §2.1).
 func TestManagedCodexBridge(t *testing.T) {
 	const key = "sk-bridge-SECRET"
 	for _, tc := range []struct {
@@ -681,7 +681,7 @@ func TestManagedGrokSession(t *testing.T) {
 }
 
 // TestManagedGrokArgWarnings: known-unsupported argv patterns only
-// produce a notice; the invocation still runs unchanged (design 02 §8.5).
+// produce a notice; the invocation still runs unchanged (docs/design/agent-config.md §8).
 func TestManagedGrokArgWarnings(t *testing.T) {
 	for _, tc := range []struct {
 		name, want string
@@ -722,7 +722,7 @@ func TestManagedGrokArgWarnings(t *testing.T) {
 // TestManagedGrokDropsCallerOverlay: caller overlays are not supported in
 // managed sessions. The projection is still installed, the overlay does
 // not reach the container, and the notice names the variable only
-// (design 02 §8.5).
+// (docs/design/agent-config.md §8).
 func TestManagedGrokDropsCallerOverlay(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
 	ws, _, _, _, stubDir := setupManaged(t, &h)
@@ -762,7 +762,7 @@ func TestManagedGrokDropsCallerOverlay(t *testing.T) {
 
 // TestManagedClaudeSettingsProjection: whitelisted host settings become
 // an ephemeral --settings file injected ahead of the caller's argv, and
-// the file is removed when the session ends (design 02 §8.3).
+// the file is removed when the session ends (docs/design/agent-config.md §6).
 func TestManagedClaudeSettingsProjection(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
 	ws, _, _, name, stubDir := setupManaged(t, &h)
@@ -798,7 +798,7 @@ func TestManagedClaudeSettingsProjection(t *testing.T) {
 
 // TestManagedClaudeSettingsCallerWins: a caller-supplied --settings
 // makes Agentbox yield wholesale — no projection file, no injected flag,
-// and a warning naming only the skipped keys (design 02 §8.3).
+// and a warning naming only the skipped keys (docs/design/agent-config.md §6).
 func TestManagedClaudeSettingsCallerWins(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
 	ws, _, _, name, stubDir := setupManaged(t, &h)
@@ -950,7 +950,7 @@ func TestManagedClaudeDeniedKeysFailConfig(t *testing.T) {
 
 // TestManagedAuxFilesDelivered: a [[session.files]] entry is snapshotted
 // into the container run dir with a per-exec manifest; the manifest is
-// removed when the session ends (design 02 §8.4).
+// removed when the session ends (docs/design/agent-config.md §3).
 func TestManagedAuxFilesDelivered(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
 	ws, _, _, name, _ := setupManaged(t, &h)
@@ -1016,7 +1016,7 @@ func auxMarker(t *testing.T, runDir string) string {
 // TestManagedAuxRemoveConfirmed: a host delete is emitted as a manifest
 // remove and its staged marker dropped only after a session reached a
 // matching wrapper; the container probe runs once and is cached
-// (design 02 §8.4).
+// (docs/design/agent-config.md §3).
 func TestManagedAuxRemoveConfirmed(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
 	ws, _, _, name, stubDir := setupManaged(t, &h)
@@ -1048,7 +1048,7 @@ func TestManagedAuxRemoveConfirmed(t *testing.T) {
 
 // TestManagedAuxOldWrapperKeepsMarker: a stale container whose wrapper
 // predates the protocol gets a warning, and a pending remove is kept
-// for a later session instead of being lost (design 02 §8.4).
+// for a later session instead of being lost (docs/design/agent-config.md §3).
 func TestManagedAuxOldWrapperKeepsMarker(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
 	ws, _, id, name, _ := setupManaged(t, &h)
@@ -1078,7 +1078,7 @@ func TestManagedAuxOldWrapperKeepsMarker(t *testing.T) {
 }
 
 // writeGrant writes the workspace grant file the helper process will
-// read under its HOME (design 02 §15.1).
+// read under its HOME (docs/design/grants.md §1).
 func writeGrant(t *testing.T, h *helperEnv, canonical, body string) {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h.home, ".config"))
@@ -1095,7 +1095,7 @@ func writeGrant(t *testing.T, h *helperEnv, canonical, body string) {
 // TestManagedPermissionAsk: permission = "ask" writes no approval
 // default — Claude gets no --settings when nothing else is projected,
 // Codex keeps only the sandbox override, Grok's config has no
-// permission_mode (design 02 §8.6).
+// permission_mode (docs/design/agent-config.md §5).
 func TestManagedPermissionAsk(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
 	ws, canonical, _, _, stubDir := setupManaged(t, &h)
@@ -1146,7 +1146,7 @@ func TestManagedPermissionAsk(t *testing.T) {
 
 // TestManagedPermissionInvalidFails: an invalid permission is a Decode
 // error, so even an existing container's session fails with 95 before
-// docker exec (design 02 §15.4).
+// docker exec (docs/design/grants.md §5).
 func TestManagedPermissionInvalidFails(t *testing.T) {
 	h := setupHelper(t, fakeCLI)
 	ws, canonical, _, _, stubDir := setupManaged(t, &h)

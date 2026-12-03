@@ -1,6 +1,6 @@
 // Package flatten rewrites a `docker save` archive of a committed
 // workspace container so the image is its base plus exactly one layer
-// (plan 261102-container-replacement §3).
+// (docs/design/upgrade-and-migration.md §7.1).
 //
 // The archive is read once as a stream. Base layer blobs whose names are
 // one of the known base diff IDs are only walked for their tar headers;

@@ -3,7 +3,7 @@
 发布版 CLI 支持 Linux 与 macOS，amd64 与 arm64。安装或更新：
 
 ```sh
-curl -fsSL https://github.com/KeithCoreDumped/agentbox-releases/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/KeithCoreDumped/agentbox/releases/latest/download/install.sh | sh
 ```
 
 安装脚本下载 `agentbox_<os>_<arch>.tar.gz` 与同一版本的 `SHA256SUMS`，校验 SHA-256 后安装二进制，最后运行 `agentbox setup`。`setup` 在 shim 目录建立 `claude`、`codex`、`grok`、`agy` 等链接，并在首次安装时生成注释形式的全局配置模板；再次安装不会覆盖已编辑的配置。
@@ -20,7 +20,7 @@ curl -fsSL https://github.com/KeithCoreDumped/agentbox-releases/releases/latest/
 通过管道运行时，选项写在 `sh -s --` 之后，例如：
 
 ```sh
-curl -fsSL https://github.com/KeithCoreDumped/agentbox-releases/releases/latest/download/install.sh | sh -s -- --version vX.Y.Z
+curl -fsSL https://github.com/KeithCoreDumped/agentbox/releases/latest/download/install.sh | sh -s -- --version vX.Y.Z
 ```
 
 ## 代理
@@ -28,7 +28,7 @@ curl -fsSL https://github.com/KeithCoreDumped/agentbox-releases/releases/latest/
 不带 `--proxy` 时，curl 使用 `https_proxy`、`all_proxy`、`no_proxy` 等环境变量。也可以显式指定，下载脚本本身与脚本内的下载都需要代理：
 
 ```sh
-curl -fsSL -x http://127.0.0.1:7890 https://github.com/KeithCoreDumped/agentbox-releases/releases/latest/download/install.sh | sh -s -- --proxy http://127.0.0.1:7890
+curl -fsSL -x http://127.0.0.1:7890 https://github.com/KeithCoreDumped/agentbox/releases/latest/download/install.sh | sh -s -- --proxy http://127.0.0.1:7890
 ```
 
 ## 离线安装

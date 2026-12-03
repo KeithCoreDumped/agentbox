@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// Rejected host sources for [[mount]] (design 02 §15.2). Devices use a
+// Rejected host sources for [[mount]] (docs/design/grants.md §2). Devices use a
 // separate rule set and may live under /dev.
 var (
 	rejectedExact    = []string{"/"}

@@ -17,7 +17,7 @@ import (
 )
 
 // SnapshotTagRepo is the repository of per-workspace snapshot tags
-// (`agentbox-snapshot:<id12>`, plan 261102-container-replacement §3).
+// (`agentbox-snapshot:<id12>`, docs/design/upgrade-and-migration.md §7.1).
 const SnapshotTagRepo = "agentbox-snapshot"
 
 // SnapshotImage is one snapshot image owned by a workspace.
@@ -62,7 +62,7 @@ func displayNameOrID(s string) string {
 
 // WorkspaceResources is everything Agentbox created for one workspace
 // apart from the registry entry, grant file and HOME, which callers
-// handle (plan 261102-cli-workspace-unit §3.4).
+// handle.
 type WorkspaceResources struct {
 	ID         string
 	Containers []Info

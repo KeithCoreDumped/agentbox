@@ -1,140 +1,163 @@
 #!/usr/bin/env bash
-# Checks the public user docs (default docs/user/) before they are synced to
-# KeithCoreDumped/agentbox-releases:
-#   * every relative markdown link/image target exists and stays inside the
-#     docs dir (http/https/mailto and pure #anchors are skipped; absolute
-#     paths and other schemes are rejected);
-#   * no internal strings (FORBIDDEN below) appear anywhere in the dir;
-#   * CHANGELOG.md exists and every "## " heading is vE.R.P or
-#     vE.R.P-(alpha|beta|rc).N, without duplicates.
-# With --allow-unreleased, the first section may be "## 未发布".
-# Usage: scripts/check-user-docs.sh [--allow-unreleased] [dir]
-# Runs on bash 3.2 (macOS) and GNU userland (ubuntu-latest).
-set -u
+# Check public Markdown, local link targets, and root CHANGELOG headings.
+# Usage: scripts/check-user-docs.sh [--allow-unreleased]
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+exec python3 - "$root" "$@" <<'PY'
+import argparse
+from functools import lru_cache
+from pathlib import Path
+import re
+import sys
+from urllib.parse import unquote, urlsplit
 
-# Internal strings that must never reach the public repository.
-FORBIDDEN=(
-  docs/plans
-  docs/validation
-  docs/design
-  RELEASES_TOKEN
+parser = argparse.ArgumentParser(prog="check-user-docs.sh")
+parser.add_argument("root", type=Path, help=argparse.SUPPRESS)
+parser.add_argument("--allow-unreleased", action="store_true")
+args = parser.parse_args()
+root = args.root
+design = root / "docs/design"
+private_docs = re.compile(r"\bdocs/(?:plans|validation)\b")
+date = re.compile(
+    r"(?<!\d)(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{4}年\s*\d{1,2}月(?:\s*\d{1,2}[日号])?"
+    r"|20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])"
+    r"|(?:\d{1,2}\s+)?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?"
+    r"|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+    r"\.?\s+(?:\d{1,2},?\s+)?\d{4})(?!\d)",
+    re.IGNORECASE,
 )
+fence = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+inline_code = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
+destination = r"<([^>]+)>|((?:[^\s()]|\([^()\n]*\))*)"
+inline_link = re.compile(r"\]\(\s*(?:" + destination + r")")
+reference = re.compile(r"^\s*\[[^]]+\]:\s*(?:" + destination + r")")
+heading = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
+version = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+)?")
+errors = []
 
-allow_unreleased=false
-if [ "${1:-}" = "--allow-unreleased" ]; then
-  allow_unreleased=true
-  shift
-fi
-dir="${1:-docs/user}"
-[ "$dir" = / ] || dir="${dir%/}"
-if [ ! -d "$dir" ]; then
-  echo "check-user-docs: $dir is not a directory" >&2
-  exit 2
-fi
-root=$(cd "$dir" && pwd -P)
-errors=0
 
-fail() {
-  echo "check-user-docs: $*" >&2
-  errors=$((errors + 1))
-}
+def fail(path, number, message):
+    location = str(path.relative_to(root))
+    if number:
+        location += f":{number}"
+    errors.append(f"{location}: {message}")
 
-# Prints "LINE<TAB>TARGET" for every inline link/image target in a markdown
-# file, skipping fenced code blocks and inline code spans. Also covers
-# reference definitions ("[id]: target").
-extract_links() {
-  awk '
-    /^[ \t]*(```|~~~)/ { fence = !fence; next }
-    fence { next }
-    {
-      line = $0
-      gsub(/`[^`]*`/, "", line)
-      if (match(line, /^[ \t]*\[[^]]+\]:[ \t]*[^ \t]+/)) {
-        t = line
-        sub(/^[ \t]*\[[^]]+\]:[ \t]*/, "", t)
-        sub(/[ \t].*$/, "", t)
-        print NR "\t" t
-        next
-      }
-      while (match(line, /\]\([^)]*\)/)) {
-        t = substr(line, RSTART + 2, RLENGTH - 3)
-        line = substr(line, RSTART + RLENGTH)
-        sub(/^[ \t]+/, "", t)
-        if (t ~ /^</) { sub(/^</, "", t); sub(/>.*$/, "", t) }
-        else sub(/[ \t].*$/, "", t)
-        print NR "\t" t
-      }
-    }
-  ' "$1"
-}
 
-# Prints the physical absolute path of an existing file or directory.
-physical() {
-  if [ -d "$1" ]; then
-    (cd "$1" && pwd -P)
-  else
-    printf '%s/%s\n' "$(cd "$(dirname "$1")" && pwd -P)" "$(basename "$1")"
-  fi
-}
+@lru_cache(maxsize=None)
+def source(path):
+    return path.read_text(encoding="utf-8").splitlines()
 
-# 1. Links.
-while IFS= read -r -d '' md; do
-  rel="${md#"$dir"/}"
-  base=$(dirname "$md")
-  while IFS="$(printf '\t')" read -r lineno target; do
-    case "$target" in
-      '' | '#'*) continue ;;
-      http://* | https://* | mailto:*) continue ;;
-      /*) fail "$rel:$lineno: absolute link $target (use a relative link)"; continue ;;
-    esac
-    if printf '%s' "$target" | grep -Eq '^[A-Za-z][A-Za-z0-9+.-]*:'; then
-      fail "$rel:$lineno: unsupported link scheme in $target"
-      continue
-    fi
-    path="${target%%#*}"
-    path="${path%%\?*}"
-    [ -n "$path" ] || continue
-    if [ ! -e "$base/$path" ]; then
-      fail "$rel:$lineno: broken link $target"
-      continue
-    fi
-    abs=$(physical "$base/$path")
-    case "$abs/" in
-      "$root"/*) ;;
-      *) fail "$rel:$lineno: link $target leaves $dir" ;;
-    esac
-  done < <(extract_links "$md")
-done < <(find "$dir" -type f -name '*.md' -print0)
 
-# 2. Forbidden internal strings, in every file including dotfiles.
-for s in "${FORBIDDEN[@]}"; do
-  while IFS= read -r hit; do
-    fail "forbidden string \"$s\" at ${hit#"$dir"/}"
-  done < <(grep -rnIF -- "$s" "$dir" | cut -d: -f1-2)
-done
+def markdown_lines(path):
+    delimiter = None
+    for number, line in enumerate(source(path), 1):
+        match = fence.match(line)
+        if delimiter:
+            if match and match[1].startswith(delimiter) and not match[2].strip():
+                delimiter = None
+        elif match:
+            delimiter = match[1]
+        else:
+            yield number, line
 
-# 3. CHANGELOG headings.
-changelog="$dir/CHANGELOG.md"
-if [ ! -f "$changelog" ]; then
-  fail "missing CHANGELOG.md"
-else
-  while IFS="$(printf '\t')" read -r lineno heading; do
-    if [ "$allow_unreleased" = true ] && [ "$heading" = "## 未发布" ]; then
-      allow_unreleased=false
-      continue
-    fi
-    allow_unreleased=false
-    if ! printf '%s\n' "$heading" | grep -Eq '^## v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$'; then
-      fail "CHANGELOG.md:$lineno: heading \"$heading\" is not \"## vE.R.P\" or \"## vE.R.P-(alpha|beta|rc).N\""
-    fi
-  done < <(awk '/^[ \t]*(```|~~~)/ { f = !f; next } !f && /^## / { print NR "\t" $0 }' "$changelog")
-  while IFS= read -r dup; do
-    fail "CHANGELOG.md: duplicate heading \"$dup\""
-  done < <(awk '/^[ \t]*(```|~~~)/ { f = !f; next } !f && /^## / { print }' "$changelog" | sort | uniq -d)
-fi
 
-if [ "$errors" -gt 0 ]; then
-  echo "check-user-docs: $errors problem(s) in $dir" >&2
-  exit 1
-fi
-echo "check-user-docs: $dir ok"
+@lru_cache(maxsize=None)
+def anchors(path):
+    names = set()
+    for _, line in markdown_lines(path):
+        match = heading.match(line)
+        if match:
+            base = re.sub(r"[^\w -]", "", match[2].strip().lower()).replace(" ", "-")
+            name = base
+            n = 0
+            while name in names:
+                n += 1
+                name = f"{base}-{n}"
+            names.add(name)
+        names.update(re.findall(r"""<a\b[^>]*\b(?:id|name)=["']([^"']+)["']""", line))
+    return names
+
+
+def check_link(path, number, target):
+    try:
+        url = urlsplit(target)
+    except ValueError:
+        fail(path, number, f"invalid link {target}")
+        return
+    if url.scheme in {"https", "http", "mailto"}:
+        return
+    if url.scheme or url.netloc or url.path.startswith("/"):
+        fail(path, number, f"expected a relative link: {target}")
+        return
+
+    try:
+        target_path = (path.parent / unquote(url.path)).resolve() if url.path else path.resolve()
+        rel = target_path.relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        fail(path, number, f"link leaves the repository or cannot be resolved: {target}")
+        return
+    if private_docs.match(rel.as_posix()):
+        fail(path, number, f"link points to local-only documentation: {target}")
+    elif not target_path.exists():
+        fail(path, number, f"broken link: {target}")
+    elif url.fragment and target_path.suffix.lower() == ".md":
+        if unquote(url.fragment) not in anchors(target_path):
+            fail(path, number, f"missing heading or anchor: {target}")
+
+
+root_docs = (*sorted(root.glob("*.md")), root / "LICENSE")
+files = [path for path in root_docs if path.name not in {"AGENTS.md", "CLAUDE.md"}]
+for folder in (root / "docs/user", design):
+    if not folder.is_dir():
+        fail(folder, None, "missing documentation directory")
+    files.extend(sorted(folder.rglob("*.md")))
+
+for path in files:
+    if not path.is_file():
+        fail(path, None, "missing document")
+        continue
+    try:
+        path.resolve().relative_to(root)
+    except (OSError, RuntimeError, ValueError):
+        fail(path, None, "document resolves outside the repository")
+        continue
+    for number, line in enumerate(source(path), 1):
+        if private_docs.search(line):
+            fail(path, number, "reference to local-only documentation")
+        if path.is_relative_to(design) and date.search(line):
+            fail(path, number, "date in a design document")
+    if path.suffix.lower() != ".md":
+        continue
+    for number, line in markdown_lines(path):
+        line = inline_code.sub("", line)
+        ref = reference.match(line)
+        for match in (ref,) if ref else inline_link.finditer(line):
+            check_link(path, number, match[1] if match[1] is not None else match[2])
+
+changelog = root / "CHANGELOG.md"
+if not changelog.is_file():
+    fail(changelog, None, "missing CHANGELOG.md")
+else:
+    versions = set()
+    for number, line in markdown_lines(changelog):
+        match = heading.match(line)
+        if not match or match[1] != "##":
+            continue
+        label = match[2]
+        valid = version.fullmatch(label)
+        if not versions and args.allow_unreleased and label == "未发布":
+            valid = True
+        if not valid:
+            fail(changelog, number, f"invalid version heading: {label}")
+        if label in versions:
+            fail(changelog, number, f"duplicate heading: {label}")
+        versions.add(label)
+    if not versions:
+        fail(changelog, None, "missing version headings")
+
+for error in errors:
+    print(f"check-user-docs: {error}", file=sys.stderr)
+if errors:
+    raise SystemExit(1)
+print("check-user-docs: ok")
+PY

@@ -1,5 +1,5 @@
 // Package auxfiles delivers auxiliary config files into managed
-// sessions (design 02 §8.4): the host snapshots each configured file
+// sessions (docs/design/agent-config.md §3): the host snapshots each configured file
 // into run/<container>/files/snapshots/<exec-id>/ before docker exec. A
 // per-exec manifest names the guest paths; agentbox-exec installs them
 // into $HOME.

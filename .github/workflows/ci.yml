@@ -18,8 +18,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check user docs
-        run: scripts/check-user-docs.sh --allow-unreleased docs/user
+      - name: Check public docs
+        run: scripts/check-user-docs.sh --allow-unreleased
+
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Scan checked-out history for secrets
+        run: |
+          GOBIN="$RUNNER_TEMP" go install github.com/zricethezav/gitleaks/v8@v8.30.0
+          "$RUNNER_TEMP/gitleaks" git --redact=100 --log-opts=HEAD .
 
   unit:
     strategy:

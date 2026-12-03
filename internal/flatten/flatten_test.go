@@ -401,8 +401,8 @@ func TestFlattenErrors(t *testing.T) {
 func TestNormalizeRef(t *testing.T) {
 	for in, want := range map[string]string{
 		"agentbox-snapshot:abc": "docker.io/library/agentbox-snapshot:abc",
-		"user/x:1":               "docker.io/user/x:1",
-		"ghcr.io/user/x:1":       "ghcr.io/user/x:1",
+		"user/x:1":              "docker.io/user/x:1",
+		"ghcr.io/user/x:1":      "ghcr.io/user/x:1",
 		"localhost/x:1":         "localhost/x:1",
 		"localhost:5000/x:1":    "localhost:5000/x:1",
 	} {

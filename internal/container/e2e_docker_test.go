@@ -1,7 +1,6 @@
 //go:build agentbox_e2e_volume && (darwin || linux)
 
-// Docker end-to-end tests for container replacement (plan
-// 261102-container-replacement §6). They need a local Docker daemon and a
+// Docker end-to-end tests for container replacement. They need a local Docker daemon and a
 // local base image, never pull, and only touch resources they create:
 // containers and images named abx-replace-test-*, the isolated HOME volume
 // agentbox-e2e-homes-v1 (the agentbox_e2e_volume build tag), and XDG
@@ -10,8 +9,8 @@
 //	ABX_E2E=1 go test -tags agentbox_e2e_volume -run TestE2E -v ./internal/container/
 //
 // ABX_E2E_IMAGE must name a locally available base image. For the state
-// migration test, ABX_E2E_OLD_CLI names an Agentbox binary from before
-// plan 261102, built with the same isolated volume name. ABX_E2E_OLD_IMAGE
+// migration test, ABX_E2E_OLD_CLI names a binary that uses the legacy
+// container layout and the same isolated volume name. ABX_E2E_OLD_IMAGE
 // names a locally available image compatible with that binary.
 package container
 
@@ -254,8 +253,7 @@ func (e *e2eEnv) requireBasePlusOne(image string, base []string) {
 	}
 }
 
-// The three modification rounds of the prototype (validation 261102
-// §1) plus sparse files, device nodes, long paths, non-UTF-8 names and a
+// Three rounds of workspace changes plus sparse files, device nodes, long paths, non-UTF-8 names and a
 // base whose own top layer has whiteouts and an opaque directory.
 const roundBase = `
 import os, shutil
@@ -831,13 +829,13 @@ func localReleaseManifest(image string) (*release.Manifest, error) {
 	return release.Parse(data)
 }
 
-// State written by the CLI before this plan: three generations with a
-// snapshot chain, legacy names and run directories, and an unfinished
-// rollback journal. One upgrade migrates it (§5).
+// State from a CLI using the legacy container layout: three generations
+// with a snapshot chain, legacy names and run directories, and an unfinished
+// rollback journal. One upgrade migrates it (docs/design/upgrade-and-migration.md §9).
 func TestE2ELegacyStateMigration(t *testing.T) {
 	old := os.Getenv("ABX_E2E_OLD_CLI")
 	if old == "" {
-		t.Skip("set ABX_E2E_OLD_CLI to an Agentbox binary from before plan 261102 built with the isolated volume name")
+		t.Skip("set ABX_E2E_OLD_CLI to an Agentbox binary with the legacy container layout built with the isolated volume name")
 	}
 	e := e2eSetup(t)
 	oldImage := os.Getenv("ABX_E2E_OLD_IMAGE")
@@ -1143,7 +1141,7 @@ for d, dirs, files in os.walk('/tmp'):
         print(' '.join(rec))
 `
 
-// Plan 261129-host-input-trust §2.8: Docker cannot start a stopped
+// Docker cannot start a stopped
 // container whose bind source is gone, so grant apply dropping that source
 // keeps /tmp in the commit; the new container has the same /tmp.
 func TestE2EMissingBindSourceKeepsTmpInCommit(t *testing.T) {
@@ -1221,7 +1219,7 @@ os.mkfifo('/tmp/saved/fifo')
 	}
 }
 
-// Plan 261129-host-input-trust acceptance 24: dropping a missing bind source
+// Dropping a missing bind source
 // and adding a new mount in one grant apply succeeds; the content check
 // cannot start the old container and lists the new mount as not checked.
 func TestE2EMissingBindSourceAddsMount(t *testing.T) {

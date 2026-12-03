@@ -41,7 +41,7 @@ import (
 // Exit codes. 90–99 are reserved for agentbox errors so they can be told
 // apart from CLI exit codes; 126/127 follow shell convention, and a user
 // interrupt (Ctrl-C during a tool download) is not an error and returns
-// 128+SIGINT = 130 like an interrupted shell command (design 03 §3).
+// 128+SIGINT = 130 like an interrupted shell command (docs/design/session-execution.md §3).
 const (
 	exitNotImplemented = 90
 	exitRecursion      = 91
@@ -53,7 +53,7 @@ const (
 	exitNotFound       = 127
 	exitInterrupted    = 130
 
-	// maxShimDepth bounds nested shim invocations (design 01 §4).
+	// maxShimDepth bounds nested shim invocations (docs/design/shim-and-routing.md §4).
 	maxShimDepth = 3
 )
 
@@ -138,8 +138,8 @@ func Run(role Role, argv []string) int {
 	return passthrough(name, argv, decision, cwd, "")
 }
 
-// managed runs the CLI inside the workspace's container (design 02 §9,
-// 03 §1): provision under the per-workspace flock, then docker exec the
+// managed runs the CLI inside the workspace's container (docs/design/container.md §5,
+// docs/design/session-execution.md §1): provision under the per-workspace flock, then docker exec the
 // real CLI by its absolute in-container path. Failures never fall back
 // to the host CLI — that would run outside the sandbox the user asked
 // for.
@@ -169,7 +169,7 @@ func managed(name string, argv []string, d routing.Decision, cwd, root, profile 
 	input := container.HostInput()
 
 	// The approval default is read on every exec, before the bridges
-	// that write it (design 02 §8.6). Only the Decode step counts here:
+	// that write it (docs/design/agent-config.md §5). Only the Decode step counts here:
 	// unusable mount sources surface later as a grant-error notice.
 	permission, permissionSource, err := grants.LoadPermission(root, profile)
 	if err != nil {
@@ -181,9 +181,9 @@ func managed(name string, argv []string, d routing.Decision, cwd, root, profile 
 
 	// Codex/Grok need their config bridges resolved before anything
 	// starts, so a missing key or unsupported host config fails with an
-	// actionable message instead of a half-configured session (design 02
-	// §§8, 8.5). Grok credentials are not bridged: they ride the env
-	// passthrough like Claude's.
+	// actionable message before the session starts
+	// (docs/design/agent-config.md §§7–8). Grok credentials use environment
+	// forwarding like Claude's.
 	var bridgeArgs, extraEnv, configWarnings []string
 	var codexEndpoint string
 	var credSource codexbridge.Source
@@ -203,7 +203,7 @@ func managed(name string, argv []string, d routing.Decision, cwd, root, profile 
 		codexEndpoint = b.Endpoint
 		credSource = b.Source
 		// Overrides the caller's AGENTBOX_CODEX_API_KEY by name; that one
-		// was only an input to source resolution (design 02 §8.2).
+		// was only an input to source resolution (docs/design/agent-config.md §7.2).
 		extraEnv = []string{codexbridge.APIKeyEnv + "=" + b.APIKey}
 	}
 	if name == "grok" {
@@ -359,7 +359,7 @@ func managed(name string, argv []string, d routing.Decision, cwd, root, profile 
 	// -w must use the canonical cwd: only canonical paths exist inside
 	// the container (the workspace is mounted at its canonical path), so
 	// a symlinked spelling like /var/... instead of /private/var/...
-	// would fail chdir (design 02 §1).
+	// would fail chdir (docs/design/workspace.md §1).
 	execCwd := cwd
 	if canonical, err := workspace.Canonicalize(cwd); err == nil {
 		execCwd = canonical
@@ -416,7 +416,7 @@ func managed(name string, argv []string, d routing.Decision, cwd, root, profile 
 
 	// exec/ and files/ staging goes only through a handle confined to the
 	// container-writable run directory: the container may have replaced
-	// any entry there with a link (design 02 §10). Planted entries are
+	// any entry there with a link (docs/design/container.md §3). Planted entries are
 	// repaired in place; what cannot be repaired fails provisioning.
 	runDir, err := rundir.Open(c.RunRW())
 	if err == nil {
@@ -440,7 +440,7 @@ func managed(name string, argv []string, d routing.Decision, cwd, root, profile 
 	}
 
 	// Per-exec files under the run dir; removed when the session ends,
-	// or by the reaper if this shim dies first (design 03 §4).
+	// or by the reaper if this shim dies first (docs/design/session-execution.md §4).
 	var cleanup []string
 	defer func() {
 		for _, rel := range cleanup {
@@ -449,7 +449,7 @@ func managed(name string, argv []string, d routing.Decision, cwd, root, profile 
 	}()
 
 	// Auxiliary config files: snapshot on the host, manifest for the
-	// in-container installer (design 02 §8.4).
+	// in-container installer (docs/design/agent-config.md §3).
 	var install, remove []string
 	var optionalMissing []string
 	requiredAux := false
@@ -611,7 +611,7 @@ func managed(name string, argv []string, d routing.Decision, cwd, root, profile 
 	// The Claude settings projection becomes an ephemeral --settings
 	// file ahead of the caller's argv — unless the caller passed their
 	// own --settings, in which case Agentbox yields wholesale and warns
-	// with the skipped key names (never values) (design 02 §8.3).
+	// with the skipped key names (never values) (docs/design/agent-config.md §6).
 	var injectArgs []string
 	if len(claudeProj) > 0 {
 		rel, err := claudebridge.WriteFile(runDir, execID, claudeProj)
@@ -652,7 +652,7 @@ func managed(name string, argv []string, d routing.Decision, cwd, root, profile 
 	}
 
 	// Bridge overrides precede the caller's args so an explicit -c or
-	// --model from the caller still wins (design 02 §8.1).
+	// --model from the caller still wins (docs/design/agent-config.md §7.1).
 	cliArgv := append([]string{tool.Guest(name)}, bridgeArgs...)
 	cliArgv = append(cliArgv, injectArgs...)
 	userArgs := argv[1:]
@@ -716,7 +716,7 @@ func unavailableHint(name string, e tools.Entry) string {
 const uvHostMissingPrefix = "uv-host-missing: "
 
 // auxSkippedPrefix marks an optional auxiliary file that exists but was
-// skipped (design 02 §8.4). The auxfiles text names only the declared host
+// skipped (docs/design/agent-config.md §3). The auxfiles text names only the declared host
 // path and the reason, never a resolved link target or file content.
 const auxSkippedPrefix = "aux-file-skipped: "
 
@@ -844,7 +844,7 @@ func codexConfigScopes(defaults, args []string) []string {
 
 // codexBridge loads the Codex config bridge from the host environment
 // and refuses caller overrides that would undo the key's shell-env
-// exclusion (design 02 §8.2).
+// exclusion (docs/design/agent-config.md §7.2).
 func codexBridge(args []string, cfg config.Config, fullAccess bool, input ...*hostinput.Reader) (*codexbridge.Bridge, error) {
 	if err := codexbridge.CheckUserArgs(args); err != nil {
 		return nil, err
@@ -853,7 +853,7 @@ func codexBridge(args []string, cfg config.Config, fullAccess bool, input ...*ho
 }
 
 // sessionLog is the managed-session record assembled across the
-// provisioning path (design 04 §4).
+// provisioning path (docs/design/host-state-and-logging.md §4).
 type sessionLog struct {
 	name, cwd, root, profile, execID string
 	argv                             []string
@@ -924,7 +924,7 @@ func shimDepth() int {
 	return n
 }
 
-// passthrough resolves the real host CLI and execs it, per design 01 §3.
+// passthrough resolves the real host CLI and execs it, per docs/design/shim-and-routing.md §3.
 func passthrough(name string, argv []string, d routing.Decision, cwd, configError string) int {
 	self, _ := os.Executable()
 	dirs := sanitizePath(os.Getenv("PATH"), paths.ShimDir())
@@ -932,7 +932,7 @@ func passthrough(name string, argv []string, d routing.Decision, cwd, configErro
 	if real == "" {
 		record(name, argv, cwd, "passthrough", routing.ModeHost.String(), string(d.Reason), d.Workspace, "cli")
 		// Behave like the shell's command-not-found: bare message, no
-		// Agentbox prefix, exit 127 (design 01 §3).
+		// Agentbox prefix, exit 127 (docs/design/shim-and-routing.md §3).
 		fmt.Fprintf(os.Stderr, "%s: command not found\n", name)
 		return exitNotFound
 	}
@@ -952,7 +952,7 @@ func passthrough(name string, argv []string, d routing.Decision, cwd, configErro
 
 // record writes one invocation record to the execution log. For host
 // passthrough this is the single "start" record allowed, since after
-// exec there is no process left to log the exit (design 01 §3). Logging
+// exec there is no process left to log the exit (docs/design/shim-and-routing.md §3). Logging
 // failures are ignored by design — they must never break a CLI call.
 func record(name string, argv []string, cwd, event, mode, reason, ws, errCategory string) {
 	recordError(name, argv, cwd, event, mode, reason, ws, errCategory, "")
@@ -980,7 +980,7 @@ func recordError(name string, argv []string, cwd, event, mode, reason, ws, errCa
 
 // firstNonFlagArg returns the first argv element that is not a flag
 // ("" when argv is all flags), matching the whitelist rule of
-// design 01 §6.
+// docs/design/shim-and-routing.md §6.
 func firstNonFlagArg(args []string) string {
 	for _, a := range args {
 		if !strings.HasPrefix(a, "-") {
@@ -992,7 +992,7 @@ func firstNonFlagArg(args []string) string {
 
 // sanitizePath drops the private shim directory from a PATH list,
 // comparing canonical paths so symlinked spellings cannot smuggle it
-// back in (design 01 §3).
+// back in (docs/design/shim-and-routing.md §3).
 func sanitizePath(pathEnv, shimDir string) []string {
 	canonShim := paths.CanonicalDir(shimDir)
 	var out []string
@@ -1007,7 +1007,7 @@ func sanitizePath(pathEnv, shimDir string) []string {
 
 // ResolveHostCLI resolves the real host binary for name on pathEnv with
 // the private shim dir removed, skipping the agentbox binary itself.
-// Exported for `agentbox doctor` (design 04 §3).
+// Exported for `agentbox doctor` (docs/design/host-state-and-logging.md §3.2).
 func ResolveHostCLI(name, pathEnv string) string {
 	self, _ := os.Executable()
 	return resolveCLI(name, sanitizePath(pathEnv, paths.ShimDir()), self)
@@ -1015,7 +1015,7 @@ func ResolveHostCLI(name, pathEnv string) string {
 
 // resolveCLI returns the first executable candidate named `name` in dirs
 // that is not the same file as the agentbox binary itself (os.SameFile
-// also catches hardlinks and symlink chains — design 01 §4). PATH is
+// also catches hardlinks and symlink chains — docs/design/shim-and-routing.md §4). PATH is
 // re-parsed on every invocation; no path is cached.
 func resolveCLI(name string, dirs []string, self string) string {
 	selfFI, err := os.Stat(self)
@@ -1040,7 +1040,7 @@ func resolveCLI(name string, dirs []string, self string) string {
 // with the sanitized list, AGENTBOX_MODE removed so an override cannot
 // leak into the session, and AGENTBOX_SHIM_DEPTH replaced with the
 // incremented counter (never duplicated) so a nested shim still dies at
-// the limit (design 01 §4).
+// the limit (docs/design/shim-and-routing.md §4).
 func childEnv(env []string, path string, depth int) []string {
 	out := make([]string, 0, len(env)+2)
 	seenPath := false

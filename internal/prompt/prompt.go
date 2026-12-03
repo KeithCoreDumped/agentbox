@@ -1,5 +1,5 @@
 // Package prompt implements the interaction conventions shared by every
-// destructive or optional step (plan 261102-cli-workspace-unit §4):
+// destructive or optional step:
 // English questions ending in "[y/N]", default N, answers read from the
 // controlling terminal, and exit code 2 when there is no terminal and
 // the caller did not pass --yes.
@@ -125,7 +125,7 @@ const (
 	NoTTY
 )
 
-// Confirm applies the §4 rules: yes proceeds without asking; with a
+// Confirm proceeds without asking when yes is set. With a
 // terminal the question is asked; without one the actions are listed via
 // Refuse. Questions and listings go to w (stderr: stdout stays for the
 // command's own output).

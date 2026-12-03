@@ -15,7 +15,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/replay"
 )
 
-// Cross-epoch replay (plan 261102-cross-epoch-replay): the upgrade
+// Cross-epoch replay (docs/design/upgrade-and-migration.md §8): the upgrade
 // collects the old container's system changes, confirms them, creates the
 // new container, replays them into it and removes the old container when
 // the replay reports no failures or the user accepts the failures in a

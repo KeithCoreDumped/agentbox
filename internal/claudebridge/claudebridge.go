@@ -1,6 +1,6 @@
 // Package claudebridge projects a whitelist of keys from the host Claude
 // settings.json into each managed session as an ephemeral --settings
-// file under the container's /run/agentbox mount (design 02 §8.3).
+// file under the container's /run/agentbox mount (docs/design/agent-config.md §6).
 // Credentials and hook/permission configuration never travel this path:
 // they sit in a hard-deny table that beats the whitelist.
 package claudebridge
@@ -31,7 +31,7 @@ func DeniedKey(key string) bool { return reserved.Claude(key) }
 // SettingsPath resolves the host settings file: $CLAUDE_CONFIG_DIR/
 // settings.json, else ~/.claude/settings.json. CLAUDE_CONFIG_DIR is read
 // here on the host only — it is never forwarded into the container
-// (design 03 §2).
+// (docs/design/session-execution.md §2).
 func SettingsPath(getenv func(string) string) string {
 	if v := getenv("CLAUDE_CONFIG_DIR"); v != "" {
 		return filepath.Join(v, "settings.json")
@@ -44,7 +44,7 @@ func SettingsPath(getenv func(string) string) string {
 // --settings (space-separated or = form), scanning only up to a `--`
 // separator. When it does, Agentbox does not inject its projection at
 // all: relying on undocumented double---settings semantics or rewriting
-// caller argv is worse than yielding wholesale (design 02 §8.3).
+// caller argv is worse than yielding wholesale (docs/design/agent-config.md §6).
 func CallerSettings(args []string) bool {
 	for _, a := range args {
 		if a == "--" {
@@ -135,7 +135,7 @@ func jsonPosition(data []byte, offset int64) (int, int) {
 
 // checkStatusLine rejects a statusLine whose command's first token names
 // a host path (containing /, ~ or $): it could never resolve inside the
-// container (design 02 §8.3). Other shapes pass through — Claude
+// container (docs/design/agent-config.md §6). Other shapes pass through — Claude
 // validates them itself.
 func checkStatusLine(v any) string {
 	m, ok := v.(map[string]any)
@@ -165,10 +165,10 @@ func KeyNames(projection map[string]any) []string {
 }
 
 // ApplyPermission adds the Agentbox approval default to a projection
-// (design 02 §8.6). With full access, Claude starts in bypassPermissions
+// (docs/design/agent-config.md §5). With full access, Claude starts in bypassPermissions
 // — --settings is flag-level, so unlike project settings it may set
-// that mode — and the first-bypass confirmation dialog, which nobody
-// can answer under a pipe or AionUI, is pre-accepted. The dialog key is
+// that mode — and the first-bypass confirmation dialog is pre-accepted
+// so non-TTY callers can continue. The dialog key is
 // top-level, not under permissions. Only permissions.defaultMode is
 // written so user/project allow and deny rules survive the deep merge;
 // --permission-mode and Shift+Tab still override it.
@@ -183,7 +183,7 @@ func ApplyPermission(projection map[string]any, fullAccess bool) {
 // RmWaiverEnv is Claude Code's variable (v2.1.311+) that turns off the
 // critical-path removal prompt for Bash rm/rmdir in bypassPermissions
 // mode. bypass alone keeps that prompt, and a subagent of an unattended
-// session waits on it forever (design 02 §8.6). Claude reads it from the
+// session waits on it forever (docs/design/agent-config.md §5). Claude reads it from the
 // launch environment only, not from a settings env block, so it travels
 // as session environment rather than in the --settings projection.
 const RmWaiverEnv = "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"

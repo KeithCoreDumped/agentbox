@@ -21,7 +21,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
-// Container replacement (plan 261102-container-replacement §§2–4).
+// Container replacement (docs/design/upgrade-and-migration.md §7).
 //
 // A replacement creates a new container while the old one keeps its
 // running state, then removes the old container and renames the new one
@@ -660,7 +660,7 @@ func lockedPlanning(root, profile string) (id string, unlock func(), busy bool, 
 // write to.
 func checkReplaceable(c Info) error {
 	if c.HomeLayout() != homes.LayoutVersion {
-		return fmt.Errorf("legacy shared HOME is not migrated; preserve its volume and follow https://github.com/KeithCoreDumped/agentbox-releases/blob/main/migration/fresh-install.md")
+		return fmt.Errorf("legacy shared HOME is not migrated; preserve its volume and follow https://github.com/KeithCoreDumped/agentbox/blob/main/docs/user/migration/fresh-install.md")
 	}
 	if err := CheckWritable(c.WorkspaceID()); err != nil {
 		return err

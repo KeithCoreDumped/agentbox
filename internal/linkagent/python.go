@@ -22,7 +22,7 @@ var pythonVersion = regexp.MustCompile(`^(cpython-)?3\.[0-9]{1,2}(\.[0-9]{1,3})?
 // Paths, URLs, options and other implementations are rejected.
 func ValidPythonVersion(v string) bool { return pythonVersion.MatchString(v) }
 
-// ValidatePythonRequest enforces the structured request (plan 261025 §4.7).
+// ValidatePythonRequest enforces the structured request.
 func ValidatePythonRequest(q PythonRequest) error {
 	if q.Op != "install" && q.Op != "upgrade" {
 		return fmt.Errorf("unsupported interpreter operation %q", q.Op)

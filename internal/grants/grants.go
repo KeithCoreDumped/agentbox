@@ -1,5 +1,5 @@
 // Package grants loads per-workspace extra mounts and devices
-// (design 02 §15) and the session approval default (design 02 §8.6).
+// (docs/design/grants.md) and the session approval default (docs/design/agent-config.md §5).
 // Grant files live under ~/.config/agentbox/workspaces/, never in the
 // project directory.
 package grants
@@ -29,20 +29,20 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
-// MountModeRO is the default bind-mount mode (design 02 §15.2).
+// MountModeRO is the default bind-mount mode (docs/design/grants.md §2).
 const (
 	MountModeRO = "ro"
 	MountModeRW = "rw"
 )
 
-// Approval defaults for managed sessions (design 02 §8.6). An omitted
+// Approval defaults for managed sessions (docs/design/agent-config.md §5). An omitted
 // key or a missing file means PermissionFull.
 const (
 	PermissionFull = "full"
 	PermissionAsk  = "ask"
 )
 
-// Permission sources recorded in session logs (design 04 §4).
+// Permission sources recorded in session logs (docs/design/host-state-and-logging.md §4).
 const (
 	PermissionSourceDefault   = "default"
 	PermissionSourceWorkspace = "workspace"
@@ -146,7 +146,7 @@ func (g Grant) Empty() bool {
 }
 
 // FilePath is ~/.config/agentbox/workspaces/<project>-<short-hash>.toml
-// (design 02 §15.1). project and short-hash match the container name.
+// (docs/design/grants.md §1). project and short-hash match the container name.
 func FilePath(canonical, profile string) string {
 	if profile == "" {
 		profile = workspace.DefaultProfile
@@ -318,7 +318,8 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 	return f, nil
 }
 
-// Parse decodes a grant TOML document and applies §15.2/§15.3 rules.
+// Parse decodes a grant TOML document and applies mount and device
+// rules (docs/design/grants.md §§2–3).
 // canonical is the workspace path the file must name.
 func Parse(data []byte, canonical string) (Grant, error) { return parseWithConda(data, canonical, "") }
 
@@ -508,7 +509,7 @@ func isCharOrBlock(fi os.FileInfo) bool {
 // Digest is a sha256 of the normalized grant: mounts sorted by path
 // (with mode), then devices sorted by path (with the owning gid that
 // create passes to --group-add). Order in the file does not matter
-// (design 02 §15.4). Permission is deliberately excluded: it applies on
+// (docs/design/grants.md §5). Permission is deliberately excluded: it applies on
 // every exec and never makes a container stale.
 func Digest(g Grant) string {
 	var b strings.Builder
@@ -554,7 +555,7 @@ func Digest(g Grant) string {
 }
 
 // EmptyDigest is Digest of an empty grant — also the value used when a
-// container has no agentbox.grants-digest label (design 02 §15.4).
+// container has no agentbox.grants-digest label (docs/design/grants.md §5).
 func EmptyDigest() string { return Digest(Grant{}) }
 
 // ConfiguredWritableMounts reads declared writable sources without requiring

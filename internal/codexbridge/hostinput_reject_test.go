@@ -14,8 +14,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/testutil"
 )
 
-// A rejected config.toml fails the read like an unreadable one
-// (plan 261129 §2.5).
+// A rejected config.toml fails the read like an unreadable one.
 func TestReadConfigRejectsUntrustedHostInput(t *testing.T) {
 	cases, outside, r := rejectedInputs(t, "config.toml", `model = "`+outsideSecret+`"`)
 	for _, c := range cases {

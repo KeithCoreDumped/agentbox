@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// Bounds for the doctor-only escaping-symlink walk (design 02 §15.6).
+// Bounds for the doctor-only escaping-symlink walk (docs/design/grants.md §7).
 const (
 	SymlinkScanMaxDepth   = 6
 	SymlinkScanMaxEntries = 5000

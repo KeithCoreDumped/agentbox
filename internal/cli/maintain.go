@@ -16,7 +16,7 @@ import (
 
 // maintenanceOptions answers confirmations with --yes, or asks on the
 // terminal (prompt.Interactive). Otherwise a needed confirmation fails
-// with exit 2 (plan 261102-cli-workspace-unit §4).
+// with exit 2.
 func maintenanceOptions(yes bool, stderr io.Writer) container.Options {
 	o := container.Options{Yes: yes}
 	if !yes && prompt.Interactive() {
@@ -85,8 +85,7 @@ func parseMaintenanceArgs(args []string, allowAll bool, stderr io.Writer) (paths
 	return paths, yes, all, 0
 }
 
-// cmdUpgrade implements `agentbox upgrade [PATH|--all] [--yes]` (plan
-// 261102-container-replacement §2): pull the configured image and its
+// cmdUpgrade implements `agentbox upgrade [PATH|--all] [--yes]`: pull the configured image and its
 // environment manifest, migrate earlier-version state, then migrate in
 // place or create a new system environment across epochs. With --all every
 // workspace's plan is shown and confirmed once.
@@ -130,7 +129,7 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 		})
 }
 
-// cmdPull implements `agentbox pull` (plan 261107-image-pull §2): pull the
+// cmdPull implements `agentbox pull` (docs/design/image.md §6): pull the
 // configured base image, its environment manifest and, when [proxy] is
 // set, the sidecar image. Unlike upgrade, a failed pull is an error even
 // when the image is present locally. No workspace, state or container is
@@ -174,8 +173,7 @@ func cmdPull(args []string, stdout, stderr io.Writer) int {
 }
 
 // maintainAll runs a maintenance command on every managed workspace: it
-// shows every plan, confirms once for all of them (plan
-// 261102-cli-workspace-unit §4), then runs each workspace with the
+// shows every plan, confirms once for all of them, then runs each workspace with the
 // confirmations already given.
 func maintainAll(command, verb string, yes bool, opts container.Options, stdout, stderr io.Writer,
 	planFn func(root, profile string) (*container.Plan, error),

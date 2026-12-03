@@ -1,6 +1,6 @@
 // Package logging appends one JSON line per invocation to
 // ~/.local/state/agentbox/logs/agentbox.jsonl. Privacy rules and field
-// list: docs/design/04-host-state-and-logging.md §§4–5.
+// list: docs/design/host-state-and-logging.md §4; docs/design/host-state-and-logging.md §5.
 //
 // Logging is best-effort: a write failure must never break a CLI
 // invocation, so callers ignore the returned error.
@@ -21,7 +21,7 @@ import (
 
 const (
 	// maxLineBytes keeps single-line appends atomic across processes
-	// (design 04 §4).
+	// (docs/design/host-state-and-logging.md §4).
 	maxLineBytes = 4096
 	// maxFileBytes triggers size-based rotation; maxBackups limits how
 	// many rotated files are kept.
@@ -74,7 +74,7 @@ type Notice struct {
 }
 
 // safeValueFlags are the only flags whose values may be recorded in
-// ArgShape (design 04 §5). Everything else is masked: prompts reach the
+// ArgShape (docs/design/host-state-and-logging.md §5). Everything else is masked: prompts reach the
 // CLI via argv (`claude -p "..."`), so values are private by default.
 var safeValueFlags = map[string]bool{
 	"--model":         true,

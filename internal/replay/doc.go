@@ -1,6 +1,6 @@
 // Package replay carries system-level changes of an old workspace container
 // into a container of a new base image across an environment epoch
-// (docs/plans/261102-cross-epoch-replay.md).
+// (docs/design/upgrade-and-migration.md §8).
 //
 // The base image stores a baseline manifest (BaselinePath) produced by
 // CollectorScript at build time. Prepare runs the same collector in the old

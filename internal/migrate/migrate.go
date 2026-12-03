@@ -1,5 +1,5 @@
 // Package migrate walks a published revision chain and runs each
-// check/apply/verify step (plan 260927-retain-states).
+// check/apply/verify step.
 package migrate
 
 import (

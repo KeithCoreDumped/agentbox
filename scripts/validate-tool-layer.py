@@ -32,7 +32,7 @@ env = dict(os.environ, HOME=str(home), XDG_STATE_HOME=str(base / 'state'),
            XDG_CACHE_HOME=str(base / 'cache'), PATH=str(bindir)+':/usr/bin:/bin',
            DOCKER_CONFIG=os.environ.get('DOCKER_CONFIG', str(Path.home()/'.docker')))
 for key in list(env):
-    if key.startswith(('ANTHROPIC_', 'CODEX_', 'GROK_', 'XAI_', 'AIONUI_', 'UV_', 'PIP_')):
+    if key.startswith(('ANTHROPIC_', 'CODEX_', 'GROK_', 'XAI_', 'UV_', 'PIP_')):
         env.pop(key)
 config = base / 'config' / 'agentbox'
 config.mkdir(parents=True)

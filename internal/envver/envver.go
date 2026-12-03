@@ -1,5 +1,5 @@
 // Package envver is the container environment version: a compatibility
-// epoch plus an in-epoch revision (plan 260927-retain-states).
+// epoch plus an in-epoch revision.
 package envver
 
 import (

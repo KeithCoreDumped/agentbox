@@ -3,12 +3,12 @@
 FROM node:22-trixie-slim
 
 # sudo is the in-container root path for installing extra toolchain libs
-# (design 02 §6); NOPASSWD is unconditional and has no off switch.
+# (docs/design/container-user.md §4); NOPASSWD is unconditional and has no off switch.
 # DEBIAN_MIRROR (host only, e.g. mirrors.ustc.edu.cn) replaces
 # deb.debian.org for the build and stays in the image, so in-container
 # `sudo apt-get install` uses it too. Empty keeps the Debian default (CI).
 # uid/gid 1000 must stay free: the host user is created per container
-# by agentbox-exec --ensure-user at create time (design 02 §6).
+# by agentbox-exec --ensure-user at create time (docs/design/container-user.md §3).
 ARG DEBIAN_MIRROR=
 RUN set -eux; \
     if [ -n "${DEBIAN_MIRROR}" ]; then \
@@ -64,7 +64,7 @@ LABEL io.agentbox.revision=${AGENTBOX_REVISION}
 COPY environment/epoch /usr/share/agentbox/epoch
 COPY environment/migrations /usr/share/agentbox/migrations
 
-# Baseline manifest for cross-epoch replay (docs/plans/261102-cross-epoch-replay.md):
+# Baseline manifest for cross-epoch replay (docs/design/upgrade-and-migration.md §8):
 # dpkg packages, apt manual marks, global npm/system pip packages and the
 # hash of every file under /etc, /usr/local and /opt, as the collector sees
 # them. Keep this the last filesystem step so the manifest covers the image.

@@ -71,7 +71,7 @@ func TestCovers(t *testing.T) {
 		{"/home/user", "/home/user", true},
 		{"/home/user/src", "/home/user", false},
 		{"/hom", "/home/user", false},
-		{"/home/k", "/home/user", false},
+		{"/home/us", "/home/user", false},
 	} {
 		if got := Covers(tc.path, tc.target); got != tc.want {
 			t.Errorf("Covers(%q, %q) = %t, want %t", tc.path, tc.target, got, tc.want)

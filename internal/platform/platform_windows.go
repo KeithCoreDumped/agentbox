@@ -8,7 +8,7 @@ import (
 )
 
 // ExecReplace cannot replace the process on Windows; it must spawn the
-// target, wait, and forward the exit code (design 00 §2).
+// target, wait, and forward the exit code (docs/design/overview.md §2).
 //
 // TODO(tier-2): implement spawn + wait + exit-code forwarding.
 func ExecReplace(path string, argv []string, env []string) error {
@@ -33,10 +33,10 @@ var dockerShareableDirs []string
 func hostContainerUser() string { return "" }
 
 // HostUser is a tier-2 stub: Windows hosts are not supported with the
-// host-aligned Linux container user (design 02 §6).
+// host-aligned Linux container user (docs/design/container-user.md §1).
 func HostUser() (string, string, error) { return "", "", errUnsupported }
 
 // OwnedByCurrentUser is a tier-2 stub that fails closed: Windows file
 // ownership is ACL-based and not yet vetted for the Codex auth.json
-// bridge (design 02 §8.1).
+// bridge (docs/design/agent-config.md §7.1).
 func OwnedByCurrentUser(fi fs.FileInfo) bool { return false }

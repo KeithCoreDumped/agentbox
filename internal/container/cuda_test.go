@@ -328,7 +328,7 @@ func TestCUDAMissingSourceBlocksSessions(t *testing.T) {
 	host = ""
 	// The Toolkit is gone, so the new container mounts none: grant apply
 	// keeps /tmp in the commit of the stopped container instead of starting
-	// it (plan 261129-host-input-trust §2.8).
+	// it.
 	statBindSource = os.Stat
 	flattened := checkFlattenKeepsTmp(t, id)
 	log := recordTmpTransfer(t)

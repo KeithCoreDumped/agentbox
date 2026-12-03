@@ -26,8 +26,7 @@ type Finding struct {
 // Assessment is shared by status, doctor, provisioning and maintenance.
 // Evaluation only reads local metadata and Docker inspect results.
 //
-// Each finding names exactly one command (plan 261102-container-replacement
-// §2.3): Upgrade means `agentbox upgrade` has work (new revision, epoch,
+// Each finding names exactly one command: Upgrade means `agentbox upgrade` has work (new revision, epoch,
 // helper protocol, image files, state migration); Rebuild marks the
 // cross-epoch case of it; GrantApply means the container differs from the
 // grant or from host-derived resources and `agentbox grant apply` replaces
@@ -289,7 +288,7 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 		if n == homes.NoteError {
 			a.add(true, "invalid HOME layout; run `agentbox doctor`")
 		} else if c.HomeLayout() != homes.LayoutVersion {
-			a.add(true, "legacy shared HOME is not migrated; preserve/export its volume and follow https://github.com/KeithCoreDumped/agentbox-releases/blob/main/migration/fresh-install.md")
+			a.add(true, "legacy shared HOME is not migrated; preserve/export its volume and follow https://github.com/KeithCoreDumped/agentbox/blob/main/docs/user/migration/fresh-install.md")
 		}
 	}
 	if a.GrantApply {

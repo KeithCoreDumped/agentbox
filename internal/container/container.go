@@ -1,6 +1,6 @@
 // Package container wraps the `docker` CLI: label-based discovery,
 // create/start/stop/rm, and provisioning. See
-// docs/design/02-workspace-and-container.md §§4,6,9,14.
+// docs/design/workspace.md §4; docs/design/container.md §2; docs/design/container.md §5; docs/design/workspace.md §6.
 //
 // Docker output is always parsed as JSON, never human-readable formats.
 // Labels are the authoritative metadata; no local duplicate container
@@ -46,7 +46,7 @@ import (
 )
 
 // Labels applied at docker create; agentbox.workspace-id is the discovery
-// key (design 02 §4). Schema 2 is generation-aware; schema 1 without a
+// key (docs/design/workspace.md §4). Schema 2 is generation-aware; schema 1 without a
 // generation label is old format and is refused.
 const (
 	LabelManaged      = "agentbox.managed"
@@ -98,7 +98,7 @@ var ErrDockerNotFound = errors.New("docker CLI not found in PATH")
 var ErrActiveMissing = errors.New("active container is missing")
 
 // ActiveMissingError is ErrActiveMissing with the user-facing
-// explanation of plan 261102-cli-workspace-unit §3.3.
+// recovery command.
 type ActiveMissingError struct{ Name string }
 
 func (e *ActiveMissingError) Error() string {
@@ -165,7 +165,7 @@ func (i Info) Running() bool { return i.State == "running" }
 
 // GrantsDigest is the grant snapshot recorded at create. A missing
 // label is the empty-grant digest so pre-grant containers do not go
-// stale on upgrade (design 02 §15.4).
+// stale on upgrade (docs/design/grants.md §5).
 func (i Info) GrantsDigest() string {
 	if d, ok := i.Labels[LabelGrantsDigest]; ok {
 		return d
@@ -255,8 +255,8 @@ func runRO(dir string, split bool) string {
 	return dir
 }
 
-// LegacyLayout reports a container created before plan
-// 261102-container-replacement (generation-suffixed name, run directory
+// LegacyLayout reports a container with the legacy layout
+// (generation-suffixed name, run directory
 // keyed by container name). `agentbox upgrade` migrates it.
 func (i Info) LegacyLayout() bool { return i.Labels[LabelRunSerial] == "" }
 
@@ -271,7 +271,7 @@ type OldFormatError struct {
 }
 
 func (e *OldFormatError) Error() string {
-	msg := "old Agentbox container state is not supported; remove the old installation and install this version cleanly (see https://github.com/KeithCoreDumped/agentbox-releases/blob/main/migration/fresh-install.md)"
+	msg := "old Agentbox container state is not supported; remove the old installation and install this version cleanly (see https://github.com/KeithCoreDumped/agentbox/blob/main/docs/user/migration/fresh-install.md)"
 	if e.Name != "" {
 		msg += "; leftover container " + e.Name
 	}
@@ -346,7 +346,7 @@ func rejectOldFormat(workspaceID string, infos []Info) error {
 
 // List returns every container labelled agentbox.managed=true, including
 // ones whose workspace is no longer managed or whose path no longer
-// exists (design 02 §11, 04 §2).
+// exists (docs/design/container.md §6, docs/design/host-state-and-logging.md §2).
 func List() ([]Info, error) {
 	return discover("label=" + LabelManaged + "=true")
 }
@@ -651,14 +651,14 @@ func dockerError(err error, stderr string) error {
 }
 
 // Ensure returns the running active container for (root, profile),
-// creating generation 1 as needed (design 02 §9). It takes the shared
+// creating generation 1 as needed (docs/design/container.md §5). It takes the shared
 // maintain lock for the call; session callers that already hold that
 // lock should use EnsureHeld so the lock spans docker exec.
 //
 // The provisioning flock serializes find/create/start only. created
 // reports whether docker create ran. progress receives image-pull
 // output. Every path that ends with a running container also starts
-// the per-container reaper (design 03 §4).
+// the per-container reaper (docs/design/session-execution.md §4).
 func Ensure(root, profile, imageTag string, progress io.Writer) (*Info, bool, error) {
 	if profile == "" {
 		profile = workspace.DefaultProfile
@@ -782,8 +782,7 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer, input 
 }
 
 // createWithProgress creates the first container and reports each step
-// on progress (stderr; stdout belongs to the CLI), plan
-// 261102-cli-workspace-unit §3.2.
+// on progress (stderr; stdout belongs to the CLI).
 func createWithProgress(root, profile, id, imageTag string, st *envstate.File, progress io.Writer, input ...*hostinput.Reader) (*Info, bool, error) {
 	started := time.Now()
 	g, err := prepareCreate(root, profile, imageTag, progress)
@@ -816,7 +815,7 @@ func grantLine(root, profile string, g grants.Grant) string {
 // prepareCreate loads the grant and makes sure the image is present —
 // everything create needs that can fail before docker is touched.
 // Grants are read only when creating; an existing container is reused
-// even if the grant file is now invalid (design 02 §15.4).
+// even if the grant file is now invalid (docs/design/grants.md §5).
 func prepareCreate(root, profile, imageTag string, progress io.Writer) (grants.Grant, error) {
 	if err := checkWorkspaceDaemon(root, profile); err != nil {
 		return grants.Grant{}, err
@@ -1389,7 +1388,7 @@ type execLockInfo struct {
 	started time.Time
 }
 
-// createArgs builds the `docker create` invocation of design 02 §6:
+// createArgs builds the `docker create` invocation of docs/design/container.md §2:
 // --init for tini reaping, the display hostname, the full label set, fixed container env,
 // workspace + run-dir bind mounts, the per-workspace HOME subpath, and
 // `sleep infinity` as the long-lived main process. Snapshot labels/env
@@ -1529,7 +1528,7 @@ func createArgs(o createOpts) ([]string, error) {
 }
 
 // ensureContainerUser runs agentbox-exec --ensure-user as root so sudo
-// can resolve the host uid on Linux and macOS (design 02 §6).
+// can resolve the host uid on Linux and macOS (docs/design/container-user.md §1).
 func ensureContainerUser(nameOrID string, progress io.Writer) error {
 	cu, err := containerUser()
 	if err != nil {
@@ -1560,7 +1559,7 @@ func createHostUser(root string) (string, string, error) {
 }
 
 // writeRunMetadata writes container.json into the host run dir that is
-// bind-mounted at /run/agentbox (design 02 §§6,10). The host rewrites it
+// bind-mounted at /run/agentbox (docs/design/container.md §2; docs/design/container.md §3). The host rewrites it
 // before every create and start so it survives stop/start cycles. It
 // never carries secrets or session content.
 func writeRunMetadata(runDir string, split bool, root, profile, id, imageTag string, gen int, ver envver.Version, source string) error {
@@ -1666,7 +1665,7 @@ func prepareRunDir(runDir string, split bool) error {
 }
 
 // ensureImage pulls the managed image when absent, streaming pull output
-// to progress (design 02 §§5,9).
+// to progress (docs/design/image.md §6; docs/design/container.md §5).
 func ensureImage(tag string, progress io.Writer) error {
 	present, err := ImagePresent(tag)
 	if err != nil {
@@ -1757,7 +1756,7 @@ func auxProtocol(cmd *exec.Cmd) (int, error) {
 }
 
 // ImagePathExists reports whether guestPath exists in image
-// (`test -e`, agentbox doctor, design 02 §15.6). In-container non-zero
+// (`test -e`, agentbox doctor, docs/design/grants.md §7). In-container non-zero
 // is "absent"; only docker-level failures are errors.
 func ImagePathExists(image, guestPath string) (bool, error) {
 	var stderr bytes.Buffer
@@ -1777,7 +1776,7 @@ func ImagePathExists(image, guestPath string) (bool, error) {
 }
 
 // ImageGlibc returns `getconf GNU_LIBC_VERSION` from image (doctor,
-// design 02 §15.5).
+// docs/design/grants.md §6).
 func ImageGlibc(image string) (string, error) {
 	out, err := runDocker("run", "--rm", image, "getconf", "GNU_LIBC_VERSION")
 	if err != nil {
@@ -1787,7 +1786,7 @@ func ImageGlibc(image string) (string, error) {
 }
 
 // ImageHasCommand reports whether command resolves on the image's PATH
-// via `sh -c 'command -v'` (agentbox doctor, design 04 §3). The name is
+// via `sh -c 'command -v'` (agentbox doctor, docs/design/host-state-and-logging.md §3.2). The name is
 // passed as a positional argument, never interpolated into the shell
 // string, so callers need not quote it. Any in-container non-zero exit
 // is "not resolvable" (dash's command -v returns 127, bash 1); only
@@ -1810,7 +1809,7 @@ func ImageHasCommand(image, command string) (bool, error) {
 }
 
 // DockerVersion returns the docker server version, proving both the CLI
-// and the daemon are reachable (`agentbox doctor`, design 04 §3).
+// and the daemon are reachable (`agentbox doctor`, docs/design/host-state-and-logging.md §3.2).
 func DockerVersion() (string, error) {
 	out, err := runDocker("version", "--format", "{{.Server.Version}}")
 	if err != nil {
@@ -1820,7 +1819,7 @@ func DockerVersion() (string, error) {
 }
 
 // ImageDigest resolves tag to its local image ID for the
-// agentbox.image-digest label (design 02 §4); "" when unresolvable.
+// agentbox.image-digest label (docs/design/workspace.md §4); "" when unresolvable.
 // Comparing a container's label digest against this catches same-tag
 // image updates (`:dev` repulled) that a tag comparison cannot.
 func ImageDigest(tag string) string {
@@ -1997,7 +1996,7 @@ func Stop(nameOrID string) error {
 	return err
 }
 
-// Remove force-removes a container, running or stopped (design 02 §11:
+// Remove force-removes a container, running or stopped (docs/design/container.md §6:
 // `agentbox unmanage` is the user-driven cleanup path).
 func Remove(nameOrID string) error {
 	_, err := runDocker("rm", "-f", nameOrID)
@@ -2009,7 +2008,7 @@ func Remove(nameOrID string) error {
 
 // Running reports whether the container is in the running state —
 // checked immediately before docker exec so a 125/126/127 from the exec
-// itself can be attributed correctly (design 03 §3).
+// itself can be attributed correctly (docs/design/session-execution.md §3).
 func Running(nameOrID string) (bool, error) {
 	infos, err := inspect([]string{nameOrID})
 	if err != nil {
@@ -2023,7 +2022,7 @@ func Running(nameOrID string) (bool, error) {
 
 // maxSampleBytes bounds how much of a docker subprocess's output a
 // SampleWriter retains for error classification; the stream itself still
-// passes through untouched (design 03 §§1,3).
+// passes through untouched (docs/design/session-execution.md §1; docs/design/session-execution.md §3).
 const maxSampleBytes = 4096
 
 // SampleWriter retains only the first maxSampleBytes bytes written to
@@ -2045,7 +2044,7 @@ func (w *SampleWriter) String() string { return w.buf.String() }
 
 // dockerExitPrefixes identify output produced by the docker
 // client/daemon rather than by the command inside the container
-// (design 03 §3).
+// (docs/design/session-execution.md §3).
 var dockerExitPrefixes = []string{
 	"Error response from daemon",
 	"docker: Error response from daemon",

@@ -74,7 +74,7 @@ docker volume rm agentbox-home-default
 ## 安装当前版本
 
 ```sh
-curl -fsSL https://github.com/KeithCoreDumped/agentbox-releases/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/KeithCoreDumped/agentbox/releases/latest/download/install.sh | sh
 agentbox manage .
 ```
 

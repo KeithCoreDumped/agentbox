@@ -4,9 +4,8 @@
 # settings after the first push.
 #
 # Each arch builds natively on its own runner and pushes by digest; the
-# merge job assembles the multi-arch index and applies the tags
-# (plan 260927-image-build-and-pull). Release tags only publish the CLI
-# (release.yml) and never build or retag images.
+# merge job assembles the multi-arch index and applies the tags.
+# Release tags run release.yml to publish the CLI.
 name: image
 
 on:
@@ -177,7 +176,7 @@ jobs:
           reported=$(docker run --rm "$ref" /usr/local/bin/agentbox-exec --aux-protocol)
           test "$label" = "${{ steps.helper.outputs.protocol }}"
           test "$reported" = "$label"
-          # Cross-epoch replay baseline (docs/plans/261102-cross-epoch-replay.md).
+          # Cross-epoch replay baseline (docs/design/upgrade-and-migration.md §8).
           docker run --rm --entrypoint sh "$ref" -c 'grep -q "^{\"format\":1," /usr/share/agentbox/baseline.json'
 
       - name: Export digest

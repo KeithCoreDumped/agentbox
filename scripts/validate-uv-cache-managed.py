@@ -226,7 +226,7 @@ def main():
                    UV_CACHE_DIR=str(lower), RAYON_NUM_THREADS='2', TOKIO_WORKER_THREADS='2',
                    UV_CONCURRENT_INSTALLS='2', UV_PYTHON_DOWNLOADS='never')
         for key in list(env):
-            if key.startswith(('ANTHROPIC_', 'CODEX_', 'GROK_', 'XAI_', 'AIONUI_', 'PIP_')):
+            if key.startswith(('ANTHROPIC_', 'CODEX_', 'GROK_', 'XAI_', 'PIP_')):
                 env.pop(key)
             if key.startswith('UV_') and key not in ('UV_CACHE_DIR', 'UV_PYTHON_DOWNLOADS', 'UV_CONCURRENT_INSTALLS'):
                 env.pop(key)

@@ -1,6 +1,6 @@
 // Package shim implements the argv[0]-based role detection and the shim
 // entrypoint used when agentbox is invoked under a managed CLI's name.
-// See docs/design/01-shim-and-routing.md.
+// See docs/design/shim-and-routing.md.
 package shim
 
 import (
@@ -29,7 +29,7 @@ func (r Role) Known() bool {
 	return false
 }
 
-// DetectRole determines the role for this invocation, per design 01 §2:
+// DetectRole determines the role for this invocation, per docs/design/shim-and-routing.md §2:
 //
 //  1. basename(argv[0]), with a login shell's leading '-' stripped;
 //  2. if unrecognized, basename(os.Executable());

@@ -16,7 +16,7 @@ const GatewayURL = "http://gw.agentbox:8080"
 
 // credentialName matches forwarded variables that likely hold a secret.
 // With the gateway on, any such variable it does not replace is withheld
-// so no real credential reaches the workspace (design 06 §5).
+// so no real credential reaches the workspace (docs/design/network-proxy.md §5).
 var credentialName = regexp.MustCompile(`(?i)(_KEY|_TOKEN|_SECRET)$`)
 
 // CodexCredential is the key the Codex config bridge resolved on the host.

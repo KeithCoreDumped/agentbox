@@ -50,7 +50,7 @@ func workspaceDirs() []string {
 	}
 }
 
-// uninstallStage is one stage of plan 261102-cli-workspace-unit §3.7.
+// uninstallStage is one uninstall phase.
 type uninstallStage struct {
 	title   string
 	enable  string // the question or flag that selects it
@@ -83,8 +83,7 @@ func (st uninstallStage) lines() []string {
 	return out
 }
 
-// cmdUninstall implements `agentbox uninstall` (plan
-// 261102-cli-workspace-unit §3.7): stage 1 removes the program, stage 2
+// cmdUninstall implements `agentbox uninstall`: stage 1 removes the program, stage 2
 // the workspaces, 2a their HOME, 3 the images and 4 the configuration.
 func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 	var dryRun, yes, wsFlag, homeFlag, imagesFlag, configFlag bool
@@ -126,7 +125,7 @@ func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 	}
 
 	// Every workspace known from any source; blockers are collected
-	// before the first question (plan §3.7).
+	// before the first question.
 	ids := src.candidates()
 	var order []string
 	for id := range ids {
@@ -305,7 +304,7 @@ func cmdUninstall(args []string, stdout, stderr io.Writer) int {
 	var removeWS, deleteHome, deleteLegacy, removeImages, deleteConfig bool
 	if !interactive {
 		if !yes {
-			// The stages these flags would select (plan §4).
+			// The stages these flags would select.
 			lines := program.lines()
 			lines = append(lines, stageIf(wsFlag, wsStage)...)
 			lines = append(lines, stageIf(homeFlag, homeStage)...)

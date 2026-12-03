@@ -526,7 +526,7 @@ func TestParsePermission(t *testing.T) {
 
 // TestLoadPermissionSkipsResourceChecks: a vanished mount source fails
 // Load but not LoadPermission, so an existing container still gets the
-// approval default (design 02 §15.1).
+// approval default (docs/design/grants.md §1).
 func TestLoadPermissionSkipsResourceChecks(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if p, src, err := LoadPermission(testWorkspace, "default"); err != nil || p != PermissionFull || src != PermissionSourceDefault {

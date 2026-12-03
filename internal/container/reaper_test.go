@@ -43,7 +43,7 @@ func TestKillExecArgs(t *testing.T) {
 
 // TestReapExecKillsOrphan: a released lock with a live pid file means the
 // shim died mid-session — the reaper must --kill the group and clean up
-// both files (design 03 §4).
+// both files (docs/design/session-execution.md §4).
 func TestReapExecKillsOrphan(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	fakeDocker(t, killRecordingDocker)
@@ -93,7 +93,7 @@ func TestReapExecKillsOrphan(t *testing.T) {
 // TestReapExecSkipsExitedSession: lock released and pid file already
 // gone. The kill still goes through --kill — the in-container wrapper
 // decides dead-vs-initializing, since a missing pid file can also mean
-// the session was cancelled mid-spawn (design 03 §4).
+// the session was cancelled mid-spawn (docs/design/session-execution.md §4).
 func TestReapExecSkipsExitedSession(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	fakeDocker(t, killRecordingDocker)
@@ -162,7 +162,7 @@ func TestReapExecBlocksUntilRelease(t *testing.T) {
 }
 
 // TestEnsureReaperProbesLock: ensureReaper spawns only when reaper.lock
-// is free; a held lock means a live reaper (design 03 §4).
+// is free; a held lock means a live reaper (docs/design/session-execution.md §4).
 func TestEnsureReaperProbesLock(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	spawned := fakeReaper(t)

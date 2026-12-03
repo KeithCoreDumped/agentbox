@@ -12,8 +12,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
-// Migration of state written by CLIs before plan
-// 261102-container-replacement (§5). `agentbox upgrade` runs it:
+// Migration from the legacy container layout. `agentbox upgrade` runs it:
 //   - retained generations are listed and removed after confirmation;
 //   - unfinished rollback journals are abandoned (the active container
 //     stays), unfinished remove journals are completed, and unfinished
@@ -197,7 +196,8 @@ func legacyRunDir(g envstate.Generation) string {
 }
 
 // settleLegacyJournal resolves an operation journal written by an earlier
-// CLI so the workspace can be migrated (§5). The active container stays.
+// CLI so the workspace can be migrated (docs/design/upgrade-and-migration.md §9).
+// The active container stays.
 func settleLegacyJournal(id string, st *envstate.File, active *Info, progress io.Writer) error {
 	op := st.Operation
 	if !legacyJournal(op) {

@@ -16,7 +16,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
-// Plan 261102-cli-workspace-unit §5: a commit hash shows 12 characters;
+// A commit hash shows 12 characters;
 // a describe-style CLI version is not a hash and stays whole.
 func TestShortCommit(t *testing.T) {
 	for in, want := range map[string]string{

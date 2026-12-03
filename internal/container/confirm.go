@@ -6,7 +6,7 @@ import (
 )
 
 // Prompt is one y/N confirmation a maintenance command needs before it
-// acts (plan 261102-container-replacement §2.2). Summary and Items
+// acts. Summary and Items
 // describe what will happen; Question is asked with "[y/N]" appended.
 type Prompt struct {
 	// Kind classifies the prompt: "shadow", "components", "cross-epoch",

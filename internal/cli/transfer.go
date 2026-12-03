@@ -24,8 +24,7 @@ import (
 	"golang.org/x/term"
 )
 
-// Archive layout written by `agentbox export` (plan
-// 261102-cli-workspace-unit §3.6). The manifest is always the first
+// Archive layout written by `agentbox export`. The manifest is always the first
 // entry so import can validate the target before reading any data.
 //
 //	agentbox-export.json
@@ -720,7 +719,7 @@ func importAll(tr *tar.Reader, m exportManifest, image string, stdout, stderr io
 // errHomeInUse refuses export or import while a container that mounts
 // the HOME runs: export copies HOME only from a stopped container so the
 // archive is a consistent snapshot, and import must not write under a
-// running session (plan 261102-cli-workspace-unit §3.6).
+// running session.
 type errHomeInUse struct {
 	op        string
 	container string

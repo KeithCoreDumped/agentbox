@@ -35,7 +35,7 @@ var (
 )
 
 // ensureUserMain implements `agentbox-exec --ensure-user UID GID`
-// (design 02 §6): run as root, read USER/HOME from the environment
+// (docs/design/container-user.md §3): run as root, read USER/HOME from the environment
 // (inherited from docker create), and idempotently append passwd/group
 // entries so sudo can resolve the container's --user uid.
 func ensureUserMain(uidStr, gidStr string) int {

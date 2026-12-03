@@ -206,7 +206,7 @@ func TestEndpoint(t *testing.T) {
 
 // TestSelectProviderAuthCommand: auth.command blocks the host source,
 // whose key would otherwise silently replace it, but not the env source,
-// which does not use host auth (design 02 §8.1).
+// which does not use host auth (docs/design/agent-config.md §7.1).
 func TestSelectProviderAuthCommand(t *testing.T) {
 	for _, cfg := range []string{
 		"model_provider = \"x\"\n[model_providers.x]\nwire_api = \"responses\"\nauth.command = [\"get-token\"]\n",
@@ -337,7 +337,7 @@ func TestProjectRejects(t *testing.T) {
 }
 
 // TestProjectNestedKeys: dotted whitelist keys read nested TOML tables
-// and keep the dotted form as the -c key name (design 02 §8.1).
+// and keep the dotted form as the -c key name (docs/design/agent-config.md §7.1).
 func TestProjectNestedKeys(t *testing.T) {
 	args, err := project(t, `
 personality = "friendly"
@@ -363,7 +363,7 @@ status_line_use_colors = true
 
 // TestProjectDeniedKeysWarn: a reserved key in the whitelist is skipped
 // with a warning rather than projected or fatal, and a denied key
-// present in the host config must not leak its value (design 02 §8.1).
+// present in the host config must not leak its value (docs/design/agent-config.md §7.1).
 func TestProjectDeniedKeysWarn(t *testing.T) {
 	for _, denied := range []string{
 		"model_provider", "model_providers.x.base_url", "profile",

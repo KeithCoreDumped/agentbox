@@ -15,7 +15,7 @@ import (
 )
 
 // A rejected settings file behaves like an unreadable one: Project fails
-// and the managed session does not start (plan 261129 §2.5).
+// and the managed session does not start.
 func TestProjectRejectsUntrustedHostInput(t *testing.T) {
 	cases, outside, r := rejectedInputs(t, "settings.json", `{"model":"`+outsideSecret+`"}`)
 	ok := filepath.Join(filepath.Dir(cases[0].path), "ok.json")
