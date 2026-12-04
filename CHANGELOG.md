@@ -4,6 +4,12 @@
 
 记录从下列版本开始，此前的版本不再补记。
 
+## v2.11.2
+
+### 修复
+
+* WSL2 宿主上，`CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` 在容器内不生效，Claude 启动时提示 `has no effect while the Windows registry cannot be read for managed settings`，bypass 模式下删除关键路径仍会确认。容器与宿主共用 WSL2 内核，Claude Code 因此按 WSL 处理，去读 Windows 注册表中的托管策略，而容器里没有 `reg.exe`。现在新建或替换容器时，若内核为 WSL2，Agentbox 在容器内放一个 `/mnt/c/Windows/System32/reg.exe` 替身，对 Claude 的策略查询回答"未设置"，容器内不读取 Windows 托管策略。其他平台不创建该文件。已有容器在 `agentbox reset` 或其他替换容器的操作后生效。
+
 ## v2.11.1
 
 ### 破坏性变更
