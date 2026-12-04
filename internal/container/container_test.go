@@ -1038,8 +1038,11 @@ func TestApplyGrantInvalidGrantKeepsContainer(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
-	if strings.Contains(string(calls), "rm -f") {
-		t.Fatalf("invalid grant must not remove the container:\n%s", calls)
+	// Match docker rm calls only; exec scripts may contain rm -f lines.
+	for _, line := range strings.Split(string(calls), "\n") {
+		if strings.HasPrefix(line, "rm -f") {
+			t.Fatalf("invalid grant must not remove the container:\n%s", calls)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(c.RunRO(), "container.json")); err != nil {
 		t.Fatalf("run dir must survive: %v", err)

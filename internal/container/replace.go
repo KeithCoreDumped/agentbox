@@ -447,6 +447,7 @@ func ensureCandidate(st *envstate.File, o createOpts, progress io.Writer) (*Info
 		}
 		refreshCUDALinker(*c, progress)
 		cleanGPUPlaceholders(*c, o, progress)
+		installWSLRegStub(*c, progress)
 		op.CandidateID = c.ID
 		return c, nil
 	}
