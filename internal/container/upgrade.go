@@ -407,6 +407,10 @@ func executeUpgrade(root, profile, id string, plan *Plan, yes bool, progress io.
 			if perr := prepareToolMountPoints(id, plan.image); perr != nil {
 				fmt.Fprintf(progress, "agentbox: warning: %v\n", perr)
 			}
+			// A stopped container gets the stand-in on its next start.
+			if c.Running() {
+				installWSLRegStub(*c, progress)
+			}
 		}
 		return c, err
 	}

@@ -151,6 +151,7 @@ func recoverGPUDriver(c *Info, w io.Writer) error {
 		return err
 	}
 	c.State = "running"
+	installWSLRegStub(*c, w)
 	refreshProxyInfo(c)
 	startReaper(*c, w)
 	return nil

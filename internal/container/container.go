@@ -772,6 +772,7 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer, input 
 			return nil, false, err
 		}
 		c.State = "running"
+		installWSLRegStub(*c, progress)
 		refreshProxyInfo(c)
 		cleanupEphemeralCredentials(*c)
 		startReaper(*c, progress)

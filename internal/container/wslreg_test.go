@@ -3,11 +3,14 @@ package container
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
 // regNotFound is the stderr text Claude Code accepts as an answered
@@ -123,6 +126,7 @@ func TestInstallWSLRegStub(t *testing.T) {
 			old := dockerBin
 			dockerBin = p
 			t.Cleanup(func() { dockerBin = old })
+			setHostProcVersion(t, "Linux version 6.18.33.2-microsoft-standard-WSL2 (root@f1bbfb02316b) #1 SMP\n")
 			var out bytes.Buffer
 			installWSLRegStub(Info{ID: "cid"}, &out)
 			calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
@@ -133,5 +137,87 @@ func TestInstallWSLRegStub(t *testing.T) {
 				t.Fatalf("output %q", out.String())
 			}
 		})
+	}
+}
+
+func setHostProcVersion(t *testing.T, version string) {
+	t.Helper()
+	old := hostProcVersion
+	hostProcVersion = filepath.Join(t.TempDir(), "version")
+	t.Cleanup(func() { hostProcVersion = old })
+	if version == "" {
+		return
+	}
+	if err := os.WriteFile(hostProcVersion, []byte(version), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInstallWSLRegStubSkipsOtherHosts(t *testing.T) {
+	for _, tc := range []struct{ name, version string }{
+		{"linux", "Linux version 6.8.0-49-generic (buildd@lcy02-amd64-103) #49-Ubuntu SMP\n"},
+		{"no-proc", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			p := filepath.Join(dir, "docker")
+			if err := os.WriteFile(p, []byte("#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/calls\"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			old := dockerBin
+			dockerBin = p
+			t.Cleanup(func() { dockerBin = old })
+			setHostProcVersion(t, tc.version)
+			var out bytes.Buffer
+			installWSLRegStub(Info{ID: "cid"}, &out)
+			if _, err := os.Stat(filepath.Join(dir, "calls")); !os.IsNotExist(err) {
+				t.Fatalf("docker called off WSL: %v", err)
+			}
+			if out.Len() != 0 {
+				t.Fatalf("output %q", out.String())
+			}
+		})
+	}
+}
+
+// A stopped container gets the stand-in when a session starts it; a running
+// container is reused without the extra docker exec.
+func TestEnsureInstallsWSLRegStubOnStart(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	fakeReaper(t)
+	setHostProcVersion(t, "Linux version 6.18.33.2-microsoft-standard-WSL2 (root@f1bbfb02316b) #1 SMP\n")
+	root := "/Users/alice/src/demo-app"
+	id := workspace.ID(root, "default")
+	startEnsureDocker(t, id, root)
+	callsPath := filepath.Join(filepath.Dir(dockerBin), "calls")
+	stubCalls := func() int {
+		calls, _ := os.ReadFile(callsPath)
+		return strings.Count(string(calls), "sh -c "+wslRegStubScript[:8])
+	}
+	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if n := stubCalls(); n != 1 {
+		t.Fatalf("create: %d stand-in runs, want 1", n)
+	}
+	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if n := stubCalls(); n != 1 {
+		t.Fatalf("running reuse: %d stand-in runs, want 1", n)
+	}
+	c, err := Find(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Stop(c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Ensure(root, "default", "img:tag", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if n := stubCalls(); n != 2 {
+		t.Fatalf("start: %d stand-in runs, want 2", n)
 	}
 }
