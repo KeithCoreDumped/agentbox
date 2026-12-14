@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/agybridge"
+	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/claudebridge"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
@@ -55,16 +57,24 @@ func TestHelperProcess(t *testing.T) {
 	}
 	switch os.Getenv("AGENTBOX_TEST_AGY_OAUTH") {
 	case "missing":
-		agyLoadOAuth = func(_ string, _ ...*hostinput.Reader) (oauthbridge.Result, error) {
-			return oauthbridge.Result{}, fmt.Errorf("cannot load agy OAuth credential (%w); sign in on the host with `agy` or set GEMINI_API_KEY", oauthbridge.ErrNotFound)
+		agyLoadOAuth = func(_ string, _ ...*hostinput.Reader) (agybridge.Credential, error) {
+			return agybridge.Credential{}, fmt.Errorf("cannot load agy OAuth credential (%w); sign in on the host with `agy` or set GEMINI_API_KEY", oauthbridge.ErrNotFound)
 		}
 	case "valid":
-		agyLoadOAuth = func(_ string, _ ...*hostinput.Reader) (oauthbridge.Result, error) {
-			return oauthbridge.Result{
+		agyLoadOAuth = func(_ string, _ ...*hostinput.Reader) (agybridge.Credential, error) {
+			return agybridge.Credential{Mode: agybridge.LoginLegacy, Result: oauthbridge.Result{
 				Source:   oauthbridge.SourceKeychain,
 				Location: "oauth-keychain (gemini/antigravity)",
 				Raw:      []byte(`{"auth_method":"consumer","token":{"access_token":"tok-secret","refresh_token":"ref-secret"}}`),
-			}, nil
+			}}, nil
+		}
+	case "valid-unified":
+		agyLoadOAuth = func(_ string, _ ...*hostinput.Reader) (agybridge.Credential, error) {
+			return agybridge.Credential{Mode: agybridge.LoginUnified, Result: oauthbridge.Result{
+				Source:   oauthbridge.SourceFile,
+				Location: "oauth-file (/home/user/.gemini/antigravity-cli/antigravity-oauth-token-unified)",
+				Raw:      []byte(`{"auth_method":"consumer","unified":true,"token":{"access_token":"tok-secret","refresh_token":"ref-secret"}}`),
+			}}, nil
 		}
 	}
 	if os.Getenv("AGENTBOX_TEST_GATEWAY_WITHHOLD") != "" {
@@ -1366,7 +1376,7 @@ func TestManagedAgyOAuthAndAPIKeySession(t *testing.T) {
 			`.agy-oauth-token"`,
 			`"guest":".gemini/antigravity-cli/antigravity-oauth-token"`,
 			`"cleanupCli":"agy"`,
-			`"cleanupPaths":[".gemini/antigravity-cli/antigravity-oauth-token"]`,
+			`"cleanupPaths":[".gemini/antigravity-cli/antigravity-oauth-token",".gemini/antigravity-cli/antigravity-oauth-token-unified",".gemini/antigravity-cli/antigravity-oauth-token-unified-session"]`,
 		} {
 			if !strings.Contains(string(manifestData), want) {
 				t.Errorf("manifest missing %q:\n%s", want, manifestData)
@@ -1389,6 +1399,61 @@ func TestManagedAgyOAuthAndAPIKeySession(t *testing.T) {
 		}
 		if strings.Contains(logStr, "tok-secret") || strings.Contains(logStr, "ref-secret") {
 			t.Errorf("log leaked OAuth token value: %s", logStr)
+		}
+	})
+
+	t.Run("oauth unified", func(t *testing.T) {
+		h := setupHelper(t, fakeCLI)
+		ws, _, _, name, stubDir := setupManaged(t, &h)
+		runExecDir := filepath.Join(h.home, "state", "agentbox", "run", name[len(name)-12:], "1", "rw", "exec")
+		stub, err := os.ReadFile(filepath.Join(stubDir, "docker"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		capture := `    "$cat" "` + runExecDir + `"/*.files.json > "$dir/manifest"` + "\n" + `    for f in "` + runExecDir + `"/*.agy-unified-session; do if [ -f "$f" ]; then "$cat" "$f" > "$dir/marker"; fi; done` + "\n" + `    echo "$@" > "$dir/execargs"`
+		patched := strings.Replace(string(stub), `    echo "$@" > "$dir/execargs"`, capture, 1)
+		if err := os.WriteFile(filepath.Join(stubDir, "docker"), []byte(patched), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		stdout, stderr, code := h.runCwd(t, ws, []string{"agy", "chat"},
+			"AGENTBOX_TEST_ROLE=agy", "AGENTBOX_TEST_AGY_OAUTH=valid-unified", "AGY_UNIFIED_LOGIN=true")
+		if code != 0 || !strings.Contains(stdout, "in-container") {
+			t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+		}
+		execArgs, err := os.ReadFile(filepath.Join(stubDir, "execargs"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(execArgs), "AGY_UNIFIED_LOGIN") {
+			t.Errorf("AGY_UNIFIED_LOGIN must not reach the container:\n%s", execArgs)
+		}
+		manifestData, err := os.ReadFile(filepath.Join(stubDir, "manifest"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m auxfiles.Manifest
+		if err := json.Unmarshal(manifestData, &m); err != nil {
+			t.Fatalf("manifest: %v\n%s", err, manifestData)
+		}
+		guests := map[string]string{}
+		for _, r := range m.Required {
+			guests[r.Guest] = r.Source
+		}
+		if len(m.Required) != 2 ||
+			!strings.HasSuffix(guests[agybridge.GuestUnifiedOAuthTokenPath], ".agy-oauth-token") ||
+			!strings.HasSuffix(guests[agybridge.GuestUnifiedSessionPath], ".agy-unified-session") {
+			t.Fatalf("unified manifest required = %+v", m.Required)
+		}
+		if m.Version != auxfiles.ManifestVersion || m.CleanupCLI != "agy" ||
+			strings.Join(m.CleanupPaths, ",") != strings.Join(agybridge.GuestCredentialPaths(), ",") {
+			t.Fatalf("unified manifest = %+v", m)
+		}
+		if fi, err := os.Stat(filepath.Join(stubDir, "marker")); err != nil || fi.Size() != 0 {
+			t.Errorf("staged unified marker = %v, %v; want an empty file", fi, err)
+		}
+		if matches, _ := filepath.Glob(filepath.Join(runExecDir, "*.agy-*")); len(matches) != 0 {
+			t.Errorf("staged agy exec files not cleaned up: %v", matches)
 		}
 	})
 
@@ -1431,7 +1496,7 @@ func TestManagedAgyOAuthAndAPIKeySession(t *testing.T) {
 		// drops residue before start only when no other agy session lives.
 		for _, want := range []string{
 			`"cleanupCli":"agy"`,
-			`"cleanupPaths":[".gemini/antigravity-cli/antigravity-oauth-token"]`,
+			`"cleanupPaths":[".gemini/antigravity-cli/antigravity-oauth-token",".gemini/antigravity-cli/antigravity-oauth-token-unified",".gemini/antigravity-cli/antigravity-oauth-token-unified-session"]`,
 		} {
 			if !strings.Contains(string(manifestData), want) {
 				t.Errorf("manifest missing %q:\n%s", want, manifestData)

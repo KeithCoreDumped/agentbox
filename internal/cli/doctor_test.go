@@ -54,7 +54,9 @@ func setupDoctor(t *testing.T, cliVersion, imageReply string, imageMissing bool)
 	t.Setenv("https_proxy", "")
 
 	oldProbe := doctorProbeAgyOAuth
-	doctorProbeAgyOAuth = func(string, ...*hostinput.Reader) oauthbridge.ProbeResult { return oauthbridge.ProbeResult{} }
+	doctorProbeAgyOAuth = func(string, ...*hostinput.Reader) (string, oauthbridge.ProbeResult) {
+		return "legacy", oauthbridge.ProbeResult{}
+	}
 	t.Cleanup(func() { doctorProbeAgyOAuth = oldProbe })
 
 	shimDir := filepath.Join(home, ".local", "lib", "agentbox", "bin")
@@ -498,12 +500,15 @@ func TestDoctorGrokConfigParseFails(t *testing.T) {
 func TestDoctorAgyBridge(t *testing.T) {
 	const key = "sk-agy-SECRET"
 	for _, tc := range []struct {
-		name     string
-		env      map[string]string
-		probe    oauthbridge.ProbeResult
-		settings string
-		want     []string
-		code     int
+		name      string
+		env       map[string]string
+		mode      string
+		probe     oauthbridge.ProbeResult
+		published string // container agy version to publish; "" publishes none
+		settings  string
+		unwanted  []string
+		want      []string
+		code      int
 	}{
 		{
 			name: "api-key",
@@ -542,6 +547,38 @@ func TestDoctorAgyBridge(t *testing.T) {
 			},
 		},
 		{
+			name: "oauth unified file present",
+			mode: "unified",
+			probe: oauthbridge.ProbeResult{
+				Found:    true,
+				Source:   oauthbridge.SourceFile,
+				Location: "oauth-file (/home/user/.gemini/antigravity-cli/antigravity-oauth-token-unified)",
+			},
+			published: "1.5.30",
+			want: []string{
+				"[info] agy login mode: unified",
+				"[ok]   credential source: oauth-file (/home/user/.gemini/antigravity-cli/antigravity-oauth-token-unified) (entry present)",
+			},
+			unwanted: []string{"predates"},
+		},
+		{
+			name:      "oauth unified with old container agy warns",
+			mode:      "unified",
+			probe:     oauthbridge.ProbeResult{Found: true, Source: oauthbridge.SourceFile, Location: "oauth-file (x)"},
+			published: "1.5.29",
+			want: []string{
+				"[warn] host agy uses unified login, but the published container agy 1.5.29 predates 1.5.30",
+			},
+		},
+		{
+			name:      "oauth legacy with old container agy does not warn",
+			mode:      "legacy",
+			probe:     oauthbridge.ProbeResult{Found: true, Source: oauthbridge.SourceKeychain, Location: "oauth-keychain (gemini/antigravity)"},
+			published: "1.5.29",
+			want:      []string{"[info] agy login mode: legacy"},
+			unwanted:  []string{"predates"},
+		},
+		{
 			name: "oauth missing warns",
 			want: []string{
 				"[warn] credential source: oauth (no credential entry found)",
@@ -569,7 +606,25 @@ func TestDoctorAgyBridge(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setupDoctor(t, "2.0.5", "2.0.5", false)
-			doctorProbeAgyOAuth = func(string, ...*hostinput.Reader) oauthbridge.ProbeResult { return tc.probe }
+			mode := tc.mode
+			if mode == "" {
+				mode = "legacy"
+			}
+			doctorProbeAgyOAuth = func(string, ...*hostinput.Reader) (string, oauthbridge.ProbeResult) { return mode, tc.probe }
+			if tc.published != "" {
+				t.Setenv("XDG_DATA_HOME", t.TempDir())
+				dir := filepath.Join(paths.ToolsDir(), "agy", tc.published)
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				meta := fmt.Sprintf(`{"name":"agy","version":%q,"directory":%q}`, tc.published, tc.published)
+				if err := os.WriteFile(filepath.Join(dir, ".agentbox-source.json"), []byte(meta), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(tc.published, filepath.Join(paths.ToolsDir(), "agy", "current")); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for k, v := range tc.env {
 				t.Setenv(k, v)
 			}
@@ -591,6 +646,11 @@ func TestDoctorAgyBridge(t *testing.T) {
 			for _, want := range tc.want {
 				if !strings.Contains(got, want) {
 					t.Errorf("doctor output missing %q:\n%s", want, got)
+				}
+			}
+			for _, bad := range tc.unwanted {
+				if strings.Contains(got, bad) {
+					t.Errorf("doctor output unexpectedly contains %q:\n%s", bad, got)
 				}
 			}
 			if strings.Contains(got, key) || strings.Contains(got, "secret-setting-value") {
