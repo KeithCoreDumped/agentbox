@@ -252,6 +252,7 @@ func managed(name string, argv []string, d routing.Decision, cwd, root, profile 
 	var agyStatusLine agybridge.StatusLine
 	var agyAuthMode, agyCredSource string
 	var agyOAuthRaw []byte
+	var agyLoginMode string
 	var agySettingsSkipped []string
 	if name == string(RoleAgy) {
 		hostHome, _ := os.UserHomeDir()
@@ -274,6 +275,7 @@ func managed(name string, argv []string, d routing.Decision, cwd, root, profile 
 			agyCredSource = res.Source
 			configWarnings = append(configWarnings, res.Warnings...)
 			agyOAuthRaw = res.Raw
+			agyLoginMode = res.Mode
 		}
 		if agybridge.CallerSettings(argv[1:]) {
 			agySettingsSkipped = agybridge.SkippedKeys(cfg.Session.AgySettings.Keys, fullAccess, agyAuthMode == agybridge.AuthAPIKey)
@@ -534,31 +536,47 @@ func managed(name string, argv []string, d routing.Decision, cwd, root, profile 
 	var auxCleanupCLI string
 	var auxCleanupPaths []string
 	if name == string(RoleAgy) {
-		// Both modes declare the token as ephemeral: OAuth installs it as a
-		// required file and removes it after the last agy session exits;
-		// API key mode only drops residue before start, and never while
-		// another agy session in the container still uses it.
+		// Both auth modes declare every agy credential path as ephemeral:
+		// OAuth installs the host login mode's files as required files and
+		// removes them after the last agy session exits; the paths it does
+		// not install (the other login mode's, or all of them in API key
+		// mode) are dropped before start unless another agy session in the
+		// container still uses them. The container mirrors the host's login
+		// mode through the files alone; agy picks the mode from the marker.
 		auxCleanupCLI = string(RoleAgy)
-		auxCleanupPaths = []string{agybridge.GuestOAuthTokenPath}
+		auxCleanupPaths = agybridge.GuestCredentialPaths()
 		requiredAux = true
 		if agyAuthMode == agybridge.AuthOAuth && len(agyOAuthRaw) > 0 {
-			rel, fileName, err := oauthbridge.WriteExecFile(runDir, execID, agybridge.OAuthExecFileSuffix, agyOAuthRaw)
-			if err != nil {
-				logSession(sessionLog{
-					name: name, argv: argv, cwd: cwd, decision: d,
-					root: root, profile: profile, container: c, created: created,
-					execID: execID, start: start, err: err,
-					warnings: configWarnings, skipped: skippedKeys, credSource: credSource, agyCredSource: agyCredSource,
-					permission: permission, permissionSource: permissionSource,
-				})
-				fmt.Fprintf(os.Stderr, "Agentbox: cannot stage agy OAuth credential: %v\n", err)
-				return exitProvisioning
+			type staged struct {
+				suffix, guest string
+				data          []byte
 			}
-			cleanup = append(cleanup, rel)
-			auxRequired = append(auxRequired, auxfiles.RequiredFile{
-				Source: fileName,
-				Guest:  agybridge.GuestOAuthTokenPath,
-			})
+			files := []staged{{agybridge.OAuthExecFileSuffix, agybridge.GuestOAuthTokenPath, agyOAuthRaw}}
+			if agyLoginMode == agybridge.LoginUnified {
+				files = []staged{
+					{agybridge.OAuthExecFileSuffix, agybridge.GuestUnifiedOAuthTokenPath, agyOAuthRaw},
+					{agybridge.UnifiedSessionExecFileSuffix, agybridge.GuestUnifiedSessionPath, []byte{}},
+				}
+			}
+			for _, f := range files {
+				rel, fileName, err := oauthbridge.WriteExecFile(runDir, execID, f.suffix, f.data)
+				if err != nil {
+					logSession(sessionLog{
+						name: name, argv: argv, cwd: cwd, decision: d,
+						root: root, profile: profile, container: c, created: created,
+						execID: execID, start: start, err: err,
+						warnings: configWarnings, skipped: skippedKeys, credSource: credSource, agyCredSource: agyCredSource,
+						permission: permission, permissionSource: permissionSource,
+					})
+					fmt.Fprintf(os.Stderr, "Agentbox: cannot stage agy OAuth credential: %v\n", err)
+					return exitProvisioning
+				}
+				cleanup = append(cleanup, rel)
+				auxRequired = append(auxRequired, auxfiles.RequiredFile{
+					Source: fileName,
+					Guest:  f.guest,
+				})
+			}
 		}
 	}
 	// auxProtocolMatches: the container's wrapper speaks our protocol, so a

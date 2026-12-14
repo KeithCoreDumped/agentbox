@@ -25,13 +25,29 @@ func TestFixedEnvAndPaths(t *testing.T) {
 	}
 
 	home := filepath.Join("/tmp", "agy-home-test")
-	spec := OAuthSpec(home)
+	spec := OAuthSpec(home, LoginLegacy)
 	if spec.Service != KeychainService || spec.Account != KeychainAccount || spec.KeyringPrefix != KeyringPrefix {
 		t.Fatalf("unexpected OAuthSpec: %+v", spec)
 	}
 	wantTokenPath := filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
 	if spec.FilePath != wantTokenPath {
 		t.Fatalf("OAuthSpec.FilePath = %q, want %q", spec.FilePath, wantTokenPath)
+	}
+	uspec := OAuthSpec(home, LoginUnified)
+	if uspec.Service != KeychainService || uspec.Account != "antigravity-unified" || uspec.KeyringPrefix != KeyringPrefix {
+		t.Fatalf("unexpected unified OAuthSpec: %+v", uspec)
+	}
+	wantUnified := filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified")
+	if uspec.FilePath != wantUnified {
+		t.Fatalf("unified OAuthSpec.FilePath = %q, want %q", uspec.FilePath, wantUnified)
+	}
+	wantGuest := []string{
+		".gemini/antigravity-cli/antigravity-oauth-token",
+		".gemini/antigravity-cli/antigravity-oauth-token-unified",
+		".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
+	}
+	if got := GuestCredentialPaths(); !reflect.DeepEqual(got, wantGuest) {
+		t.Fatalf("GuestCredentialPaths() = %v, want %v", got, wantGuest)
 	}
 	wantSettings := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
 	if got := HostSettingsPath(home); got != wantSettings {
@@ -202,6 +218,7 @@ func TestLoadOAuthPreservesExactBytesAndWrapsErrors(t *testing.T) {
 		readOAuth = origRead
 		probeOAuth = origProbe
 	})
+	home := t.TempDir()
 
 	raw := []byte("{\n  \"auth_method\": \"consumer\",\n  \"extra_unformatted\":   42,\n  \"token\": {\"access_token\": \"acc\", \"refresh_token\": \"ref\"}\n}\n")
 	readOAuth = func(spec oauthbridge.Spec) (oauthbridge.Result, error) {
@@ -211,27 +228,30 @@ func TestLoadOAuthPreservesExactBytesAndWrapsErrors(t *testing.T) {
 			Raw:      raw,
 		}, nil
 	}
-	res, err := LoadOAuth("/tmp/home")
+	res, err := LoadOAuth(home)
 	if err != nil {
 		t.Fatalf("LoadOAuth() unexpected error: %v", err)
 	}
 	if !bytes.Equal(res.Raw, raw) {
 		t.Fatalf("LoadOAuth() modified raw bytes: got %q, want %q", res.Raw, raw)
 	}
+	if res.Mode != LoginLegacy {
+		t.Fatalf("LoadOAuth() mode = %q, want %q", res.Mode, LoginLegacy)
+	}
 
 	// Read failure wraps with actionable hint.
 	readOAuth = func(spec oauthbridge.Spec) (oauthbridge.Result, error) {
 		return oauthbridge.Result{}, oauthbridge.ErrNotFound
 	}
-	_, err = LoadOAuth("/tmp/home")
+	_, err = LoadOAuth(home)
 	if err == nil {
 		t.Fatalf("expected error on missing credential")
 	}
 	if !errors.Is(err, oauthbridge.ErrNotFound) {
 		t.Errorf("expected wrapped ErrNotFound, got %v", err)
 	}
-	if !strings.Contains(err.Error(), "agy") || !strings.Contains(err.Error(), "GEMINI_API_KEY") {
-		t.Errorf("error %q missing actionable hint", err.Error())
+	if !strings.Contains(err.Error(), "agy") || !strings.Contains(err.Error(), "GEMINI_API_KEY") || !strings.Contains(err.Error(), "legacy login") {
+		t.Errorf("error %q missing actionable hint or login mode", err.Error())
 	}
 
 	// ProbeOAuth delegates to probeOAuth with OAuthSpec.
@@ -240,9 +260,125 @@ func TestLoadOAuthPreservesExactBytesAndWrapsErrors(t *testing.T) {
 		gotSpec = spec
 		return oauthbridge.ProbeResult{Found: true, Source: oauthbridge.SourceKeychain}
 	}
-	pr := ProbeOAuth("/tmp/home")
-	if !pr.Found || gotSpec.Service != KeychainService || gotSpec.Account != KeychainAccount {
-		t.Fatalf("unexpected ProbeOAuth result=%+v spec=%+v", pr, gotSpec)
+	mode, pr := ProbeOAuth(home)
+	if mode != LoginLegacy || !pr.Found || gotSpec.Service != KeychainService || gotSpec.Account != KeychainAccount {
+		t.Fatalf("unexpected ProbeOAuth mode=%q result=%+v spec=%+v", mode, pr, gotSpec)
+	}
+}
+
+func writeUnifiedMarker(t *testing.T, home string, data []byte) {
+	t.Helper()
+	p := filepath.Join(home, filepath.FromSlash(HostUnifiedSessionRel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoginMode(t *testing.T) {
+	env := func(v string) func(string) string {
+		return func(k string) string {
+			if k == UnifiedLoginEnv {
+				return v
+			}
+			return ""
+		}
+	}
+	tests := []struct {
+		name   string
+		marker []byte // nil: no marker
+		env    string
+		want   string
+	}{
+		{name: "no marker", want: LoginLegacy},
+		{name: "no marker, env true", env: "true", want: LoginLegacy},
+		{name: "empty marker", marker: []byte{}, want: LoginUnified},
+		{name: "garbage marker", marker: []byte("garbage"), want: LoginUnified},
+		{name: "marker, env true", marker: []byte{}, env: "true", want: LoginUnified},
+		{name: "marker, env false", marker: []byte{}, env: "false", want: LoginLegacy},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			if tt.marker != nil {
+				writeUnifiedMarker(t, home, tt.marker)
+			}
+			got, err := LoginMode(home, env(tt.env))
+			if err != nil || got != tt.want {
+				t.Fatalf("LoginMode() = %q, %v; want %q", got, err, tt.want)
+			}
+		})
+	}
+
+	t.Run("marker that is a directory is an error", func(t *testing.T) {
+		home := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(HostUnifiedSessionRel)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := LoginMode(home, env("")); err == nil {
+			t.Fatalf("LoginMode() = %q, want error", got)
+		}
+	})
+}
+
+func TestLoadOAuthUnifiedNoFallback(t *testing.T) {
+	origRead, origProbe, origEnv := readOAuth, probeOAuth, hostGetenv
+	t.Cleanup(func() { readOAuth, probeOAuth, hostGetenv = origRead, origProbe, origEnv })
+	hostGetenv = func(string) string { return "" }
+	home := t.TempDir()
+	writeUnifiedMarker(t, home, nil)
+
+	raw := []byte(`{"auth_method":"consumer","unified":true,"token":{"access_token":"acc","refresh_token":"ref"}}`)
+	var specs []oauthbridge.Spec
+	readOAuth = func(spec oauthbridge.Spec) (oauthbridge.Result, error) {
+		specs = append(specs, spec)
+		return oauthbridge.Result{Source: oauthbridge.SourceFile, Location: "oauth-file", Raw: raw}, nil
+	}
+	res, err := LoadOAuth(home)
+	if err != nil {
+		t.Fatalf("LoadOAuth() unexpected error: %v", err)
+	}
+	if res.Mode != LoginUnified || !bytes.Equal(res.Raw, raw) {
+		t.Fatalf("LoadOAuth() = mode %q raw %q", res.Mode, res.Raw)
+	}
+	wantFile := filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified")
+	if len(specs) != 1 || specs[0].Account != UnifiedKeychainAccount || specs[0].FilePath != wantFile {
+		t.Fatalf("read specs = %+v, want one unified spec", specs)
+	}
+
+	// A missing unified credential never falls back to the legacy slot.
+	specs = nil
+	readOAuth = func(spec oauthbridge.Spec) (oauthbridge.Result, error) {
+		specs = append(specs, spec)
+		if spec.Account == KeychainAccount {
+			return oauthbridge.Result{Source: oauthbridge.SourceKeychain, Raw: raw}, nil
+		}
+		return oauthbridge.Result{}, oauthbridge.ErrNotFound
+	}
+	_, err = LoadOAuth(home)
+	if !errors.Is(err, oauthbridge.ErrNotFound) || !strings.Contains(err.Error(), "unified login") {
+		t.Fatalf("LoadOAuth() err = %v, want unified ErrNotFound", err)
+	}
+	if len(specs) != 1 || specs[0].Account != UnifiedKeychainAccount {
+		t.Fatalf("read specs = %+v, want only the unified slot", specs)
+	}
+
+	// AGY_UNIFIED_LOGIN=false on the host selects legacy despite the marker.
+	hostGetenv = func(k string) string {
+		if k == UnifiedLoginEnv {
+			return "false"
+		}
+		return ""
+	}
+	var gotSpec oauthbridge.Spec
+	probeOAuth = func(spec oauthbridge.Spec) oauthbridge.ProbeResult {
+		gotSpec = spec
+		return oauthbridge.ProbeResult{}
+	}
+	if mode, _ := ProbeOAuth(home); mode != LoginLegacy || gotSpec.Account != KeychainAccount {
+		t.Fatalf("ProbeOAuth() mode=%q spec=%+v, want legacy", mode, gotSpec)
 	}
 }
 

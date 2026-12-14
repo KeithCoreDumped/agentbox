@@ -104,6 +104,7 @@ func TestAgyEnvPassthroughAndNever(t *testing.T) {
 		"GOOGLE_GEMINI_BASE_URL=https://gemini.example",
 		"AGY_CLI_THEME=dark",
 		"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=0",
+		"AGY_UNIFIED_LOGIN=true",
 		"AGY_CLI_DISABLE_AUTO_UPDATE=0",
 		"AGY_ACCOUNT=alice@example.com",
 		"AGY_ADC_AUTH=1",
@@ -129,6 +130,7 @@ func TestAgyEnvPassthroughAndNever(t *testing.T) {
 	explicitWL := config.EnvRules{
 		Allow: []string{
 			"AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+			"AGY_UNIFIED_LOGIN",
 			"AGY_CLI_DISABLE_AUTO_UPDATE",
 			"AGY_ACCOUNT",
 			"AGY_ADC_AUTH",
@@ -142,6 +144,7 @@ func TestAgyEnvPassthroughAndNever(t *testing.T) {
 	}
 	blockedEnv := []string{
 		"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1",
+		"AGY_UNIFIED_LOGIN=false",
 		"AGY_CLI_DISABLE_AUTO_UPDATE=1",
 		"AGY_ACCOUNT=alice",
 		"AGY_ADC_AUTH=1",

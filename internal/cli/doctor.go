@@ -37,6 +37,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/shim"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
 	"github.com/KeithCoreDumped/agentbox/internal/uvcache"
+	semver "github.com/KeithCoreDumped/agentbox/internal/version"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -546,7 +547,16 @@ func (d *doctor) agyBridge(cfg config.Config) {
 				agybridge.APIKeyEnv, agybridge.APIKeyEnv)
 		}
 	default:
-		res := doctorProbeAgyOAuth(home, d.input)
+		mode, res := doctorProbeAgyOAuth(home, d.input)
+		if mode != "" {
+			d.info("agy login mode: %s", mode)
+		}
+		if mode == agybridge.LoginUnified {
+			if e, ok := tools.CurrentEntry(paths.ToolsDir(), "agy"); ok && semver.Compare(e.Version, agybridge.MinUnifiedVersion) < 0 {
+				d.warn("host agy uses unified login, but the published container agy %s predates %s and ignores unified credentials; update agy on the host",
+					e.Version, agybridge.MinUnifiedVersion)
+			}
+		}
 		if res.KeyringError != "" {
 			d.warn("agy keyring: %s", res.KeyringError)
 		}

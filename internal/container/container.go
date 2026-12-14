@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/KeithCoreDumped/agentbox/internal/agybridge"
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
@@ -1911,7 +1912,7 @@ func execRoot(nameOrID string, argv []string) (string, error) {
 // are delivered only for the duration of a session and must be scrubbed on
 // container start if left behind by a prior crash or SIGKILL.
 var EphemeralCredentialPaths = map[string][]string{
-	"agy": {".gemini/antigravity-cli/antigravity-oauth-token"},
+	"agy": agybridge.GuestCredentialPaths(),
 }
 
 // cleanupEphemeralCredentials best-effort removes residual ephemeral

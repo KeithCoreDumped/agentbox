@@ -29,21 +29,47 @@ const (
 	// APIKeyEnv is the only variable that selects API key mode.
 	APIKeyEnv = "GEMINI_API_KEY"
 
-	// KeychainService and KeychainAccount identify agy's keyring slot.
-	KeychainService = "gemini"
-	KeychainAccount = "antigravity"
+	// KeychainService and KeychainAccount identify agy's legacy keyring slot;
+	// UnifiedKeychainAccount is the slot used under unified login.
+	KeychainService        = "gemini"
+	KeychainAccount        = "antigravity"
+	UnifiedKeychainAccount = "antigravity-unified"
 	// KeyringPrefix is the zalando/go-keyring base64 payload prefix.
 	KeyringPrefix = "go-keyring-base64:"
 
-	// GuestOAuthTokenPath is the $HOME-relative token path inside the container.
+	// LoginLegacy and LoginUnified name agy's two OAuth storage layouts.
+	// agy (>= 1.5.30) uses the unified layout whenever the unified session
+	// marker exists, whatever its content, unless AGY_UNIFIED_LOGIN=false;
+	// in that layout it reads only the -unified token and ignores the
+	// legacy one. agy 1.5.29 and earlier ignore the unified files entirely.
+	LoginLegacy  = "legacy"
+	LoginUnified = "unified"
+	// UnifiedLoginEnv is agy's override; only "false" changes the mode.
+	UnifiedLoginEnv = "AGY_UNIFIED_LOGIN"
+	// MinUnifiedVersion is the first agy release that reads unified files.
+	MinUnifiedVersion = "1.5.30"
+
+	// GuestOAuthTokenPath is the $HOME-relative legacy token path inside the
+	// container; the host fallback file uses the same relative path.
 	GuestOAuthTokenPath = ".gemini/antigravity-cli/antigravity-oauth-token"
+	// GuestUnifiedOAuthTokenPath is the unified-login token path.
+	GuestUnifiedOAuthTokenPath = ".gemini/antigravity-cli/antigravity-oauth-token-unified"
+	// GuestUnifiedSessionPath is the unified-login mode marker. Only its
+	// existence matters to agy; Agentbox stages it empty.
+	GuestUnifiedSessionPath = ".gemini/antigravity-cli/antigravity-oauth-token-unified-session"
 	// HostOAuthTokenRel is the $HOME-relative fallback token file on the host.
-	HostOAuthTokenRel = ".gemini/antigravity-cli/antigravity-oauth-token"
+	HostOAuthTokenRel = GuestOAuthTokenPath
+	// HostUnifiedOAuthTokenRel is the unified-login token file on the host.
+	HostUnifiedOAuthTokenRel = GuestUnifiedOAuthTokenPath
+	// HostUnifiedSessionRel is the unified-login marker on the host.
+	HostUnifiedSessionRel = GuestUnifiedSessionPath
 	// HostSettingsRel is the $HOME-relative agy settings file on the host.
 	HostSettingsRel = ".gemini/antigravity-cli/settings.json"
 
 	// OAuthExecFileSuffix is the per-session staged OAuth token filename suffix.
 	OAuthExecFileSuffix = "agy-oauth-token"
+	// UnifiedSessionExecFileSuffix is the per-session staged empty marker.
+	UnifiedSessionExecFileSuffix = "agy-unified-session"
 	// SettingsExecFileSuffix is the per-session staged settings filename suffix.
 	SettingsExecFileSuffix = "agy-settings.json"
 
@@ -63,7 +89,38 @@ const (
 var (
 	readOAuth  = oauthbridge.Read
 	probeOAuth = oauthbridge.Probe
+	hostGetenv = os.Getenv
 )
+
+// GuestCredentialPaths lists every $HOME-relative credential path Agentbox
+// may stage for agy in either login mode. Sessions clean up all of them so
+// that residue from a session in the other mode cannot steer agy.
+func GuestCredentialPaths() []string {
+	return []string{GuestOAuthTokenPath, GuestUnifiedOAuthTokenPath, GuestUnifiedSessionPath}
+}
+
+// LoginMode reports which OAuth storage layout host agy uses: unified when
+// the unified session marker exists (any content) and AGY_UNIFIED_LOGIN is
+// not "false", legacy otherwise. A marker that exists but cannot be
+// inspected safely is an error rather than a guess.
+func LoginMode(home string, getenv func(string) string, input ...*hostinput.Reader) (string, error) {
+	if getenv != nil && strings.TrimSpace(getenv(UnifiedLoginEnv)) == "false" {
+		return LoginLegacy, nil
+	}
+	h := resolveHome(home)
+	if h == "" {
+		return LoginLegacy, nil
+	}
+	marker := filepath.Join(h, filepath.FromSlash(HostUnifiedSessionRel))
+	err := hostinput.First(input).Check(marker, hostinput.MaxConfigSize)
+	if errors.Is(err, fs.ErrNotExist) {
+		return LoginLegacy, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("cannot inspect agy unified login marker %s: %w", marker, err)
+	}
+	return LoginUnified, nil
+}
 
 // FixedEnv returns the environment variables Agentbox always injects for
 // managed agy sessions.
@@ -85,15 +142,21 @@ func resolveHome(home string) string {
 	return h
 }
 
-// OAuthSpec returns the oauthbridge.Spec for locating agy's host OAuth token.
-func OAuthSpec(home string) oauthbridge.Spec {
+// OAuthSpec returns the oauthbridge.Spec for locating agy's host OAuth token
+// in the given login mode. The modes never fall back to each other: a stale
+// credential of the inactive mode must not be delivered.
+func OAuthSpec(home, mode string) oauthbridge.Spec {
+	account, rel := KeychainAccount, HostOAuthTokenRel
+	if mode == LoginUnified {
+		account, rel = UnifiedKeychainAccount, HostUnifiedOAuthTokenRel
+	}
 	var filePath string
 	if h := resolveHome(home); h != "" {
-		filePath = filepath.Join(h, filepath.FromSlash(HostOAuthTokenRel))
+		filePath = filepath.Join(h, filepath.FromSlash(rel))
 	}
 	return oauthbridge.Spec{
 		Service:       KeychainService,
-		Account:       KeychainAccount,
+		Account:       account,
 		FilePath:      filePath,
 		KeyringPrefix: KeyringPrefix,
 	}
@@ -159,27 +222,46 @@ func ValidateOAuthToken(raw []byte) error {
 	return nil
 }
 
-// LoadOAuth reads and validates the host agy OAuth credential. Result.Raw is
-// preserved verbatim (exact bytes, no field reassembly).
-func LoadOAuth(home string, input ...*hostinput.Reader) (oauthbridge.Result, error) {
-	spec := OAuthSpec(home)
-	spec.Input = hostinput.First(input)
-	res, err := readOAuth(spec)
-	if err != nil {
-		return oauthbridge.Result{}, fmt.Errorf("cannot load agy OAuth credential (%w); sign in on the host with `agy` or set GEMINI_API_KEY", err)
-	}
-	if err := ValidateOAuthToken(res.Raw); err != nil {
-		return oauthbridge.Result{}, fmt.Errorf("agy OAuth credential from %s is invalid: %w; sign in on the host with a personal consumer account using `agy` or set GEMINI_API_KEY", res.Location, err)
-	}
-	return res, nil
+// Credential is a validated host agy OAuth credential and the login mode it
+// belongs to, which decides where it is staged in the container.
+type Credential struct {
+	oauthbridge.Result
+	Mode string
 }
 
-// ProbeOAuth checks whether a host agy OAuth credential is present without
-// reading secret values.
-func ProbeOAuth(home string, input ...*hostinput.Reader) oauthbridge.ProbeResult {
-	spec := OAuthSpec(home)
-	spec.Input = hostinput.First(input)
-	return probeOAuth(spec)
+// LoadOAuth detects the host login mode, then reads and validates that
+// mode's agy OAuth credential. Result.Raw is preserved verbatim (exact
+// bytes, no field reassembly).
+func LoadOAuth(home string, input ...*hostinput.Reader) (Credential, error) {
+	in := hostinput.First(input)
+	mode, err := LoginMode(home, hostGetenv, in)
+	if err != nil {
+		return Credential{}, fmt.Errorf("cannot load agy OAuth credential (%w); sign in on the host with `agy` or set GEMINI_API_KEY", err)
+	}
+	spec := OAuthSpec(home, mode)
+	spec.Input = in
+	res, err := readOAuth(spec)
+	if err != nil {
+		return Credential{}, fmt.Errorf("cannot load agy OAuth credential for %s login (%w); sign in on the host with `agy` or set GEMINI_API_KEY", mode, err)
+	}
+	if err := ValidateOAuthToken(res.Raw); err != nil {
+		return Credential{}, fmt.Errorf("agy OAuth credential (%s login) from %s is invalid: %w; sign in on the host with a personal consumer account using `agy` or set GEMINI_API_KEY", mode, res.Location, err)
+	}
+	return Credential{Result: res, Mode: mode}, nil
+}
+
+// ProbeOAuth detects the host login mode and checks whether that mode's agy
+// OAuth credential is present without reading secret values. A marker that
+// cannot be inspected is reported as a file error.
+func ProbeOAuth(home string, input ...*hostinput.Reader) (string, oauthbridge.ProbeResult) {
+	in := hostinput.First(input)
+	mode, err := LoginMode(home, hostGetenv, in)
+	if err != nil {
+		return "", oauthbridge.ProbeResult{FileError: err.Error()}
+	}
+	spec := OAuthSpec(home, mode)
+	spec.Input = in
+	return mode, probeOAuth(spec)
 }
 
 // CallerSettings reports whether the caller's argv already carries --settings

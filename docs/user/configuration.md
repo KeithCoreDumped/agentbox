@@ -100,6 +100,7 @@ npm = "https://mirror.example/npm"
 `agy` 支持两种显式互斥的认证模式，不混用、不静默回退：
 
 * **OAuth（默认，未设置 `GEMINI_API_KEY`）**：先在宿主完成个人 Google 账号的 `agy` 登录。每次 managed 会话启动前，Agentbox 读取宿主凭证（macOS 经 Keychain、Linux 经 Secret Service `secret-tool`，不可用或条目不存在时回落到 `~/.gemini/antigravity-cli/antigravity-oauth-token`），以会话期临时文件投递进容器，并在会话结束后尽力删除，不回传宿主。
+  * **Unified 登录**：宿主 `agy` 1.5.30 起若存在 `~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session`（且宿主未设置 `AGY_UNIFIED_LOGIN=false`），Agentbox 改读 unified 凭证（Keychain / Secret Service 账户 `antigravity-unified`，文件回落 `antigravity-oauth-token-unified`），并在容器内放置同名凭证与会话标记，容器内 `agy` 需为 1.5.30 或更高版本。两种登录方式之间不互相回退。`agentbox doctor` 显示检测到的登录方式。
   * **账号限制**：仅支持 refresh token 不轮换的**个人账号**（`consumer`）。**不支持**企业账号 / Workforce Identity Federation、Application Default Credentials（`AGY_ADC_AUTH`）、企业模型网关（`AGY_LLM_GATEWAY_*`）或会轮换 refresh token 的账号。
   * Linux 宿主如使用 Secret Service 存储凭证，需要安装 `secret-tool`（libsecret 工具）且会话总线可用，否则改用文件存储。
 * **API Key**：生效的会话环境包含非空 `GEMINI_API_KEY`（及可选 `GOOGLE_GEMINI_BASE_URL`；`agy` 不接受 `GOOGLE_API_KEY`）时走 API Key 模式，不读取宿主 OAuth 凭证，并在启动前清理容器内残留的 OAuth 文件（同一容器仍有 OAuth 模式的 `agy` 会话在运行时保留）。

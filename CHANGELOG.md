@@ -4,6 +4,13 @@
 
 记录从下列版本开始，此前的版本不再补记。
 
+## v2.11.3-alpha.1
+
+### 修复
+
+* 宿主 `agy` 1.5.30 起使用 unified 登录后，凭证改存为 `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`（Keychain / Secret Service 账户 `antigravity-unified`），Agentbox 仍读取旧路径，managed `agy` 会话因此找不到宿主凭证。现在 Agentbox 按宿主是否存在 `antigravity-oauth-token-unified-session` 判断登录方式，读取对应凭证，并在容器内放置同名凭证与会话标记，不注入额外环境变量；两种登录方式之间不互相回退。容器内 `agy` 需为 1.5.30 或更高版本，`agentbox doctor` 显示检测到的登录方式，并在容器内版本过旧时警告。宿主的 `AGY_UNIFIED_LOGIN` 不再转发进容器。只需更新 Agentbox CLI，无需重建容器。
+* WSL2 宿主上的 `reg.exe` 替身此前只在新建或替换容器时安装。现在会话启动已停止的容器、GPU 驱动恢复后，以及保留运行中容器的升级之后也会安装；非 WSL2 宿主不再执行这一步。
+
 ## v2.11.2
 
 ### 修复
