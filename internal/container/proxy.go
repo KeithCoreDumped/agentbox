@@ -589,6 +589,9 @@ func startContainer(c Info, w io.Writer, readers ...*hostinput.Reader) (err erro
 	}
 
 	defer func() {
+		if err != nil && !c.Running() {
+			err = gpuStartError(c, err)
+		}
 		if err == nil && !c.Running() {
 			recordGPUDriver(c)
 			if c.Labels[uvcache.Label] == "true" {

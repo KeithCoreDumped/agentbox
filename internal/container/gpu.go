@@ -9,6 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
@@ -29,15 +33,36 @@ type DeviceRequest struct {
 const (
 	GPUOff      = "off"
 	GPUAll      = "all"
+	GPUCDI      = "cdi"
 	GPUMismatch = "mismatch"
 	GPUUnknown  = "unknown"
 )
 
-func ExpectedGPU(enabled bool) string {
-	if enabled {
+// cdiDevice is the CDI name requested for gpu = "cdi"; the CLI records it
+// as a DeviceRequest with Driver "cdi".
+const cdiDevice = "nvidia.com/gpu=all"
+
+func ExpectedGPU(g grants.Grant) string {
+	switch g.GPUMode() {
+	case grants.GPUCDI:
+		return GPUCDI
+	case grants.GPUToolkit:
 		return GPUAll
 	}
 	return GPUOff
+}
+
+// GPUOn reports whether an actual request state grants GPUs.
+func GPUOn(state string) bool { return state == GPUAll || state == GPUCDI }
+
+func gpuCreateArgs(g grants.Grant) []string {
+	switch g.GPUMode() {
+	case grants.GPUCDI:
+		return []string{"--device", cdiDevice}
+	case grants.GPUToolkit:
+		return []string{"--gpus", "all"}
+	}
+	return nil
 }
 
 func (c Info) GPUState() string {
@@ -52,6 +77,12 @@ func (c Info) GPUState() string {
 		return GPUMismatch
 	}
 	d := r[0]
+	if d.Driver == "cdi" {
+		if d.Count == 0 && len(d.DeviceIDs) == 1 && d.DeviceIDs[0] == cdiDevice && len(d.Options) == 0 && len(d.Capabilities) == 0 {
+			return GPUCDI
+		}
+		return GPUMismatch
+	}
 	if d.Count != -1 || len(d.DeviceIDs) != 0 || len(d.Options) != 0 || (d.Driver != "" && d.Driver != "nvidia") {
 		return GPUMismatch
 	}
@@ -76,7 +107,7 @@ var readGPUDriver = func() (string, error) {
 func driverPath(c Info) string { return filepath.Join(c.RunDir(), "gpu-driver") }
 
 func recordGPUDriver(c Info) {
-	if c.GPUState() != GPUAll {
+	if !GPUOn(c.GPUState()) {
 		return
 	}
 	v, err := readGPUDriver()
@@ -91,7 +122,7 @@ func recordGPUDriver(c Info) {
 
 // GPUDriverState only reads host metadata. It does not probe or start containers.
 func GPUDriverState(c Info) string {
-	if c.GPUState() != GPUAll {
+	if !GPUOn(c.GPUState()) {
 		return "not applicable"
 	}
 	v, err := readGPUDriver()
@@ -121,6 +152,13 @@ func recoverGPUDriver(c *Info, w io.Writer) error {
 	}
 	if len(held) > 0 {
 		return fmt.Errorf("host NVIDIA driver changed; container restart required; end active sessions and retry")
+	}
+	if c.GPUState() == GPUCDI {
+		// CDI injects what the spec names: a restart with a stale spec fails,
+		// so keep the running container until the spec is regenerated.
+		if err := checkCDISpec(); err != nil {
+			return fmt.Errorf("host NVIDIA driver changed; container restart required: %w", err)
+		}
 	}
 	fmt.Fprintln(w, "agentbox: host NVIDIA driver changed; restarting idle container")
 	if err := Stop(c.ID); err != nil {
@@ -201,24 +239,212 @@ func cleanGPUPlaceholders(c Info, o createOpts, w io.Writer) {
 var dxgDevice = "/dev/dxg"
 
 // checkGPUHost is the read-only host preflight for a grant that requests
-// GPUs. It checks only that a host NVIDIA driver is present: a native
-// Linux driver (/proc/driver/nvidia/version) or the WSL2 GPU device
-// (/dev/dxg). dockerd registers its nvidia device driver when it finds
-// nvidia-container-runtime-hook or nvidia-cdi-hook in its own PATH, and
-// `docker info` reports neither, so a Docker that cannot satisfy --gpus
-// surfaces docker's own start error.
-func checkGPUHost() error {
+// GPUs. It checks that a host NVIDIA driver is present: a native Linux
+// driver (/proc/driver/nvidia/version) or the WSL2 GPU device (/dev/dxg).
+// For the Toolkit mode dockerd registers its nvidia device driver when it
+// finds nvidia-container-runtime-hook or nvidia-cdi-hook in its own PATH,
+// and `docker info` reports neither, so a Docker that cannot satisfy --gpus
+// surfaces docker's start error, which gpuStartError annotates. The CDI
+// mode additionally checks the daemon's CDI spec (checkCDISpec).
+func checkGPUHost(g grants.Grant) error {
 	v, err := readGPUDriver()
-	if err == nil && v != "" {
-		return nil
+	if err != nil || v == "" {
+		if _, derr := os.Stat(dxgDevice); derr != nil {
+			if err == nil {
+				err = errors.New("/proc/driver/nvidia/version is empty")
+			}
+			return fmt.Errorf("gpu is enabled but no host NVIDIA driver was found (%v; no WSL2 %s); install the NVIDIA driver, or set `gpu = false` and run `agentbox grant apply`", err, dxgDevice)
+		}
 	}
-	if _, derr := os.Stat(dxgDevice); derr == nil {
-		return nil
+	if g.GPUMode() == grants.GPUCDI {
+		return checkCDISpec()
 	}
+	return nil
+}
+
+const (
+	toolkitDocURL = "https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html"
+	cdiDocURL     = "https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/cdi-support.html"
+)
+
+// cdiSpecDirs and cdiDiscovered read the daemon's CDI view. known is false
+// when the daemon does not report discovered devices (Docker < 28).
+var cdiSpecDirs = func() ([]string, error) {
+	out, err := runDocker("info", "--format", "{{json .CDISpecDirs}}")
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	if err := json.Unmarshal(bytes.TrimSpace(out), &dirs); err != nil {
+		return nil, fmt.Errorf("parse CDISpecDirs: %w", err)
+	}
+	return dirs, nil
+}
+
+var cdiDiscovered = func() (ids []string, known bool) {
+	out, err := runDocker("info", "--format", "{{json .DiscoveredDevices}}")
+	if err != nil {
+		return nil, false
+	}
+	var devs []struct{ Source, ID string }
+	if json.Unmarshal(bytes.TrimSpace(out), &devs) != nil {
+		return nil, false
+	}
+	for _, d := range devs {
+		if d.Source == "cdi" {
+			ids = append(ids, d.ID)
+		}
+	}
+	return ids, true
+}
+
+// nvidiaCDISpecs returns the contents of readable spec files for the
+// nvidia.com/gpu kind. Like CDI it reads only the top level of each dir.
+func nvidiaCDISpecs(dirs []string) map[string]string {
+	specs := map[string]string{}
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			switch filepath.Ext(e.Name()) {
+			case ".json", ".yaml", ".yml":
+			default:
+				continue
+			}
+			p := filepath.Join(dir, e.Name())
+			if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() || fi.Size() > 16<<20 {
+				continue
+			}
+			b, err := os.ReadFile(p)
+			if err == nil && bytes.Contains(b, []byte("nvidia.com/gpu")) {
+				specs[p] = string(b)
+			}
+		}
+	}
+	return specs
+}
+
+var driverVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+(\.[0-9]+)*$`)
+
+// gpuDriverVersion extracts e.g. 550.54.15 from the NVRM version line.
+func gpuDriverVersion() string {
+	v, err := readGPUDriver()
+	if err != nil {
+		return ""
+	}
+	for _, f := range strings.Fields(v) {
+		if driverVersionPattern.MatchString(f) {
+			return f
+		}
+	}
+	return ""
+}
+
+// cdiOutputDir picks the daemon CDI directory the hint suggests: one under
+// HOME survives reboots and needs no root, then /run/user, then the first.
+func cdiOutputDir(dirs []string) string {
+	home, _ := os.UserHomeDir()
+	for _, prefix := range []string{home + string(filepath.Separator), "/run/user/"} {
+		if prefix == string(filepath.Separator) {
+			continue
+		}
+		for _, d := range dirs {
+			if strings.HasPrefix(d, prefix) {
+				return d
+			}
+		}
+	}
+	if len(dirs) > 0 {
+		return dirs[0]
+	}
+	return "/etc/cdi"
+}
+
+func cdiGenerateHint(dirs []string) string {
+	return fmt.Sprintf("generate it with `nvidia-ctk cdi generate --nvidia-cdi-hook-path \"$(command -v nvidia-ctk)\" --output %s/nvidia.yaml` (nvidia-ctk may be the standalone binary from NVIDIA's package; keep it at that path, containers run it as a hook on start; re-run after every driver upgrade; see %s)", cdiOutputDir(dirs), cdiDocURL)
+}
+
+// checkCDISpec verifies that the daemon has CDI enabled, can resolve
+// nvidia.com/gpu=all, and that a readable NVIDIA spec matches the host
+// driver version. It reads files and docker info only.
+func checkCDISpec() error {
+	dirs, err := cdiSpecDirs()
+	if err != nil {
+		return fmt.Errorf(`gpu = "cdi": cannot read the Docker CDI configuration: %v`, err)
+	}
+	if len(dirs) == 0 {
+		return errors.New(`gpu = "cdi" but the Docker daemon has CDI disabled (docker info lists no CDI spec directories; CDI needs Docker 25+ and is enabled by default since 28); enable CDI or use gpu = true with NVIDIA Container Toolkit`)
+	}
+	specs := nvidiaCDISpecs(dirs)
+	ids, known := cdiDiscovered()
+	if known && !slices.Contains(ids, cdiDevice) || !known && len(specs) == 0 {
+		return fmt.Errorf(`gpu = "cdi" but the Docker daemon has no CDI device %s (spec directories: %s); %s`, cdiDevice, strings.Join(dirs, ", "), cdiGenerateHint(dirs))
+	}
+	if v := gpuDriverVersion(); v != "" && len(specs) > 0 {
+		for _, spec := range specs {
+			if strings.Contains(spec, v) {
+				return nil
+			}
+		}
+		paths := make([]string, 0, len(specs))
+		for p := range specs {
+			paths = append(paths, p)
+		}
+		sort.Strings(paths)
+		return fmt.Errorf(`gpu = "cdi" but the NVIDIA CDI spec (%s) does not match host driver %s; regenerate it: %s`, strings.Join(paths, ", "), v, cdiGenerateHint(dirs))
+	}
+	return nil
+}
+
+// toolkitHooks are the binaries whose presence in dockerd's PATH makes
+// --gpus work; the host PATH is only an approximation of dockerd's.
+var toolkitHooks = []string{"nvidia-container-runtime-hook", "nvidia-cdi-hook"}
+
+var lookToolkit = func() bool {
+	for _, name := range toolkitHooks {
+		if _, err := exec.LookPath(name); err == nil {
+			return true
+		}
+		for _, dir := range []string{"/usr/bin", "/usr/local/bin"} {
+			if fi, err := os.Stat(filepath.Join(dir, name)); err == nil && fi.Mode().IsRegular() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ToolkitWarning is a doctor hint for gpu = true when no Toolkit hook is
+// visible on the host. It never blocks: dockerd's PATH may differ.
+func ToolkitWarning() string {
+	if lookToolkit() {
+		return ""
+	}
+	msg := fmt.Sprintf("gpu = true but NVIDIA Container Toolkit (%s) was not found; docker --gpus will fail to start the container: install and configure it (%s), or use gpu = \"cdi\"", strings.Join(toolkitHooks, " / "), toolkitDocURL)
+	if ids, known := cdiDiscovered(); known && slices.Contains(ids, cdiDevice) {
+		return msg + " (the daemon already resolves " + cdiDevice + ")"
+	}
+	return msg + " with a CDI spec generated by nvidia-ctk, no root install needed (" + cdiDocURL + ")"
+}
+
+// gpuStartError adds the next step to docker's start failure for GPU containers.
+func gpuStartError(c Info, err error) error {
 	if err == nil {
-		err = errors.New("/proc/driver/nvidia/version is empty")
+		return nil
 	}
-	return fmt.Errorf("gpu = true but no host NVIDIA driver was found (%v; no WSL2 %s); install the NVIDIA driver and install and configure NVIDIA Container Toolkit, or set `gpu = false` and run `agentbox grant apply`", err, dxgDevice)
+	switch c.GPUState() {
+	case GPUAll:
+		if strings.Contains(err.Error(), "could not select device driver") {
+			return fmt.Errorf("%w; NVIDIA Container Toolkit is not available to this Docker daemon: install and configure it (%s), or set gpu = \"cdi\" and generate a CDI spec with nvidia-ctk (no root install needed; %s), or set gpu = false; then run `agentbox grant apply`", err, toolkitDocURL, cdiDocURL)
+		}
+	case GPUCDI:
+		if cerr := checkCDISpec(); cerr != nil {
+			return fmt.Errorf("%w; %v", err, cerr)
+		}
+	}
+	return err
 }
 
 func hasNewMounts(old []LiveMount, g grants.Grant, root, runDir, home string) bool {
@@ -261,4 +487,27 @@ func GPUExposureWarnings(image string) []string {
 		}
 	}
 	return notes
+}
+
+func gpuGrantValue(g grants.Grant) string {
+	if g.GPUCDI {
+		return `"cdi"`
+	}
+	return strconv.FormatBool(g.GPU)
+}
+
+// GPUHostWarnings are read-only doctor checks of the host side of a GPU
+// grant: the Toolkit hook for gpu = true, the CDI spec for gpu = "cdi".
+func GPUHostWarnings(g grants.Grant) []string {
+	switch g.GPUMode() {
+	case grants.GPUToolkit:
+		if w := ToolkitWarning(); w != "" {
+			return []string{w}
+		}
+	case grants.GPUCDI:
+		if err := checkCDISpec(); err != nil {
+			return []string{err.Error()}
+		}
+	}
+	return nil
 }

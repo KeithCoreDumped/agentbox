@@ -149,7 +149,7 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 	// The new container requests GPUs: check the host before saving the
 	// writable layer, the expensive step a missing driver would waste.
 	if g.GPU {
-		if err := checkGPUHost(); err != nil {
+		if err := checkGPUHost(g); err != nil {
 			return nil, fail(err)
 		}
 	}

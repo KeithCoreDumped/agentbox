@@ -343,7 +343,9 @@ for i, arg in enumerate(args):
         c['HostConfig']['ShmSize'] = int(arg.split('=',1)[1])
     if arg == '--gpus':
         requests.append({'Count':-1, 'Capabilities':[['gpu']]})
-    if arg == '--device':
+    if arg == '--device' and args[i+1].startswith('nvidia.com/'):
+        requests.append({'Driver':'cdi', 'Count':0, 'DeviceIDs':[args[i+1]]})
+    elif arg == '--device':
         devices.append({'PathOnHost':args[i+1], 'PathInContainer':args[i+1], 'CgroupPermissions':'rwm'})
     if arg == '--group-add':
         groups.append(args[i+1])
@@ -381,7 +383,7 @@ PY
   stop|start)
     echo "$@" >> "$dir/calls"
     target="$2"
-    if [ "$1" = start ] && [ -f "$dir/fail-start-$target" ]; then echo "start failed: runc create failed" >&2; exit 1; fi
+    if [ "$1" = start ] && [ -f "$dir/fail-start-$target" ]; then msg=$(cat "$dir/fail-start-$target"); echo "${msg:-start failed: runc create failed}" >&2; exit 1; fi
     cid="$target"
     if [ ! -f "$dir/json/$target" ] && [ -f "$dir/names/$target" ]; then
       cid=$(cat "$dir/names/$target")

@@ -810,7 +810,7 @@ func grantLine(root, profile string, g grants.Grant) string {
 	if len(g.Devices) > 0 {
 		parts = append(parts, plural(len(g.Devices), "device", "devices"))
 	}
-	parts = append(parts, "gpu "+ExpectedGPU(g.GPU))
+	parts = append(parts, "gpu "+ExpectedGPU(g))
 	return file + ": " + strings.Join(parts, ", ")
 }
 
@@ -1156,7 +1156,7 @@ func validateCandidate(c Info, o createOpts) error {
 		c.Labels[LabelGrantsDigest] != grants.Digest(o.Grant) || c.Version() != o.Version {
 		return bad("image, snapshot, grant, or version labels")
 	}
-	if c.GPUState() != ExpectedGPU(o.Grant.GPU) {
+	if c.GPUState() != ExpectedGPU(o.Grant) {
 		return bad("GPU request is " + c.GPUState())
 	}
 	if err := homes.CheckWorkspaceMounts(c.HostMounts, o.Home, o.ID); err != nil {
@@ -1427,10 +1427,10 @@ func createArgs(o createOpts) ([]string, error) {
 		args = append(args, fmt.Sprintf("--shm-size=%d", size))
 	}
 	if o.Grant.GPU {
-		if err := checkGPUHost(); err != nil {
+		if err := checkGPUHost(o.Grant); err != nil {
 			return nil, err
 		}
-		args = append(args, "--gpus", "all")
+		args = append(args, gpuCreateArgs(o.Grant)...)
 	}
 	if o.Grant.Network == "proxy" {
 		args = append(args, "--network", proxyName, "--label", LabelNetwork+"=proxy", "--label", LabelProxyTopology+"="+o.ProxyTopology, "-v", filepath.Join(o.RunDir, "resolv.conf")+":/etc/resolv.conf:ro")

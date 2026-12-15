@@ -30,8 +30,11 @@ workspace = %q
 	if goos == "linux" {
 		s += `
 # Share all NVIDIA GPUs, without reservations or memory/compute quotas.
+# true (= "toolkit") uses NVIDIA Container Toolkit (docker --gpus);
+# "cdi" uses a CDI spec generated with nvidia-ctk (no root install needed).
 # Changes require agentbox grant apply. Keep this key before every table.
 # gpu = true
+# gpu = "cdi"
 
 # With gpu = true the host default CUDA Toolkit (/usr/local/cuda, resolved)
 # is mounted read-only with CUDA_HOME set. Only to pick another installed

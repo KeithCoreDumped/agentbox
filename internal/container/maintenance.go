@@ -319,6 +319,8 @@ func grantDiff(old grants.Snapshot, g grants.Grant) []string {
 	}
 	if old.GPU != g.GPU {
 		out = append(out, "gpu "+onOff(g.GPU))
+	} else if old.GPUCDI != g.GPUCDI {
+		out = append(out, "gpu "+g.GPUMode())
 	}
 	if old.ShmSize != g.ShmSize {
 		out = append(out, "shm_size changed")

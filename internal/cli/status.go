@@ -199,7 +199,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(tw, "grant error:\t%v\n", gerr)
 	} else {
 		fmt.Fprintf(tw, "expected shared memory:\t%s\n", container.ExpectedSharedMemory(g))
-		fmt.Fprintf(tw, "expected GPU:\t%s\n", container.ExpectedGPU(g.GPU))
+		fmt.Fprintf(tw, "expected GPU:\t%s\n", container.ExpectedGPU(g))
 	}
 	if perm, src, err := grants.LoadPermission(root, entry.Profile); err != nil {
 		fmt.Fprintf(tw, "approval default:\terror: %v\n", err)

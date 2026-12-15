@@ -51,11 +51,11 @@ func GrantItems(g grants.Grant, c *Info) []GrantItem {
 	add(false, "network", network, func() string {
 		return yesNo((c.Labels[LabelNetwork] == "proxy") == (g.Network == "proxy"))
 	})
-	add(false, "gpu", strconv.FormatBool(g.GPU), func() string {
+	add(false, "gpu", gpuGrantValue(g), func() string {
 		if c.GPUState() == GPUUnknown {
 			return "unknown"
 		}
-		return yesNo(c.GPUState() == ExpectedGPU(g.GPU))
+		return yesNo(c.GPUState() == ExpectedGPU(g))
 	})
 	add(false, "shm_size", ExpectedSharedMemory(g), func() string {
 		if g.EffectiveShmSize() == 0 {

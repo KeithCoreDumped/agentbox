@@ -114,8 +114,11 @@ type Device struct {
 // the approval default as written in the file ("" when omitted).
 // Permission is read on every exec and never part of the digest.
 type Grant struct {
-	ShmSize    int64
+	ShmSize int64
+	// GPU enables NVIDIA GPU access; GPUCDI selects CDI injection
+	// (gpu = "cdi") instead of the Toolkit's --gpus (gpu = true / "toolkit").
 	GPU        bool
+	GPUCDI     bool
 	UV         bool
 	Conda      bool
 	Network    string
@@ -130,6 +133,41 @@ type Grant struct {
 	// recorded by the existing container, otherwise the discovered one. It is
 	// host state, not part of the digest.
 	CondaPrefix string
+}
+
+// GPU modes of the top-level gpu key: true is "toolkit".
+const (
+	GPUOff     = "off"
+	GPUToolkit = "toolkit"
+	GPUCDI     = "cdi"
+)
+
+// GPUMode returns GPUOff, GPUToolkit or GPUCDI.
+func (g Grant) GPUMode() string {
+	switch {
+	case g.GPUCDI:
+		return GPUCDI
+	case g.GPU:
+		return GPUToolkit
+	}
+	return GPUOff
+}
+
+func gpuValue(v any) (string, error) {
+	switch v := v.(type) {
+	case nil:
+		return GPUOff, nil
+	case bool:
+		if v {
+			return GPUToolkit, nil
+		}
+		return GPUOff, nil
+	case string:
+		if v == GPUToolkit || v == GPUCDI {
+			return v, nil
+		}
+	}
+	return "", fmt.Errorf(`gpu must be true, false, "toolkit" or "cdi"`)
 }
 
 // EffectivePermission returns the approval default and its source.
@@ -221,7 +259,7 @@ type fileTOML struct {
 	Routing    toml.Primitive `toml:"routing"`
 	ShmSize    *string        `toml:"shm_size"`
 	CUDA       *string        `toml:"cuda"`
-	GPU        bool           `toml:"gpu"`
+	GPU        any            `toml:"gpu"`
 	UV         bool           `toml:"uv"`
 	Conda      bool           `toml:"conda"`
 	Network    string         `toml:"network"`
@@ -255,7 +293,12 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 				}
 			}
 		}
-		for _, resource := range []string{"gpu", "conda", "uv"} {
+		if value, exists := raw["gpu"]; exists {
+			if _, err := gpuValue(value); err != nil {
+				return fileTOML{}, err
+			}
+		}
+		for _, resource := range []string{"conda", "uv"} {
 			if value, exists := raw[resource]; exists {
 				if _, ok := value.(bool); !ok {
 					return fileTOML{}, fmt.Errorf("%s must be a boolean", resource)
@@ -328,8 +371,12 @@ func parseWithConda(data []byte, canonical, recordedPrefix string) (Grant, error
 	if err != nil {
 		return Grant{}, err
 	}
-	if f.GPU && hostOS != "linux" {
-		return Grant{}, errors.New("gpu = true is only supported on Linux hosts")
+	gpuMode, err := gpuValue(f.GPU)
+	if err != nil {
+		return Grant{}, err
+	}
+	if gpuMode != GPUOff && hostOS != "linux" {
+		return Grant{}, errors.New("gpu is only supported on Linux hosts")
 	}
 	var shm int64
 	if f.ShmSize != nil {
@@ -338,7 +385,7 @@ func parseWithConda(data []byte, canonical, recordedPrefix string) (Grant, error
 			return Grant{}, err
 		}
 	}
-	g := Grant{ShmSize: shm, UV: f.UV, Conda: f.Conda, GPU: f.GPU, Workspace: canonical, Permission: f.Permission, Network: f.Network}
+	g := Grant{ShmSize: shm, UV: f.UV, Conda: f.Conda, GPU: gpuMode != GPUOff, GPUCDI: gpuMode == GPUCDI, Workspace: canonical, Permission: f.Permission, Network: f.Network}
 	if f.UV && hostOS != "linux" {
 		return Grant{}, errors.New("uv = true is only supported on Linux hosts")
 	}
@@ -520,7 +567,9 @@ func Digest(g Grant) string {
 	if g.Network == "proxy" {
 		b.WriteString("network proxy\n")
 	}
-	if g.GPU {
+	if g.GPUCDI {
+		b.WriteString("gpu cdi\n")
+	} else if g.GPU {
 		b.WriteString("gpu all\n")
 	}
 	if g.CUDA != "" {

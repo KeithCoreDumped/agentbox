@@ -34,6 +34,10 @@ func TestGPUInspect(t *testing.T) {
 		{`{"HostConfig":{"DeviceRequests":[{"Count":-1,"Capabilities":[["gpu"]],"Options":{"x":"y"}}]}}`, GPUMismatch},
 		{`{"HostConfig":{"DeviceRequests":[{"Count":-1,"Capabilities":[["gpu"]]},{"Count":-1,"Capabilities":[["gpu"]]}]}}`, GPUMismatch},
 		{`{"HostConfig":{"DeviceRequests":[{"Count":-1,"Capabilities":[["compute"]]}]}}`, GPUMismatch},
+		{`{"HostConfig":{"DeviceRequests":[{"Driver":"cdi","Count":0,"DeviceIDs":["nvidia.com/gpu=all"],"Capabilities":null,"Options":null}]}}`, GPUCDI},
+		{`{"HostConfig":{"DeviceRequests":[{"Driver":"cdi","DeviceIDs":["nvidia.com/gpu=0"]}]}}`, GPUMismatch},
+		{`{"HostConfig":{"DeviceRequests":[{"Driver":"cdi","DeviceIDs":["nvidia.com/gpu=all","nvidia.com/gpu=0"]}]}}`, GPUMismatch},
+		{`{"HostConfig":{"DeviceRequests":[{"Driver":"cdi","Count":-1,"DeviceIDs":["nvidia.com/gpu=all"]}]}}`, GPUMismatch},
 	} {
 		t.Run(tc.raw, func(t *testing.T) {
 			cs, e := decodeContainerInspect([]byte("[" + tc.raw + "]"))
@@ -49,6 +53,11 @@ func TestGPUInspect(t *testing.T) {
 
 func setGPUGrant(t *testing.T, root string, enabled bool) {
 	t.Helper()
+	setGPUGrantValue(t, root, fmt.Sprint(enabled))
+}
+
+func setGPUGrantValue(t *testing.T, root, value string) {
+	t.Helper()
 	// gpu = true is Linux-only; parse it as Linux so the lifecycle runs on
 	// every development host.
 	t.Cleanup(grants.SetHostOSForTest("linux"))
@@ -56,7 +65,7 @@ func setGPUGrant(t *testing.T, root string, enabled bool) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(fmt.Sprintf("workspace = %q\ngpu = %t\n", root, enabled)), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(fmt.Sprintf("workspace = %q\ngpu = %s\n", root, value)), 0600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -263,7 +272,7 @@ func TestGPUHostPreflight(t *testing.T) {
 	t.Cleanup(func() { readGPUDriver, dxgDevice = original, originalDXG })
 	dxgDevice = filepath.Join(t.TempDir(), "dxg")
 	readGPUDriver = func() (string, error) { return "NVRM version: 580", nil }
-	if err := checkGPUHost(); err != nil {
+	if err := checkGPUHost(grants.Grant{GPU: true}); err != nil {
 		t.Fatal(err)
 	}
 	missing := []func() (string, error){
@@ -272,8 +281,8 @@ func TestGPUHostPreflight(t *testing.T) {
 	}
 	for _, m := range missing {
 		readGPUDriver = m
-		err := checkGPUHost()
-		if err == nil || !strings.Contains(err.Error(), "NVIDIA Container Toolkit") || !strings.Contains(err.Error(), "`gpu = false` and run `agentbox grant apply`") {
+		err := checkGPUHost(grants.Grant{GPU: true})
+		if err == nil || !strings.Contains(err.Error(), "`gpu = false` and run `agentbox grant apply`") {
 			t.Fatalf("err %v", err)
 		}
 	}
@@ -283,7 +292,7 @@ func TestGPUHostPreflight(t *testing.T) {
 	}
 	for _, m := range missing {
 		readGPUDriver = m
-		if err := checkGPUHost(); err != nil {
+		if err := checkGPUHost(grants.Grant{GPU: true}); err != nil {
 			t.Fatalf("WSL2 err %v", err)
 		}
 	}
@@ -310,7 +319,7 @@ func TestGPUPreflightRunsBeforeCommit(t *testing.T) {
 		}
 		var out bytes.Buffer
 		_, err := ApplyGrant(root, "default", "img:tag", Options{Yes: true}, &out)
-		if err == nil || !strings.Contains(err.Error(), "NVIDIA Container Toolkit") || !strings.Contains(err.Error(), "gpu = false") {
+		if err == nil || !strings.Contains(err.Error(), "gpu = false") {
 			t.Fatalf("%s err %v", attempt, err)
 		}
 		if attempt == "resume" && !strings.Contains(out.String(), "resuming the unfinished grant apply") {

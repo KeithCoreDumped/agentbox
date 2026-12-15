@@ -274,7 +274,7 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 		if actual := c.GPUState(); actual == GPUUnknown {
 			a.add(false, "current GPU request: unknown (Docker inspect lacks HostConfig)")
 		}
-		if c.GPUState() == GPUAll {
+		if GPUOn(c.GPUState()) {
 			a.add(false, "GPU driver: "+GPUDriverState(*c))
 		}
 		if blocked, note := CUDAStateOf(*c, g).Note(); note != "" {
@@ -335,7 +335,7 @@ func createDrift(root string, c *Info, g grants.Grant, cu string, cuErr error) b
 	if c.CapDrop != nil && !slices.Contains(*c.CapDrop, "MKNOD") && !slices.Contains(*c.CapDrop, "CAP_MKNOD") {
 		return true
 	}
-	if actual := c.GPUState(); actual != GPUUnknown && actual != ExpectedGPU(g.GPU) {
+	if actual := c.GPUState(); actual != GPUUnknown && actual != ExpectedGPU(g) {
 		return true
 	}
 	if grants.Digest(g) != c.GrantsDigest() || len(grants.ReplacedMounts(c.RunDir())) > 0 {

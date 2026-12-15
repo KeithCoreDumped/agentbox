@@ -26,7 +26,21 @@ func TestGPUParse(t *testing.T) {
 		}
 	}
 	hostOS = "linux"
-	for _, value := range []string{"1", "\"true\"", "[true]", "{}"} {
+	for value, mode := range map[string]string{`"toolkit"`: GPUToolkit, `"cdi"`: GPUCDI, "true": GPUToolkit, "false": GPUOff} {
+		g, err := Parse([]byte("workspace = \""+testWorkspace+"\"\ngpu = "+value+"\n"), testWorkspace)
+		if err != nil || g.GPUMode() != mode || g.GPU != (mode != GPUOff) || g.GPUCDI != (mode == GPUCDI) {
+			t.Fatalf("%s: %+v, %v", value, g, err)
+		}
+	}
+	if g, err := Parse([]byte("workspace = \""+testWorkspace+"\"\ngpu = \"cdi\"\ncuda = \"/nonexistent\"\n"), testWorkspace); err == nil || strings.Contains(err.Error(), "requires gpu") {
+		t.Fatalf("cuda with cdi: %+v, %v", g, err)
+	}
+	hostOS = "darwin"
+	if _, err := Parse([]byte("workspace = \""+testWorkspace+"\"\ngpu = \"cdi\"\n"), testWorkspace); err == nil || !strings.Contains(err.Error(), "Linux") {
+		t.Fatalf("darwin cdi: %v", err)
+	}
+	hostOS = "linux"
+	for _, value := range []string{"1", "\"true\"", "\"all\"", "\"\"", "[true]", "{}"} {
 		_, err := Parse([]byte("workspace = \""+testWorkspace+"\"\ngpu = "+value), testWorkspace)
 		if err == nil || !strings.Contains(err.Error(), "gpu") {
 			t.Fatalf("%s: %v", value, err)
@@ -53,6 +67,14 @@ func TestGPUDigestCompatibilityGolden(t *testing.T) {
 		if got := Digest(tc.g); got != tc.want {
 			t.Errorf("Digest(%+v)=%s, want %s", tc.g, got, tc.want)
 		}
+		if tc.g.GPU {
+			// gpu = true and "toolkit" are the same request; "cdi" is not.
+			cdi := tc.g
+			cdi.GPUCDI = true
+			if Digest(cdi) == tc.want {
+				t.Fatal("CDI did not change digest")
+			}
+		}
 		if !tc.g.GPU {
 			enabled := tc.g
 			enabled.GPU = true
@@ -71,6 +93,12 @@ func TestGPUSnapshotCompatibility(t *testing.T) {
 	s, err := ReadSnapshot(dir)
 	if err != nil || s.GPU {
 		t.Fatalf("old snapshot: %+v, %v", s, err)
+	}
+	if err := WriteSnapshot(dir, Grant{GPU: true, GPUCDI: true}); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := ReadSnapshot(dir); err != nil || !s.GPU || !s.GPUCDI {
+		t.Fatalf("cdi roundtrip: %+v, %v", s, err)
 	}
 	for _, enabled := range []bool{false, true} {
 		if err := WriteSnapshot(dir, Grant{GPU: enabled}); err != nil {
