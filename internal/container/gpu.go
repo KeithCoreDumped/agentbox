@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
@@ -38,7 +37,7 @@ const (
 	GPUUnknown  = "unknown"
 )
 
-// cdiDevice is the CDI name requested for gpu = "cdi"; the CLI records it
+// cdiDevice is the CDI name requested with [gpu] inject = "cdi"; the CLI records it
 // as a DeviceRequest with Driver "cdi".
 const cdiDevice = "nvidia.com/gpu=all"
 
@@ -372,15 +371,15 @@ func cdiGenerateHint(dirs []string) string {
 func checkCDISpec() error {
 	dirs, err := cdiSpecDirs()
 	if err != nil {
-		return fmt.Errorf(`gpu = "cdi": cannot read the Docker CDI configuration: %v`, err)
+		return fmt.Errorf(`[gpu] inject = "cdi": cannot read the Docker CDI configuration: %v`, err)
 	}
 	if len(dirs) == 0 {
-		return errors.New(`gpu = "cdi" but the Docker daemon has CDI disabled (docker info lists no CDI spec directories; CDI needs Docker 25+ and is enabled by default since 28); enable CDI or use gpu = true with NVIDIA Container Toolkit`)
+		return errors.New(`[gpu] inject = "cdi" but the Docker daemon has CDI disabled (docker info lists no CDI spec directories; CDI needs Docker 25+ and is enabled by default since 28); enable CDI or remove [gpu] inject from config.toml to use NVIDIA Container Toolkit`)
 	}
 	specs := nvidiaCDISpecs(dirs)
 	ids, known := cdiDiscovered()
 	if known && !slices.Contains(ids, cdiDevice) || !known && len(specs) == 0 {
-		return fmt.Errorf(`gpu = "cdi" but the Docker daemon has no CDI device %s (spec directories: %s); %s`, cdiDevice, strings.Join(dirs, ", "), cdiGenerateHint(dirs))
+		return fmt.Errorf(`[gpu] inject = "cdi" but the Docker daemon has no CDI device %s (spec directories: %s); %s`, cdiDevice, strings.Join(dirs, ", "), cdiGenerateHint(dirs))
 	}
 	if v := gpuDriverVersion(); v != "" && len(specs) > 0 {
 		for _, spec := range specs {
@@ -393,7 +392,7 @@ func checkCDISpec() error {
 			paths = append(paths, p)
 		}
 		sort.Strings(paths)
-		return fmt.Errorf(`gpu = "cdi" but the NVIDIA CDI spec (%s) does not match host driver %s; regenerate it: %s`, strings.Join(paths, ", "), v, cdiGenerateHint(dirs))
+		return fmt.Errorf(`[gpu] inject = "cdi" but the NVIDIA CDI spec (%s) does not match host driver %s; regenerate it: %s`, strings.Join(paths, ", "), v, cdiGenerateHint(dirs))
 	}
 	return nil
 }
@@ -422,7 +421,7 @@ func ToolkitWarning() string {
 	if lookToolkit() {
 		return ""
 	}
-	msg := fmt.Sprintf("gpu = true but NVIDIA Container Toolkit (%s) was not found; docker --gpus will fail to start the container: install and configure it (%s), or use gpu = \"cdi\"", strings.Join(toolkitHooks, " / "), toolkitDocURL)
+	msg := fmt.Sprintf("gpu = true but NVIDIA Container Toolkit (%s) was not found; docker --gpus will fail to start the container: install and configure it (%s), or set [gpu] inject = \"cdi\" in config.toml", strings.Join(toolkitHooks, " / "), toolkitDocURL)
 	if ids, known := cdiDiscovered(); known && slices.Contains(ids, cdiDevice) {
 		return msg + " (the daemon already resolves " + cdiDevice + ")"
 	}
@@ -437,7 +436,7 @@ func gpuStartError(c Info, err error) error {
 	switch c.GPUState() {
 	case GPUAll:
 		if strings.Contains(err.Error(), "could not select device driver") {
-			return fmt.Errorf("%w; NVIDIA Container Toolkit is not available to this Docker daemon: install and configure it (%s), or set gpu = \"cdi\" and generate a CDI spec with nvidia-ctk (no root install needed; %s), or set gpu = false; then run `agentbox grant apply`", err, toolkitDocURL, cdiDocURL)
+			return fmt.Errorf("%w; NVIDIA Container Toolkit is not available to this Docker daemon: install and configure it (%s), or set [gpu] inject = \"cdi\" in config.toml and generate a CDI spec with nvidia-ctk (no root install needed; %s), or set gpu = false; then run `agentbox grant apply`", err, toolkitDocURL, cdiDocURL)
 		}
 	case GPUCDI:
 		if cerr := checkCDISpec(); cerr != nil {
@@ -490,14 +489,14 @@ func GPUExposureWarnings(image string) []string {
 }
 
 func gpuGrantValue(g grants.Grant) string {
-	if g.GPUCDI {
-		return `"cdi"`
+	if g.GPU {
+		return "true (inject " + g.GPUMode() + ")"
 	}
-	return strconv.FormatBool(g.GPU)
+	return "false"
 }
 
 // GPUHostWarnings are read-only doctor checks of the host side of a GPU
-// grant: the Toolkit hook for gpu = true, the CDI spec for gpu = "cdi".
+// grant: the Toolkit hook or the CDI spec, per config.toml [gpu] inject.
 func GPUHostWarnings(g grants.Grant) []string {
 	switch g.GPUMode() {
 	case grants.GPUToolkit:

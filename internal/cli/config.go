@@ -239,6 +239,9 @@ func configEdit(stdout, stderr io.Writer) int {
 	if oldErr != nil || old.Image.Ref() != cfg.Image.Ref() {
 		fmt.Fprintln(stderr, "agentbox: [image] changed; run `agentbox upgrade --all` to move workspaces to it")
 	}
+	if oldErr == nil && old.GPUInject() != cfg.GPUInject() {
+		fmt.Fprintln(stderr, "agentbox: [gpu] inject changed; GPU workspaces keep the old injection until `agentbox grant apply` in each of them")
+	}
 	proxyChanged := oldErr != nil || !reflect.DeepEqual(old.Proxy, cfg.Proxy)
 	switch {
 	case !proxyChanged:

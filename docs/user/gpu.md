@@ -14,22 +14,31 @@ Agentbox 支持本机自有的 rootless Docker daemon，从 Docker 的 `Security
 
 ## 启用 GPU
 
-在 workspace grant（`agentbox grant edit .`）中，所有 TOML 表之前加入 `gpu`。取值决定 GPU 注入方式，两种方式都需要宿主已安装 NVIDIA 驱动：
-
-| 取值 | 注入方式 | 宿主要求 |
-|---|---|---|
-| `true` 或 `"toolkit"` | `--gpus all` | 已安装并配置 NVIDIA Container Toolkit；rootless 还须完成 Toolkit 的 rootless 配置（如 `no-cgroups`） |
-| `"cdi"` | `--device nvidia.com/gpu=all` | Docker 已启用 CDI（25 起支持，28 起默认开启），daemon 的 CDI 目录中有 NVIDIA spec |
-| `false` 或省略 | 不请求 GPU | — |
+宿主须先安装 NVIDIA 驱动。在 workspace grant（`agentbox grant edit .`）中，所有 TOML 表之前加入：
 
 ```toml
 workspace = "/home/user/project"
 gpu = true
 ```
 
-Agentbox 不安装、不修改上述宿主组件，也不生成 CDI spec。`gpu = true` 时若 daemon 缺少 Toolkit，容器启动失败，报错会提示安装 Toolkit 或改用 `"cdi"`；doctor 在宿主找不到 Toolkit hook 时也会警告。
+### 注入方式（全局配置 `[gpu] inject`）
 
-### 用户态 CDI（`gpu = "cdi"`）
+GPU 如何注入容器取决于宿主，在全局 `config.toml`（`agentbox config edit`）中为本机所有 GPU workspace 统一设置：
+
+| `inject` | 注入方式 | 宿主要求 |
+|---|---|---|
+| `"toolkit"`（默认，可不写） | `--gpus all` | 已安装并配置 NVIDIA Container Toolkit；rootless 还须完成 Toolkit 的 rootless 配置（如 `no-cgroups`） |
+| `"cdi"` | `--device nvidia.com/gpu=all` | Docker 已启用 CDI（25 起支持，28 起默认开启），daemon 的 CDI 目录中有 NVIDIA spec |
+
+```toml
+[gpu]
+inject = "cdi"
+```
+
+* 已有 GPU 容器保持创建时的注入方式。修改 `inject` 后，`status` 与 `doctor` 提示这些 workspace 需要换容器，在每个 workspace 运行 `agentbox grant apply .` 生效。
+* Agentbox 不安装、不修改上述宿主组件，也不生成 CDI spec。使用默认的 Toolkit 时若 daemon 缺少 Toolkit，容器启动失败，报错会提示安装 Toolkit 或改用 `inject = "cdi"`；doctor 在宿主找不到 Toolkit hook 时也会警告。
+
+### 用户态 CDI
 
 适合无法以 root 安装 Toolkit 的宿主（例如共享服务器上的 rootless Docker）。只需要 `nvidia-ctk` 单个可执行文件，可从 NVIDIA 官方包中解出，放在固定路径：
 
@@ -38,12 +47,14 @@ ctk=$HOME/.local/bin/nvidia-ctk    # nvidia-ctk 的绝对路径
 "$ctk" cdi generate --nvidia-cdi-hook-path "$ctk" --output ~/.config/cdi/nvidia.yaml
 ```
 
+然后在全局配置中设置 `[gpu] inject = "cdi"`。
+
 * 输出目录须是 daemon 的 CDI 搜索目录之一（`docker info` 的 `CDI spec directories`）。较新的 rootless daemon 默认包含 `~/.config/cdi`；rootful daemon 使用 `/etc/cdi`，需要 root 写入。
 * 容器启动时会以 hook 方式运行 spec 中记录的 `nvidia-ctk`，生成后不要移动或删除它。
 * 宿主驱动升级后须重新生成 spec。Agentbox 在创建、启动和驱动变化自动重启前检查 spec：daemon 未启用 CDI、没有 `nvidia.com/gpu=all`，或 spec 不含当前驱动版本时报错并给出生成命令，不重启仍在运行的容器。
 * 详见 NVIDIA 文档 [Support for Container Device Interface](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/cdi-support.html)。
 
-`true` 与 `"cdi"` 之间切换同样需要 `agentbox grant apply .` 换容器。
+### 授权范围
 
 运行 `agentbox grant apply .` 后新容器获得全部 NVIDIA GPU：
 
@@ -71,11 +82,11 @@ shm_size = "4g"
 
 ## CUDA Toolkit
 
-启用 `gpu`（任一方式）时，新容器自动只读挂载宿主默认 CUDA Toolkit：
+`gpu = true` 时（任一注入方式），新容器自动只读挂载宿主默认 CUDA Toolkit：
 
 * `/usr/local/cuda` 解析后的真实目录（须含 `bin/nvcc`）同时挂到容器内相同路径和 `/usr/local/cuda`，设置 `CUDA_HOME=/usr/local/cuda`，并把 `/usr/local/cuda/bin` 追加到 PATH 末尾（登录 shell 经 `/etc/profile.d/agentbox.sh` 同样处理）。
 * 库搜索路径经镜像的 `/etc/ld.so.conf.d/zz-agentbox-cuda.conf` 在创建容器时运行一次 `ldconfig`，不设置 `LD_LIBRARY_PATH`。因此 torch wheel 经 RUNPATH 引用的 `nvidia/*` 库优先于 Toolkit 库，与宿主经 `LD_LIBRARY_PATH` 的顺序不同；需要相同顺序时自行设置。
-* 宿主有多个 Toolkit 时，可在 grant 顶层用 `cuda = "/usr/local/cuda-13.2"` 指定真实目录（不能是软链接）；该键要求启用 `gpu`、仅 Linux，修改后运行 `agentbox grant apply .`。
+* 宿主有多个 Toolkit 时，可在 grant 顶层用 `cuda = "/usr/local/cuda-13.2"` 指定真实目录（不能是软链接）；该键要求 `gpu = true`、仅 Linux，修改后运行 `agentbox grant apply .`。
 * 宿主没有 Toolkit 时不挂载，`gpu = true` 只提供设备与驱动库，不含编译环境。
 
 Agentbox 不检查 Toolkit 与驱动、torch 或项目依赖的版本兼容性。编译器使用镜像 gcc，不透传宿主 gcc；不支持发行版 `nvidia-cuda-toolkit` 包（文件散装在 `/usr/bin` 等目录），也不透传 cuDNN、NCCL 等系统目录中的开发文件。
@@ -89,7 +100,7 @@ Agentbox 不检查 Toolkit 与驱动、torch 或项目依赖的版本兼容性�
 
 ## 驱动变化与诊断
 
-GPU 容器每次启动记录宿主驱动版本。会话前发现驱动版本变化时（`"cdi"` 须先重新生成 spec），空闲容器自动重启，有活动会话则要求先结束会话；也可手动 `agentbox stop` 后开始任意会话或运行 `agentbox exec . -- true`。无记录或读不到宿主驱动版本时不自动重启。
+GPU 容器每次启动记录宿主驱动版本。会话前发现驱动版本变化时（CDI 须先重新生成 spec），空闲容器自动重启，有活动会话则要求先结束会话；也可手动 `agentbox stop` 后开始任意会话或运行 `agentbox exec . -- true`。无记录或读不到宿主驱动版本时不自动重启。
 
 `status --details` 和 `doctor` 只读报告期望与实际的 GPU 请求及驱动记录，不执行 `nvidia-smi` 或 CUDA 计算。若默认 runtime 为 NVIDIA 或镜像设置了 `NVIDIA_VISIBLE_DEVICES`，即使 `gpu = false` 仍可能暴露 GPU，doctor 会警告。
 

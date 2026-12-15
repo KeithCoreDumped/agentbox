@@ -14,6 +14,8 @@ agentbox config apply    # 应用代理配置变更，见下文
 
 配置错误时 managed 会话以状态码 95 退出，并提示 `agentbox config check` 。workspace 文件中的会话列表有误时，运行 `agentbox doctor` 查看对应文件。
 
+GPU 注入方式 `[gpu] inject`（`"toolkit"` 或 `"cdi"`）也在全局配置中设置，见 [GPU](gpu.md#注入方式全局配置-gpu-inject)。
+
 ## 会话列表
 
 环境变量、CLI 配置投影键和宿主命令从内置默认值开始。普通条目追加，`!` 开头的条目拒绝。在全局 `config.toml` 中可写：

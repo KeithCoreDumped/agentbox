@@ -137,7 +137,7 @@ func TestGPUToolkitWarning(t *testing.T) {
 	}
 	lookToolkit = func() bool { return false }
 	w := GPUHostWarnings(grants.Grant{GPU: true})
-	if len(w) != 1 || !strings.Contains(w[0], "NVIDIA Container Toolkit") || !strings.Contains(w[0], `gpu = "cdi"`) || !strings.Contains(w[0], cdiDocURL) {
+	if len(w) != 1 || !strings.Contains(w[0], "NVIDIA Container Toolkit") || !strings.Contains(w[0], `[gpu] inject = "cdi"`) || !strings.Contains(w[0], cdiDocURL) {
 		t.Fatal(w)
 	}
 	stubCDI(t, []string{"/etc/cdi"}, []string{cdiDevice}, true, "570.86.15")
@@ -162,7 +162,7 @@ func TestGPUSwitchToolkitToCDI(t *testing.T) {
 	if old.GPUState() != GPUAll {
 		t.Fatalf("GPU request %s", old.GPUState())
 	}
-	setGPUGrantValue(t, root, `"cdi"`)
+	setCDIInject(t, root)
 	if a := Evaluate(root, "default", "img:tag"); !a.GrantApply {
 		t.Fatal("GPU mode change not evaluated")
 	}
@@ -172,7 +172,7 @@ func TestGPUSwitchToolkitToCDI(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := res.Container
-	if c.ID == old.ID || c.GPUState() != GPUCDI || !strings.Contains(out.String(), "gpu cdi") {
+	if c.ID == old.ID || c.GPUState() != GPUCDI || !strings.Contains(out.String(), "GPU injection is now cdi") {
 		t.Fatalf("new container %s\n%s", c.GPUState(), out.String())
 	}
 	onlyContainer(t, root, id)
@@ -203,7 +203,7 @@ func TestGPUStartErrorHints(t *testing.T) {
 	if err := os.WriteFile(fail, []byte(`Error response from daemon: could not select device driver "" with capabilities: [[gpu]]`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Start(c.ID); err == nil || !strings.Contains(err.Error(), "could not select device driver") || !strings.Contains(err.Error(), `gpu = \"cdi\"`) && !strings.Contains(err.Error(), `gpu = "cdi"`) {
+	if err := Start(c.ID); err == nil || !strings.Contains(err.Error(), "could not select device driver") || !strings.Contains(err.Error(), `[gpu] inject = "cdi"`) {
 		t.Fatalf("toolkit: %v", err)
 	}
 
@@ -222,7 +222,7 @@ func TestGPUStartErrorHints(t *testing.T) {
 
 func TestGPUDriverRecoveryCDIStaleSpecKeepsContainer(t *testing.T) {
 	root, _, c := cdiFixture(t)
-	setGPUGrantValue(t, root, `"cdi"`)
+	setCDIInject(t, root)
 	c, err := applyGrant(root)
 	if err != nil {
 		t.Fatal(err)
@@ -241,6 +241,13 @@ func TestGPUDriverRecoveryCDIStaleSpecKeepsContainer(t *testing.T) {
 	if strings.Contains(string(calls), "stop "+c.ID) {
 		t.Fatal("container stopped with a stale spec")
 	}
+}
+
+// setCDIInject switches config.toml [gpu] inject to "cdi" for a gpu = true grant.
+func setCDIInject(t *testing.T, root string) {
+	t.Helper()
+	t.Cleanup(grants.SetGPUInjectForTest("cdi"))
+	setGPUGrant(t, root, true)
 }
 
 func cdiDirsForTest(t *testing.T) string {

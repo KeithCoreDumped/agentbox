@@ -1,11 +1,12 @@
 # GPU、共享内存与 CUDA Toolkit
 
-grant 顶层 `gpu` 启用时向容器透传全部 NVIDIA GPU，并附带共享内存默认值与宿主 CUDA Toolkit 只读挂载。对外约定与配置方法见[用户文档](../user/gpu.md)；本文记录机制与不变量。
+grant 顶层 `gpu = true` 向容器透传全部 NVIDIA GPU，并附带共享内存默认值与宿主 CUDA Toolkit 只读挂载。对外约定与配置方法见[用户文档](../user/gpu.md)；本文记录机制与不变量。
 
 ## 1. 授权语义
 
-* `gpu` 为顶层键，取 `true` / `"toolkit"`（同义）、`"cdi"` 或 `false`（省略等价）；其他值解析报错。仅 Linux 宿主接受启用（按宿主 GOOS 保守拒绝，不判断 daemon 能力）。可与 rootful proxy 同用。
-* 注入方式：toolkit 在 `docker create` 追加 `--gpus all`，授予容器启动时 NVIDIA runtime 暴露的全部 GPU；cdi 追加 `--device nvidia.com/gpu=all`，由 daemon 按 CDI spec 在启动时注入设备、驱动库与 hook。cdi 面向无法以 root 安装 Toolkit 的宿主：spec 可由用户态 `nvidia-ctk` 生成到 daemon 的用户 CDI 目录。两种方式互斥，摘要分别为 `gpu all` / `gpu cdi`（toolkit 摘要与引入 cdi 前相同，已有容器不变旧）。不逐卡记录 ID，不为硬件集合变化换容器，不保证热插拔即时生效。不设置 `NVIDIA_DRIVER_CAPABILITIES`（沿用 Toolkit 默认 `compute,utility`）或 `CUDA_VISIBLE_DEVICES`，也不转发宿主同名变量，避免宿主环境隐式限制 managed 任务。HOME 初始化等辅助容器不继承授权。
+* `gpu` 为顶层布尔值，省略与 `false` 等价；仅 Linux 宿主接受 `true`（按宿主 GOOS 保守拒绝，不判断 daemon 能力）。可与 rootful proxy 同用。字符串 `"toolkit"` / `"cdi"` 报错并指向全局配置。
+* 注入方式是宿主属性，由全局 `config.toml` 的 `[gpu] inject` 统一选择（默认 `"toolkit"`），grant 只表达授权。toolkit 在 `docker create` 追加 `--gpus all`，授予容器启动时 NVIDIA runtime 暴露的全部 GPU；cdi 追加 `--device nvidia.com/gpu=all`，由 daemon 按 CDI spec 在启动时注入设备、驱动库与 hook，面向无法以 root 安装 Toolkit 的宿主（spec 可由用户态 `nvidia-ctk` 生成到 daemon 的用户 CDI 目录）。
+* grant 加载时只读取 config 的 `[gpu]` 段（与其他配置键的错误无关），结果记入内存中的 grant，不进 digest：摘要对两种方式都是 `gpu all`。注入方式变化由实际请求与期望不符判定（第 2 节），提示在各 workspace `grant apply`；`config edit` 修改该键时同样提示。不逐卡记录 ID，不为硬件集合变化换容器，不保证热插拔即时生效。不设置 `NVIDIA_DRIVER_CAPABILITIES`（沿用 Toolkit 默认 `compute,utility`）或 `CUDA_VISIBLE_DEVICES`，也不转发宿主同名变量，避免宿主环境隐式限制 managed 任务。HOME 初始化等辅助容器不继承授权。
 * 创建前只读预检宿主驱动：存在 `/proc/driver/nvidia/version` 或 WSL2 的 `/dev/dxg` 即通过。dockerd 是否注册了 nvidia 设备驱动无法从 `docker info` 得知，toolkit 缺失由 Docker 自身的启动错误报告；该错误（`could not select device driver`）被补充安装 Toolkit 或改用 cdi 的提示。doctor 在宿主 PATH 与 `/usr/bin`、`/usr/local/bin` 都找不到 `nvidia-container-runtime-hook` / `nvidia-cdi-hook` 时警告；宿主 PATH 只是 dockerd PATH 的近似，因此只警告不阻断。
 * cdi 另行预检（创建、换容器保存可写层前、驱动变化重启前，以及启动失败时补充原因）：`docker info` 的 `CDISpecDirs` 为空即 CDI 未启用；daemon 报告 `DiscoveredDevices`（Docker 28+）时以其是否含 `nvidia.com/gpu=all` 为准，否则以 spec 目录顶层可读的 `.json`/`.yaml`/`.yml` 中是否有 `nvidia.com/gpu` kind 为准；读得到宿主驱动版本且有可读 spec 时，至少一个 spec 须包含该版本号（spec 按版本号记录驱动库路径），否则判为过期。报错附生成命令与 NVIDIA 文档链接，输出目录依次优先 HOME 下、`/run/user/` 下、第一个 CDI 目录。
 * Agentbox 不安装驱动或 Toolkit、不修改 daemon、不生成 CDI spec（spec 中的 hook 路径绑定用户的 `nvidia-ctk` 位置，由用户维护），也不扩大到 `--privileged`。
@@ -17,7 +18,7 @@ grant 顶层 `gpu` 启用时向容器透传全部 NVIDIA GPU，并附带共享�
 
 ## 2. 实际请求与变更
 
-实际状态从 inspect 的 `HostConfig.DeviceRequests` 判定，不只信任 grant label：
+实际状态从 inspect 的 `HostConfig.DeviceRequests` 判定，不只信任 grant label；期望状态由 grant 的 `gpu` 与全局 `[gpu] inject` 共同决定（全部或 CDI）：
 
 | 状态 | 条件 |
 |---|---|
@@ -27,7 +28,7 @@ grant 顶层 `gpu` 启用时向容器透传全部 NVIDIA GPU，并附带共享�
 | 不匹配 | 其他情况；Agentbox 不生成其他形态，视为漂移 |
 | 未知 | inspect 失败或缺少 HostConfig；明确报告，不阻止维护在执行时自行检查 |
 
-* 摘要只在启用时追加 `gpu all` 或 `gpu cdi` 记录。开关或注入方式变化、实际请求与 grant 不符时须 `agentbox grant apply` 换容器，stop/start 不能改变请求，不要求拉取基础镜像。候选容器除 digest 与 bind mounts 外也须核对实际请求。
+* 摘要只在启用时追加 `gpu all` 记录。开关变化、全局注入方式变化或实际请求与期望不符时须 `agentbox grant apply` 换容器，stop/start 不能改变请求，不要求拉取基础镜像。候选容器除 digest 与 bind mounts 外也须核对实际请求。
 * 编辑 grant 不会立即撤销旧容器的 GPU；grant apply 失败时旧容器保留原请求，重跑续做。关闭 GPU 不会取消未完成的环境升级 journal，也不绕过其恢复要求。
 * `--gpus` 的驱动选择与 NVIDIA hook 在启动时执行，缺少 Toolkit 时 create 成功而 start 失败。新建或候选容器启动失败即删除，保留旧容器的原有状态与 Docker 原因，提示配置 Toolkit 或关闭 GPU 后 `grant apply`；不回退到无 GPU 容器。
 

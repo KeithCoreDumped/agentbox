@@ -60,7 +60,7 @@ func parseCUDA(value string, g Grant) (string, error) {
 		return "", errors.New("cuda is only supported on Linux hosts")
 	}
 	if !g.GPU {
-		return "", errors.New(`cuda requires gpu = true, "toolkit" or "cdi"`)
+		return "", errors.New("cuda requires gpu = true")
 	}
 	if value == "" {
 		return "", errors.New("cuda is empty")

@@ -345,3 +345,56 @@ func TestDefaultEnvMatchesBaseline(t *testing.T) {
 		}
 	}
 }
+
+func TestGPUInject(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "agentbox", "config.toml")
+	if got, err := LoadGPUInject(); err != nil || got != GPUInjectToolkit {
+		t.Fatalf("missing file: %q, %v", got, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ text, want, fail string }{
+		{"", GPUInjectToolkit, ""},
+		{"[gpu]\n", GPUInjectToolkit, ""},
+		{"[gpu]\ninject = \"toolkit\"\n", GPUInjectToolkit, ""},
+		{"[gpu]\ninject = \"cdi\"\n", GPUInjectCDI, ""},
+		// Unrelated invalid keys do not block grant loading; Load reports them.
+		{"[gpu]\ninject = \"cdi\"\n[image]\ntagg = \"x\"\n", GPUInjectCDI, ""},
+		{"[gpu]\ninject = \"auto\"\n", "", `gpu.inject must be "toolkit" or "cdi"`},
+		{"[gpu]\ninject = true\n", "", "invalid [gpu]"},
+		{"[gpu]\ninjekt = \"cdi\"\n", GPUInjectToolkit, ""},
+	} {
+		if err := os.WriteFile(path, []byte(tc.text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := LoadGPUInject()
+		if tc.fail != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.fail) {
+				t.Fatalf("%q: %v", tc.text, err)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Fatalf("%q: %q, %v", tc.text, got, err)
+		}
+	}
+	for text, want := range map[string]string{
+		"[gpu]\ninject = \"auto\"\n": `gpu.inject must be "toolkit" or "cdi"`,
+		"[gpu]\ninjekt = \"cdi\"\n":  "unknown key gpu.injekt",
+	} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("Load %q: %v", text, err)
+		}
+	}
+	if err := os.WriteFile(path, []byte("[gpu]\ninject = \"cdi\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := Load(); err != nil || cfg.GPUInject() != GPUInjectCDI {
+		t.Fatalf("Load cdi: %+v, %v", cfg.GPU, err)
+	}
+}

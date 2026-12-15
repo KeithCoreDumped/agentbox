@@ -29,8 +29,61 @@ type Config struct {
 	Routing Routing       `toml:"routing"`
 	Session Session       `toml:"session"`
 	Logging Logging       `toml:"logging"`
+	GPU     GPU           `toml:"gpu"`
 	global  Lists
 	lists   []ListResult
+}
+
+// GPU injection methods for workspaces with gpu = true (docs/design/gpu.md §1).
+const (
+	GPUInjectToolkit = "toolkit"
+	GPUInjectCDI     = "cdi"
+)
+
+// GPU selects how GPU workspaces receive NVIDIA GPUs on this host:
+// "toolkit" (default, docker --gpus) or "cdi" (--device nvidia.com/gpu=all).
+type GPU struct {
+	Inject string `toml:"inject"`
+}
+
+// GPUInject returns the effective injection method.
+func (c Config) GPUInject() string {
+	if c.GPU.Inject == "" {
+		return GPUInjectToolkit
+	}
+	return c.GPU.Inject
+}
+
+// LoadGPUInject reads only [gpu] inject from config.toml, so grant loading
+// does not depend on unrelated configuration. A missing file or key is
+// "toolkit"; invalid TOML or an unknown value is an error.
+func LoadGPUInject() (string, error) {
+	path := filepath.Join(paths.ConfigDir(), "config.toml")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return GPUInjectToolkit, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var c struct {
+		GPU GPU `toml:"gpu"`
+	}
+	if _, err := toml.Decode(string(data), &c); err != nil {
+		return "", fmt.Errorf("%s: invalid [gpu] configuration", path)
+	}
+	if err := validateGPU(c.GPU); err != nil {
+		return "", fmt.Errorf("%s: %v", path, err)
+	}
+	return Config{GPU: c.GPU}.GPUInject(), nil
+}
+
+func validateGPU(g GPU) error {
+	switch g.Inject {
+	case "", GPUInjectToolkit, GPUInjectCDI:
+		return nil
+	}
+	return fmt.Errorf(`gpu.inject must be "toolkit" or "cdi"`)
 }
 
 type Tools struct {
@@ -159,7 +212,7 @@ var builtinLists = Lists{
 
 // Default returns the effective configuration without any user layers.
 func Default() Config {
-	return (Config{Image: Image{Tag: defaultImage}}).WithWorkspace(Lists{})
+	return (Config{Image: Image{Tag: defaultImage}, GPU: GPU{Inject: GPUInjectToolkit}}).WithWorkspace(Lists{})
 }
 
 // Load reads ~/.config/agentbox/config.toml over Default(). A missing file
@@ -211,6 +264,7 @@ func Load() (Config, error) {
 	if len(problems) > 0 {
 		return cfg, errors.New(strings.Join(problems, "\n"))
 	}
+	cfg.GPU.Inject = cfg.GPUInject()
 	cfg.global = Lists{Routing: cfg.Routing, Session: cfg.Session.SessionLists}
 	return cfg.WithWorkspace(Lists{}), nil
 }
@@ -255,6 +309,9 @@ func Validate(c Config) []error {
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 	if strings.TrimSpace(c.Image.Tag) == "" {
 		add("image.tag is empty")
+	}
+	if err := validateGPU(c.GPU); err != nil {
+		errs = append(errs, err)
 	}
 	lists := Lists{Routing: c.Routing, Session: c.Session.SessionLists}
 	errs = append(errs, lists.Validate()...)
@@ -323,6 +380,13 @@ func Template() (string, error) {
 # host = "~/example.json"
 # guest = ".config/example.json"
 # optional = true
+#
+# How workspaces with gpu = true get NVIDIA GPUs on this host: "toolkit"
+# (default, NVIDIA Container Toolkit, docker --gpus) or "cdi" (a CDI spec
+# generated with nvidia-ctk; no root install needed). Apply with
+# agentbox grant apply in each GPU workspace.
+# [gpu]
+# inject = "cdi"
 #
 # Optional network proxy for workspaces with network = "proxy".
 # Apply proxy changes with agentbox config apply.

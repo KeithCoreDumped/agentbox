@@ -26,18 +26,12 @@ func TestGPUParse(t *testing.T) {
 		}
 	}
 	hostOS = "linux"
-	for value, mode := range map[string]string{`"toolkit"`: GPUToolkit, `"cdi"`: GPUCDI, "true": GPUToolkit, "false": GPUOff} {
-		g, err := Parse([]byte("workspace = \""+testWorkspace+"\"\ngpu = "+value+"\n"), testWorkspace)
-		if err != nil || g.GPUMode() != mode || g.GPU != (mode != GPUOff) || g.GPUCDI != (mode == GPUCDI) {
-			t.Fatalf("%s: %+v, %v", value, g, err)
+	// The injection method moved to config.toml; alpha grants get a pointer.
+	for _, value := range []string{`"toolkit"`, `"cdi"`} {
+		_, err := Parse([]byte("workspace = \""+testWorkspace+"\"\ngpu = "+value+"\n"), testWorkspace)
+		if err == nil || !strings.Contains(err.Error(), "[gpu] inject") {
+			t.Fatalf("%s: %v", value, err)
 		}
-	}
-	if g, err := Parse([]byte("workspace = \""+testWorkspace+"\"\ngpu = \"cdi\"\ncuda = \"/nonexistent\"\n"), testWorkspace); err == nil || strings.Contains(err.Error(), "requires gpu") {
-		t.Fatalf("cuda with cdi: %+v, %v", g, err)
-	}
-	hostOS = "darwin"
-	if _, err := Parse([]byte("workspace = \""+testWorkspace+"\"\ngpu = \"cdi\"\n"), testWorkspace); err == nil || !strings.Contains(err.Error(), "Linux") {
-		t.Fatalf("darwin cdi: %v", err)
 	}
 	hostOS = "linux"
 	for _, value := range []string{"1", "\"true\"", "\"all\"", "\"\"", "[true]", "{}"} {
@@ -68,11 +62,11 @@ func TestGPUDigestCompatibilityGolden(t *testing.T) {
 			t.Errorf("Digest(%+v)=%s, want %s", tc.g, got, tc.want)
 		}
 		if tc.g.GPU {
-			// gpu = true and "toolkit" are the same request; "cdi" is not.
+			// The host injection method never enters the digest.
 			cdi := tc.g
 			cdi.GPUCDI = true
-			if Digest(cdi) == tc.want {
-				t.Fatal("CDI did not change digest")
+			if Digest(cdi) != tc.want {
+				t.Fatal("CDI changed digest")
 			}
 		}
 		if !tc.g.GPU {
@@ -93,12 +87,6 @@ func TestGPUSnapshotCompatibility(t *testing.T) {
 	s, err := ReadSnapshot(dir)
 	if err != nil || s.GPU {
 		t.Fatalf("old snapshot: %+v, %v", s, err)
-	}
-	if err := WriteSnapshot(dir, Grant{GPU: true, GPUCDI: true}); err != nil {
-		t.Fatal(err)
-	}
-	if s, err := ReadSnapshot(dir); err != nil || !s.GPU || !s.GPUCDI {
-		t.Fatalf("cdi roundtrip: %+v, %v", s, err)
 	}
 	for _, enabled := range []bool{false, true} {
 		if err := WriteSnapshot(dir, Grant{GPU: enabled}); err != nil {
@@ -179,6 +167,32 @@ func TestLoadNetworkSkipsResourceChecks(t *testing.T) {
 		}
 		if _, err := LoadNetwork(testWorkspace, "default"); err == nil {
 			t.Fatal("invalid network accepted")
+		}
+	}
+}
+
+func TestGPULoadReadsInjectFromConfig(t *testing.T) {
+	t.Cleanup(SetHostOSForTest("linux"))
+	ws := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	path := FilePath(ws, "default")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		gpu, inject string
+		cdi         bool
+		fail        bool
+	}{{"true", "cdi", true, false}, {"true", "toolkit", false, false}, {"false", "cdi", false, false}, {"true", "bogus", false, true}} {
+		restore := SetGPUInjectForTest(tc.inject)
+		if err := os.WriteFile(path, []byte("workspace = \""+ws+"\"\ngpu = "+tc.gpu+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		g, err := Load(ws, "default")
+		restore()
+		if tc.fail != (err != nil) || err == nil && g.GPUCDI != tc.cdi {
+			t.Fatalf("%+v: %+v, %v", tc, g, err)
 		}
 	}
 }
