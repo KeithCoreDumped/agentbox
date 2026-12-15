@@ -41,7 +41,7 @@ workspace grant 文件记录创建容器时固化的授权（额外挂载、设�
 * 仅 Linux 宿主；macOS 上 Docker 运行在虚拟机内，宿主设备节点无法传入，存在 `[[device]]` 即拒绝。
 * `path` 须为 canonical 的字符或块设备节点，以 `--device <path>` 同路径传入（默认 `rwm`），重复列出报错。
 * 列入 `[[device]]` 即授予该设备。容器用户只带主组，Agentbox 对每个设备节点的宿主属组追加 `--group-add <gid>`（去重，跳过主组）。rootful 下容器内用户由此获得该属组的访问权，与宿主用户是否在该组无关；容器内本有免密 sudo，宿主属组不是安全边界。容器内没有对应组名时 `id -Gn` / `groups` 报找不到组名，数字组照常生效。`doctor` 对宿主用户本身无权读写的已授权设备给出 info。
-* NVIDIA GPU 只经顶层 `gpu`（`true` / `"toolkit"` / `"cdi"`）授予：拒绝 `/dev/nvidia*`、`/dev/nvidia-caps/*` 及字符设备主号 195（覆盖 udev 自定义名称），提示改写方式。动态主号的 UVM/caps 依路径拒绝，不读 `/proc/devices`。原因见 [GPU](gpu.md#1-授权语义)第 1 节。`/dev/dri/*` 等其他设备沿用一般规则。
+* NVIDIA GPU 只经顶层 `gpu = true` 授予（注入方式见全局 `[gpu] inject`）：拒绝 `/dev/nvidia*`、`/dev/nvidia-caps/*` 及字符设备主号 195（覆盖 udev 自定义名称），提示改写方式。动态主号的 UVM/caps 依路径拒绝，不读 `/proc/devices`。原因见 [GPU](gpu.md#1-授权语义)第 1 节。`/dev/dri/*` 等其他设备沿用一般规则。
 
 ## 4. 其他顶层授权
 

@@ -319,8 +319,6 @@ func grantDiff(old grants.Snapshot, g grants.Grant) []string {
 	}
 	if old.GPU != g.GPU {
 		out = append(out, "gpu "+onOff(g.GPU))
-	} else if old.GPUCDI != g.GPUCDI {
-		out = append(out, "gpu "+g.GPUMode())
 	}
 	if old.ShmSize != g.ShmSize {
 		out = append(out, "shm_size changed")
@@ -350,6 +348,9 @@ func grantDiff(old grants.Snapshot, g grants.Grant) []string {
 // hostDrift lists host-derived resources that changed since c was created.
 func hostDrift(c Info, g grants.Grant) []string {
 	var out []string
+	if actual := c.GPUState(); g.GPU && GPUOn(actual) && actual != ExpectedGPU(g) {
+		out = append(out, "GPU injection is now "+g.GPUMode()+" (config.toml [gpu] inject)")
+	}
 	if s := CUDAStateOf(c, g); s.Missing {
 		out = append(out, "recorded CUDA Toolkit is missing on the host")
 	} else if s.Rebuild {

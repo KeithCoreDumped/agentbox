@@ -53,11 +53,7 @@ func TestGPUInspect(t *testing.T) {
 
 func setGPUGrant(t *testing.T, root string, enabled bool) {
 	t.Helper()
-	setGPUGrantValue(t, root, fmt.Sprint(enabled))
-}
 
-func setGPUGrantValue(t *testing.T, root, value string) {
-	t.Helper()
 	// gpu = true is Linux-only; parse it as Linux so the lifecycle runs on
 	// every development host.
 	t.Cleanup(grants.SetHostOSForTest("linux"))
@@ -65,7 +61,7 @@ func setGPUGrantValue(t *testing.T, root, value string) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(fmt.Sprintf("workspace = %q\ngpu = %s\n", root, value)), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(fmt.Sprintf("workspace = %q\ngpu = %t\n", root, enabled)), 0600); err != nil {
 		t.Fatal(err)
 	}
 }

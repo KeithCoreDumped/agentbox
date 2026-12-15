@@ -1,5 +1,7 @@
 package grants
 
+import "errors"
+
 // SetHostOSForTest makes grant parsing treat the host as goos so tests in
 // other packages can exercise Linux-only grants on any host. Call the
 // returned function (usually via t.Cleanup) to restore the real value.
@@ -26,4 +28,17 @@ func SetHostUVForTest(path string) (restore func()) {
 	old := hostUV
 	hostUV = func() string { return path }
 	return func() { hostUV = old }
+}
+
+// SetGPUInjectForTest makes Load use inject as config.toml [gpu] inject;
+// an unknown value fails like an invalid config.
+func SetGPUInjectForTest(inject string) (restore func()) {
+	old := gpuInject
+	gpuInject = func() (string, error) {
+		if inject != "toolkit" && inject != "cdi" {
+			return "", errors.New("gpu.inject must be \"toolkit\" or \"cdi\"")
+		}
+		return inject, nil
+	}
+	return func() { gpuInject = old }
 }
