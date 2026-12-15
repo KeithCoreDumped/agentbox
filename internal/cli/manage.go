@@ -111,7 +111,7 @@ func cmdManage(args []string, stdout, stderr io.Writer) int {
 		if summary.Err != nil {
 			fmt.Fprintf(stderr, "agentbox: grant error: %v\n", summary.Err)
 		} else {
-			fmt.Fprintf(stdout, "  %d mounts, %d devices, gpu %s\n", len(summary.Grant.Mounts), len(summary.Grant.Devices), container.ExpectedGPU(summary.Grant.GPU))
+			fmt.Fprintf(stdout, "  %d mounts, %d devices, gpu %s\n", len(summary.Grant.Mounts), len(summary.Grant.Devices), container.ExpectedGPU(summary.Grant))
 			if c, err := container.Find(id); err == nil && c != nil && c.GrantsDigest() != summary.Digest {
 				fmt.Fprintln(stdout, "The grant differs from the existing container; run `agentbox grant apply` to apply it")
 			}

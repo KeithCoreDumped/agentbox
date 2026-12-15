@@ -22,7 +22,7 @@ const imageFileHint = "run `agentbox upgrade` (copies the file from the current 
 // profile always, the CUDA linker configuration for GPU containers.
 func expectedImageFiles(c Info) []string {
 	files := []string{ProfileScript}
-	if c.GPUState() == GPUAll || c.Labels[LabelCUDA] != "" {
+	if GPUOn(c.GPUState()) || c.Labels[LabelCUDA] != "" {
 		files = append(files, CUDALinkerConf)
 	}
 	return files

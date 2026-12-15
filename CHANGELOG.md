@@ -4,6 +4,17 @@
 
 记录从下列版本开始，此前的版本不再补记。
 
+## v2.11.3-alpha.2
+
+### 新增
+
+* grant 顶层 `gpu` 新增 `"cdi"`：容器以 `--device nvidia.com/gpu=all` 经 Docker CDI 获得全部 NVIDIA GPU，不需要以 root 安装 NVIDIA Container Toolkit，适合共享服务器上的 rootless Docker。CDI spec 由用户用 `nvidia-ctk cdi generate` 生成到 daemon 的 CDI 目录（如 `~/.config/cdi`），驱动升级后须重新生成；Agentbox 不生成 spec。创建、启动和驱动变化重启前，Agentbox 检查 daemon 是否启用 CDI、能否识别 `nvidia.com/gpu=all`、spec 是否匹配当前驱动，不满足时报错并给出生成命令；spec 过期时不重启仍在运行的容器。配置方法见 [GPU 文档](docs/user/gpu.md#用户态-cdigpu--cdi)。
+* `gpu = "toolkit"` 与 `gpu = true` 等价，行为不变，已有容器无需换容器。在 `true` 与 `"cdi"` 之间切换需运行 `agentbox grant apply`。
+
+### 变更
+
+* `gpu = true` 而 Docker daemon 缺少 NVIDIA Container Toolkit 时，容器启动失败的报错会提示安装 Toolkit 或改用 `gpu = "cdi"`；宿主找不到 Toolkit hook 时 `agentbox doctor` 也会警告。
+
 ## v2.11.3-alpha.1
 
 ### 修复
