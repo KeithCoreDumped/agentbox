@@ -112,6 +112,13 @@ func (e *ActiveMissingError) Error() string {
 
 func (e *ActiveMissingError) Unwrap() error { return ErrActiveMissing }
 
+// BlockedError is an existing container that sessions must not use until
+// the command its message names runs (a blocking Assessment finding:
+// incompatible helper, invalid HOME layout, unreadable state, ...).
+type BlockedError struct{ Message string }
+
+func (e *BlockedError) Error() string { return e.Message }
+
 func activeName(st *envstate.File) string {
 	if g, ok := st.Active(); ok && g.Name != "" {
 		return g.Name
@@ -735,7 +742,7 @@ func ensureLocked(root, profile, id, imageTag string, progress io.Writer, input 
 		}
 		assessment := EvaluateExisting(root, profile, imageTag, c, st)
 		if assessment.Blocked {
-			return nil, false, fmt.Errorf("%s", assessment.Messages())
+			return nil, false, &BlockedError{Message: assessment.Messages()}
 		}
 		if assessment.Pending() {
 			fmt.Fprintln(progress, "agentbox: "+assessment.UpgradeHint())
