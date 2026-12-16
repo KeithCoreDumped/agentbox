@@ -284,6 +284,43 @@ func TestSSHCheck(t *testing.T) {
 	}
 }
 
+// A local container whose helper predates the bridge fails the check even
+// when the remote side is fine, and the hint is upgrade, not a restart.
+func TestSSHCheckLocalHelperTooOld(t *testing.T) {
+	root := sshCheckWorkspace(t, "[[ssh]]\nname = \"gpu\"\nhost = \"gpu-host\"\nworkspace = \"a1b2c3\"\nagentbox = \"/opt/agentbox\"\n")
+	origRunner, origProto, origStatus := sshRunner, sshAppliedProtocol, sshStatus
+	t.Cleanup(func() { sshRunner, sshAppliedProtocol, sshStatus = origRunner, origProto, origStatus })
+	sshRunner = func(context.Context, []string, []byte) (sshbridge.Result, error) {
+		return sshbridge.Result{Stdout: []byte("agentbox-ssh-proxy 1 ok check\nworkspace=/r/ws\ncontainer=running\nhelper=9\n")}, nil
+	}
+	findContainer = func(string, string) (*container.Info, error) {
+		return &container.Info{Name: "ws", State: "running", Labels: map[string]string{container.LabelRunLayout: container.RunLayoutSplit}}, nil
+	}
+	sshStatus = func(container.Info) (container.ControlReply, error) { return container.ControlReply{}, container.ErrReaperTooOld }
+	for _, tc := range []struct {
+		proto int
+		code  int
+		want  string
+	}{
+		{8, 1, "helper protocol 8 predates the ssh bridge; run `agentbox upgrade`"},
+		{9, 1, "reaper predates the ssh bridge"},
+	} {
+		sshAppliedProtocol = func(container.Info) (int, error) { return tc.proto, nil }
+		var out, errb bytes.Buffer
+		code := Run([]string{"ssh", "check", "gpu", root}, &out, &errb)
+		if code != tc.code || !strings.Contains(out.String(), tc.want) || strings.Contains(out.String(), "ok:") || !strings.Contains(errb.String(), "remote side is ready") {
+			t.Errorf("proto %d: exit %d\n%s%s", tc.proto, code, out.String(), errb.String())
+		}
+	}
+	sshStatus = func(container.Info) (container.ControlReply, error) {
+		return container.ControlReply{OK: true, Tunnel: "up", BridgeReady: true, HelperProtocol: 9}, nil
+	}
+	var out, errb bytes.Buffer
+	if code := Run([]string{"ssh", "check", "gpu", root}, &out, &errb); code != 0 || !strings.Contains(out.String(), "local tunnel: up") {
+		t.Fatalf("ready: exit %d\n%s%s", code, out.String(), errb.String())
+	}
+}
+
 func TestSSHProxyCheckMode(t *testing.T) {
 	sshProxyEnv(t)
 	root := manageDir(t)

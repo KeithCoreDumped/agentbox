@@ -12,6 +12,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/sshbridge"
@@ -22,6 +23,7 @@ var (
 	sshRunner          sshbridge.Runner = sshbridge.ExecRunner
 	sshListContainers                   = container.List
 	sshStatus                           = container.SSHStatus
+	sshAppliedProtocol                  = container.AppliedProtocol
 	sshDisconnectLocal                  = container.SSHDisconnectLocal
 	sshInbound                          = container.InboundSSHSessions
 	sshKillExec                         = container.KillExec
@@ -95,7 +97,7 @@ func sshCheck(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stdout, "ssh %s: host %s, workspace %s\n", g.Name, g.Host, g.Workspace)
-	sshCheckLocal(root, entry.Profile, stdout)
+	localReady := sshCheckLocal(root, entry.Profile, stdout)
 
 	ctx, cancel := context.WithTimeout(context.Background(), sshCheckTimeout)
 	defer cancel()
@@ -150,28 +152,44 @@ func sshCheck(args []string, stdout, stderr io.Writer) int {
 	if v := info["version"]; v != "" {
 		fmt.Fprintf(stdout, "remote version: %s\n", v)
 	}
+	if !localReady {
+		fmt.Fprintf(stderr, "error: the remote side is ready, but `ssh %s` fails in the container until the local problem above is fixed\n", g.Name)
+		return 1
+	}
 	fmt.Fprintf(stdout, "ok: `ssh %s` in the container reaches this workspace\n", g.Name)
 	return 0
 }
 
-// sshCheckLocal reports the local container's side of the bridge.
-func sshCheckLocal(root, profile string, stdout io.Writer) {
+// sshCheckLocal reports the local container's side of the bridge. It
+// returns false when the container cannot open the bridge until the user
+// acts (helper too old, reaper too old); a stopped container or a tunnel
+// that the next session restores does not count.
+func sshCheckLocal(root, profile string, stdout io.Writer) bool {
 	c, err := findContainer(root, profile)
 	if err != nil || c == nil || !c.Running() {
 		fmt.Fprintln(stdout, "local container: not running (the bridge comes up with the next session or agentbox exec)")
-		return
+		return true
+	}
+	// An old helper cannot serve the bridge whatever the reaper says,
+	// and restarting the container does not change that.
+	if proto, perr := sshAppliedProtocol(*c); perr == nil && (!c.SplitRun() || proto < auxfiles.BridgeProtocol) {
+		fmt.Fprintf(stdout, "local container: helper protocol %d predates the ssh bridge; run `agentbox upgrade`\n", proto)
+		return false
 	}
 	st, err := sshStatus(*c)
 	switch {
 	case errors.Is(err, container.ErrReaperTooOld):
 		fmt.Fprintln(stdout, "local tunnel: unknown; the container's reaper predates the ssh bridge (stop the container, then start a session)")
+		return false
 	case err != nil:
 		fmt.Fprintln(stdout, "local tunnel: down (no reaper; start a session or agentbox exec to recover)")
 	case !st.BridgeReady:
 		fmt.Fprintf(stdout, "local tunnel: helper protocol %d predates the ssh bridge; run `agentbox upgrade`\n", st.HelperProtocol)
+		return false
 	default:
 		fmt.Fprintf(stdout, "local tunnel: %s\n", st.Tunnel)
 	}
+	return true
 }
 
 // sshReportFailure prints a failed check with the raw ssh error and a
