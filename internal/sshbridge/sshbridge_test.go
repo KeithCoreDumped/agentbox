@@ -353,3 +353,12 @@ func TestProbeScriptRuns(t *testing.T) {
 		t.Fatalf("login: %#v", r)
 	}
 }
+
+func TestRemoteArgsCommand(t *testing.T) {
+	if got := RemoteArgsCommand("~/bin/agentbox", "ssh", "disconnect", "--id", "ab12"); got != `"$HOME"/'bin/agentbox' 'ssh' 'disconnect' '--id' 'ab12'` {
+		t.Fatalf("got %s", got)
+	}
+	if got := RemoteArgsCommand("/opt/a b", "x'y"); got != `'/opt/a b' 'x'\''y'` {
+		t.Fatalf("got %s", got)
+	}
+}

@@ -59,6 +59,10 @@ const (
 
 var refreshManagedRuntime = container.RefreshRuntime
 
+// syncSSH pushes the workspace's [[ssh]] names to the container through
+// its reaper (docs/plans/261216-ssh-bridge.md §5.1); best-effort.
+var syncSSH = container.SyncSSH
+
 // hostTool finds the host installation the tool layer would reuse.
 var hostTool = tools.HostCLI
 
@@ -344,6 +348,7 @@ func managed(name string, argv []string, d routing.Decision, cwd, root, profile 
 		return exitProvisioning
 	}
 	configWarnings = append(configWarnings, report.Warnings...)
+	syncSSH(*c, os.Stderr)
 	tool, ok := toolTable[name]
 	if !ok || tool.Reason != "" || tool.Directory == "" {
 		fmt.Fprintf(os.Stderr, "Agentbox: host %s is unavailable: %s\nhint: %s\n", name, tool.Reason, unavailableHint(name, tool))

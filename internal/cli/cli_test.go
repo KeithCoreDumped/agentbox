@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -199,6 +200,10 @@ func TestExecForwardFailureReportsCause(t *testing.T) {
 	refreshExecRuntime = func(container.Info, ...*hostinput.Reader) (map[string]tools.Entry, pkgcfg.Report, error) {
 		return nil, pkgcfg.Report{}, nil
 	}
+	// The fake reaper below answers proxy registrations only.
+	originalSync := syncSSH
+	t.Cleanup(func() { syncSSH = originalSync })
+	syncSSH = func(container.Info, io.Writer) {}
 	// Unix socket paths are limited to about 100 bytes.
 	state, err := os.MkdirTemp("/tmp", "abfwd")
 	if err != nil {

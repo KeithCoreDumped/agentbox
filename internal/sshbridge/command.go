@@ -76,3 +76,17 @@ func OuterArgv(host, remoteCmd string) []string {
 	argv := append([]string{sshBin}, baseOptions...)
 	return append(argv, "--", host, remoteCmd)
 }
+
+// RemoteArgsCommand is the remote command string '<agentbox>' 'arg'...
+// for the management verbs the local host runs over a separate outer
+// ssh (`ssh-proxy --check`, `ssh disconnect --id`). Each arg is
+// single-quoted; callers pass fixed verbs and validated grant values or
+// exec IDs.
+func RemoteArgsCommand(agentboxPath string, args ...string) string {
+	var b strings.Builder
+	b.WriteString(quotePath(agentboxPath))
+	for _, a := range args {
+		b.WriteString(" " + shellQuote(a))
+	}
+	return b.String()
+}

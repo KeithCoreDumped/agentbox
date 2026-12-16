@@ -296,5 +296,10 @@ func runApplyGrant(root, profile string, opts container.Options, stdout, stderr 
 		}
 		fmt.Fprintf(stdout, "grant applied%s\n", name)
 	}
+	// [[ssh]] names are runtime authorization: push them to a running
+	// container whether or not it was replaced.
+	if c, err := findContainer(root, profile); err == nil && c != nil && c.Running() {
+		syncSSH(*c, stderr)
+	}
 	return 0
 }
