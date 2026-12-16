@@ -348,6 +348,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 			} else if proto < auxfiles.TunnelProtocol {
 				d.info("%s: old helper drops loopback proxies; run agentbox upgrade", c.Name)
 			}
+			d.sshBridge(c, proto)
 		}
 	}
 
@@ -1392,4 +1393,37 @@ func printable(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// doctorSSHStatus queries a container's reaper; tests replace it.
+var doctorSSHStatus = container.SSHStatus
+
+// sshBridge reports a running container whose grant has [[ssh]] entries
+// (docs/plans/261216-ssh-bridge.md §5.4): bridge traffic bypasses the
+// proxy network, an old helper cannot carry it, and it needs a live
+// tunnel.
+func (d *doctor) sshBridge(c container.Info, proto int) {
+	if c.Workspace() == "" {
+		return
+	}
+	entries, err := grants.LoadSSH(c.Workspace(), c.Profile())
+	if err != nil || len(entries) == 0 {
+		return // grant errors are reported under Workspaces
+	}
+	if c.Labels[container.LabelNetwork] == "proxy" {
+		d.info("%s: ssh bridge traffic leaves through the host ssh and bypasses network = \"proxy\"", c.Name)
+	}
+	if !c.SplitRun() || proto < auxfiles.BridgeProtocol {
+		d.warn("%s: helper protocol %d predates the ssh bridge; run agentbox upgrade", c.Name, proto)
+		return
+	}
+	st, err := doctorSSHStatus(c)
+	switch {
+	case errors.Is(err, container.ErrReaperTooOld):
+		d.warn("%s: the reaper predates the ssh bridge; stop the container and start a session to restart it", c.Name)
+	case err != nil || st.Tunnel != "up":
+		d.warn("%s: ssh bridge tunnel down; start a session or agentbox exec to recover", c.Name)
+	default:
+		d.ok("%s: ssh bridge up (%d session(s))", c.Name, len(st.Sessions))
+	}
 }

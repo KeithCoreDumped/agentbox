@@ -36,6 +36,7 @@ var (
 	sshProxyEnsure             = container.EnsureHeldRegister
 	sshProxyProtocol           = container.AppliedProtocol
 	sshProxyExec               = runSSHDStdio
+	sshProxyFind               = container.Find
 )
 
 // sshProxyRefusal is a failure reported in the handshake.
@@ -74,6 +75,9 @@ func cmdSSHProxy(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agentbox: ssh-proxy: %s\n", r.msg)
 		_ = sshbridge.WriteHandshake(stdout, sshbridge.Fail(r.code, r.msg))
 		return r.exit
+	}
+	if len(args) == 2 && args[0] == "--check" {
+		return cmdSSHProxyCheck(args[1], stdout, stderr)
 	}
 	if len(args) != 1 || args[0] == "" || strings.HasPrefix(args[0], "-") {
 		return fail("", refuse(sshbridge.CodeInternal, 2, "usage: agentbox ssh-proxy <workspace path or ID>"))
@@ -348,4 +352,69 @@ func runSSHDStdio(c container.Info, root, execID string, stdin io.Reader, stdout
 		return 0, &session.ProvisionError{Cause: "docker: " + cause}
 	}
 	return code, nil
+}
+
+// SSHCheckID is the exec-ID token of a successful `ssh-proxy --check`
+// handshake; no session is started.
+const SSHCheckID = "check"
+
+// cmdSSHProxyCheck implements `agentbox ssh-proxy --check <ws>`, run by
+// `agentbox ssh check` on the remote host. It resolves the workspace and
+// reports whether ssh-proxy would accept it, without creating, starting
+// or registering anything: one handshake line (ok with the token
+// "check", or the refusal ssh-proxy would send), then on success
+// key=value lines (workspace, container, helper, version).
+func cmdSSHProxyCheck(arg string, stdout, stderr io.Writer) int {
+	fail := func(r *sshProxyRefusal) int {
+		_ = sshbridge.WriteHandshake(stdout, sshbridge.Fail(r.code, r.msg))
+		return r.exit
+	}
+	if arg == "" || strings.HasPrefix(arg, "-") {
+		return fail(refuse(sshbridge.CodeInternal, 2, "usage: agentbox ssh-proxy --check <workspace path or ID>"))
+	}
+	root, entry, ref := resolveSSHWorkspace(arg)
+	if ref != nil {
+		return fail(ref)
+	}
+	if _, err := config.Load(); err != nil {
+		return fail(refuse(sshbridge.CodeConfig, 95, "config error: %v; run `%s`", err, confighint.Command(err)))
+	}
+	if _, err := grants.LoadLists(root, entry.Profile); err != nil {
+		return fail(refuse(sshbridge.CodeConfig, 95, "grant error: %v; run `%s`", err, confighint.Command(err)))
+	}
+	id := workspace.ID(root, entry.Profile)
+	// A shared probe of the maintain lock, released at once: maintenance
+	// holds it exclusively.
+	unlock, err := sshProxyLock(id)
+	if err != nil {
+		if errors.Is(err, container.ErrMaintenance) {
+			return fail(refuse(sshbridge.CodeMaintenance, 92, "%v", err))
+		}
+		return fail(refuse(sshbridge.CodeInternal, 92, "%v", err))
+	}
+	_ = unlock()
+	c, err := sshProxyFind(id)
+	if err != nil {
+		return fail(sshProxyEnsureError(err))
+	}
+	state, helper := "missing (created on first connect)", ""
+	if c != nil {
+		state = c.State
+		if err := sshProxyCheckContainer(*c); err != nil {
+			return fail(sshProxyEnsureError(err))
+		}
+		if p, err := sshProxyProtocol(*c); err == nil {
+			helper = fmt.Sprint(p)
+		}
+	}
+	if err := sshbridge.WriteHandshake(stdout, sshbridge.OK(SSHCheckID)); err != nil {
+		fmt.Fprintf(stderr, "agentbox: ssh-proxy: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "workspace=%s\ncontainer=%s\n", root, state)
+	if helper != "" {
+		fmt.Fprintf(stdout, "helper=%s\n", helper)
+	}
+	fmt.Fprintf(stdout, "version=%s\n", version)
+	return 0
 }

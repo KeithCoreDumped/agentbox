@@ -254,6 +254,7 @@ func RunReaper(containerID string) int {
 		empty := true
 		if entries, err := rw.ReadDir(paths.GuestExecDirName); err == nil {
 			for _, e := range entries {
+				sweepDetached(rw, e)
 				id, ok := strings.CutSuffix(e.Name(), ".lock")
 				if !ok || id == "" {
 					continue
@@ -320,7 +321,10 @@ func reapExec(containerID string, rw *rundir.Dir, execID string) {
 	// deletes a planted link itself, never its target.
 	if entries, err := rw.ReadDir(paths.GuestExecDirName); err == nil {
 		for _, e := range entries {
-			if strings.HasPrefix(e.Name(), execID+".") {
+			// The detached-process report outlives the session so
+			// `agentbox ssh disconnect` can read it; sweepDetached
+			// removes it later.
+			if strings.HasPrefix(e.Name(), execID+".") && e.Name() != execID+detachedSuffix {
 				_ = rw.Remove(dir + e.Name())
 			}
 		}
@@ -366,4 +370,27 @@ func KillExec(nameOrID, execID string) error {
 		return dockerError(err, stderr.String())
 	}
 	return nil
+}
+
+// detachedSuffix names sshd-stdio's report of processes a disconnected
+// bridge session left running: exec/<exec-id>.detached.
+const detachedSuffix = ".detached"
+
+// detachedTTL is how long a report stays after its session ended.
+var detachedTTL = time.Minute
+
+// sweepDetached removes a detached-process report once its session's
+// lock is gone and the report is older than detachedTTL.
+func sweepDetached(rw *rundir.Dir, e os.DirEntry) {
+	id, ok := strings.CutSuffix(e.Name(), detachedSuffix)
+	if !ok || id == "" {
+		return
+	}
+	dir := paths.GuestExecDirName + "/"
+	if _, err := rw.Lstat(dir + id + ".lock"); err == nil {
+		return
+	}
+	if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > detachedTTL {
+		_ = rw.Remove(dir + e.Name())
+	}
 }
