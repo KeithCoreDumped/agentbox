@@ -240,7 +240,7 @@ NO_PROXY 按白名单转发；SOCKS 仅支持 TCP。程序不读取代理变量�
 ```toml
 [[ssh]]
 name      = "gpu"       # 容器内 ssh gpu
-host      = "gpu-host"   # 宿主 ~/.ssh/config 中的 alias 或主机名
+host      = "gpu-host"  # 宿主 ~/.ssh/config 中的 alias 或主机名
 workspace = "a1b2c3"    # 远端 workspace：登记路径或 ID 前缀
 # agentbox = "/opt/bin/agentbox"   # 远端 agentbox 路径，默认自动查找
 ```
