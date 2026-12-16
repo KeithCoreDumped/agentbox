@@ -35,7 +35,7 @@ import (
 // ProtocolVersion is the complete host↔agentbox-exec helper contract.
 // Increment only when helper arguments, files or output become incompatible.
 // Builds label images with this number; --aux-protocol self-reports it for CI.
-const ProtocolVersion = 8
+const ProtocolVersion = 9
 
 // ManifestVersion is unchanged by helper commands that do not alter the
 // per-session manifest format.
@@ -44,14 +44,21 @@ const ManifestVersion = 7
 // CleanupProtocol first supports --cleanup-residual.
 const CleanupProtocol = 6
 
-// TunnelProtocol is the first helper protocol whose agentbox-exec serves
-// --tunnel, so host loopback proxies can be forwarded into the container.
-const TunnelProtocol = 7
+// TunnelProtocol is the first helper protocol whose --tunnel uses the 2 MiB
+// stream window, so host loopback proxies can be forwarded into the
+// container. Protocol 7/8 helpers also serve --tunnel but would reject a
+// 2 MiB burst as window overflow, so they must not be used for forwarding
+// (docs/plans/261216-ssh-bridge.md §4).
+const TunnelProtocol = 9
+
+// BridgeProtocol is the first helper protocol whose tunnel serves ssh
+// bridge streams and writes the managed ssh config.
+const BridgeProtocol = 9
 
 // MinRunnableProtocol is the oldest helper protocol that may still run
-// sessions while an upgrade is pending. Protocol 6 helpers lack only
-// --tunnel: they keep their old behavior (loopback proxy variables are
-// dropped with an upgrade hint), so blocking them would gain nothing.
+// sessions while an upgrade is pending. Protocol 6-8 helpers lack only a
+// compatible --tunnel: they keep the old behavior (loopback proxy variables
+// are dropped with an upgrade hint), so blocking them would gain nothing.
 const MinRunnableProtocol = 6
 
 // SnapshotSubdirName is shared by the host stager and image wrapper.

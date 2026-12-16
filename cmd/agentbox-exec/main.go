@@ -83,6 +83,8 @@ func main() {
 	case len(args) == 1 && args[0] == auxfiles.ProtocolFlag:
 		fmt.Println(auxfiles.ProtocolVersion)
 		os.Exit(0)
+	case len(args) == 2 && args[0] == "--ssh-bridge":
+		os.Exit(sshBridge(args[1]))
 	case len(args) == 2 && args[0] == "--kill":
 		os.Exit(killSession(args[1]))
 	case len(args) >= 3 && args[0] == "--cleanup-residual":
@@ -94,7 +96,7 @@ func main() {
 	case len(args) >= 1 && args[0] == "--":
 		os.Exit(runWrapped(args[1:]))
 	default:
-		fmt.Fprintln(os.Stderr, "agentbox-exec: usage: agentbox-exec -- CMD [ARGS...] | agentbox-exec --kill EXEC-ID | agentbox-exec --cleanup-residual CLI PATH... | agentbox-exec --aux-protocol | agentbox-exec --ensure-user UID GID | agentbox-exec --home-ensure ROOT ID WORKSPACE PROFILE LAYOUT")
+		fmt.Fprintln(os.Stderr, "agentbox-exec: usage: agentbox-exec -- CMD [ARGS...] | agentbox-exec --kill EXEC-ID | agentbox-exec --cleanup-residual CLI PATH... | agentbox-exec --aux-protocol | agentbox-exec --ssh-bridge NAME | agentbox-exec --ensure-user UID GID | agentbox-exec --home-ensure ROOT ID WORKSPACE PROFILE LAYOUT")
 		os.Exit(90)
 	}
 }

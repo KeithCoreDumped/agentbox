@@ -37,7 +37,7 @@ func TestProxyTarget(t *testing.T) {
 
 func TestForwardEnvironmentCompatibility(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	c := container.Info{Labels: map[string]string{container.LabelHelperProtocol: "7"}}
+	c := container.Info{Labels: map[string]string{container.LabelHelperProtocol: strconv.Itoa(auxfiles.TunnelProtocol)}}
 	wl := config.EnvRules{Allow: []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}}
 	old := registerProxy
 	defer func() { registerProxy = old }()
@@ -61,13 +61,16 @@ func TestForwardEnvironmentCompatibility(t *testing.T) {
 	if strings.Contains(string(b), "secret") || strings.Contains(string(b), "http://") {
 		t.Fatal("proxy value in report")
 	}
-	c.Labels[container.LabelHelperProtocol] = "6"
-	r = ExecReport{}
-	out, e = forwardedProxyEnv(c, []string{"HTTP_PROXY=http://localhost:7890"}, wl, &r)
-	if e != nil || len(out) != 0 || len(r.Notices) != 1 || !strings.Contains(r.Notices[0].Message, "upgrade") {
-		t.Fatalf("old protocol: %+v %v", r, e)
+	// Protocol 7/8 tunnels would reject the 2 MiB window as overflow.
+	for _, old := range []string{"6", "8"} {
+		c.Labels[container.LabelHelperProtocol] = old
+		r = ExecReport{}
+		out, e = forwardedProxyEnv(c, []string{"HTTP_PROXY=http://localhost:7890"}, wl, &r)
+		if e != nil || len(out) != 0 || len(r.Notices) != 1 || !strings.Contains(r.Notices[0].Message, "upgrade") {
+			t.Fatalf("old protocol %s: %+v %v", old, r, e)
+		}
 	}
-	c.Labels[container.LabelHelperProtocol] = "7"
+	c.Labels[container.LabelHelperProtocol] = strconv.Itoa(auxfiles.TunnelProtocol)
 	c.Labels[container.LabelNetwork] = "proxy"
 	r = ExecReport{}
 	out, e = forwardedProxyEnv(c, []string{"HTTP_PROXY=http://localhost:7890"}, wl, &r)

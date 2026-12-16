@@ -132,7 +132,7 @@ func TestRunWrappedInstallsAuxFiles(t *testing.T) {
 }
 
 func TestAuxProtocolContract(t *testing.T) {
-	if auxfiles.ProtocolFlag != "--aux-protocol" || auxfiles.ProtocolVersion != 8 {
+	if auxfiles.ProtocolFlag != "--aux-protocol" || auxfiles.ProtocolVersion != 9 {
 		t.Fatalf("protocol contract drifted: %s %d", auxfiles.ProtocolFlag, auxfiles.ProtocolVersion)
 	}
 }
