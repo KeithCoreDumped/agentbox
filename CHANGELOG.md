@@ -4,7 +4,7 @@
 
 记录从下列版本开始，此前的版本不再补记。
 
-## v2.12.0-alpha.1
+## v2.14.0-alpha.1
 
 ### 破坏性变更
 
@@ -12,7 +12,7 @@
 
 ### 新增
 
-* SSH 桥：在 workspace grant 中添加 `[[ssh]]`（`name`、`host`、`workspace`，可选 `agentbox`），容器内的 agent 即可用原生 `ssh`、`scp`、`sftp`、`rsync`、`git` 及 `-L`/`-R`/`-A` 进入另一台主机上的 agentbox workspace 容器。连接由宿主 ssh 发出，宿主 SSH 身份不进入容器，只能到达远端 workspace 容器而非远端宿主 shell；远端容器停止时自动启动，需要升级或正在维护时拒绝。`[[ssh]]` 每次连接时重新读取，无需 `grant apply`。远端须安装 v2.12.0-alpha.1 或更高版本的 agentbox，本机须能免交互 ssh 登录远端并已接受其 host key。桥流量不经过 `network = "proxy"` 的规则。配置与安全说明见 [SSH 桥](docs/user/configuration.md#ssh-桥)。
+* SSH 桥：在 workspace grant 中添加 `[[ssh]]`（`name`、`host`、`workspace`，可选 `agentbox`），容器内的 agent 即可用原生 `ssh`、`scp`、`sftp`、`rsync`、`git` 及 `-L`/`-R`/`-A` 进入另一台主机上的 agentbox workspace 容器。连接由宿主 ssh 发出，宿主 SSH 身份不进入容器，只能到达远端 workspace 容器而非远端宿主 shell；远端容器停止时自动启动，需要升级或正在维护时拒绝。`[[ssh]]` 每次连接时重新读取，无需 `grant apply`。远端须安装 v2.14.0-alpha.1 或更高版本的 agentbox，本机须能免交互 ssh 登录远端并已接受其 host key。桥流量不经过 `network = "proxy"` 的规则。配置与安全说明见 [SSH 桥](docs/user/configuration.md#ssh-桥)。
 * `agentbox ssh check NAME [PATH]` 端到端探测远端 agentbox 与 workspace；`agentbox ssh sessions` 列出出站与入站桥会话；`agentbox ssh disconnect NAME|ID|--all` 断开会话并列出被保留的脱离进程。`agentbox doctor` 报告桥状态。
 
 ### 变更
