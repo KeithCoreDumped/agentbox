@@ -126,8 +126,11 @@ type Grant struct {
 	Network    string
 	Workspace  string
 	Permission string
-	Mounts     []Mount
-	Devices    []Device
+	// SSH lists the [[ssh]] bridge grants. Like Permission it is runtime
+	// authorization: never part of the digest or of Empty.
+	SSH     []SSHGrant
+	Mounts  []Mount
+	Devices []Device
 	// CUDA is the explicit Toolkit directory from the cuda key; "" selects
 	// the host default at create time (see CUDAToolkit).
 	CUDA string
@@ -263,6 +266,8 @@ type fileTOML struct {
 	Permission string         `toml:"permission"`
 	Mounts     []mountTOML    `toml:"mount"`
 	Devices    []deviceTOML   `toml:"device"`
+	SSH        []sshTOML      `toml:"ssh"`
+	ssh        []SSHGrant
 }
 
 type mountTOML struct {
@@ -354,6 +359,9 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 	if err := errors.Join(f.Lists.Validate()...); err != nil {
 		return fileTOML{}, &SessionListError{Err: err}
 	}
+	if f.ssh, err = validateSSH(f.SSH); err != nil {
+		return fileTOML{}, err
+	}
 	return f, nil
 }
 
@@ -377,7 +385,7 @@ func parseWithConda(data []byte, canonical, recordedPrefix string) (Grant, error
 			return Grant{}, err
 		}
 	}
-	g := Grant{ShmSize: shm, UV: f.UV, Conda: f.Conda, GPU: f.GPU, Workspace: canonical, Permission: f.Permission, Network: f.Network}
+	g := Grant{ShmSize: shm, UV: f.UV, Conda: f.Conda, GPU: f.GPU, Workspace: canonical, Permission: f.Permission, Network: f.Network, SSH: f.ssh}
 	if f.UV && hostOS != "linux" {
 		return Grant{}, errors.New("uv = true is only supported on Linux hosts")
 	}
@@ -549,7 +557,7 @@ func isCharOrBlock(fi os.FileInfo) bool {
 // (with mode), then devices sorted by path (with the owning gid that
 // create passes to --group-add). Order in the file does not matter
 // (docs/design/grants.md §5). Permission is deliberately excluded: it applies on
-// every exec and never makes a container stale.
+// every exec and never makes a container stale; so are the [[ssh]] entries.
 func Digest(g Grant) string {
 	var b strings.Builder
 	b.WriteString("v1\n")

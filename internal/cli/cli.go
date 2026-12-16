@@ -123,6 +123,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdGrant(args[1:], stdout, stderr)
 	case "logs":
 		return cmdLogs(args[1:], stdout, stderr)
+	// Internal: the fixed remote entry of an SSH bridge, run by the outer
+	// ssh of another host (docs/plans/261216-ssh-bridge.md §6.1); not in help.
+	case "ssh-proxy":
+		return cmdSSHProxy(args[1:], stdout, stderr)
 	// Hidden internal entrypoints spawned detached by the container
 	// provisioning path (docs/design/session-execution.md §4); never user-facing.
 	case "__reaper-spawn", "__reaper":
