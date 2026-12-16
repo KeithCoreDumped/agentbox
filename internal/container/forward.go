@@ -295,7 +295,7 @@ func (s *forwardService) connect() error {
 			return nil
 		}
 	}
-	cmd := exec.Command(dockerBin, "exec", "-i", s.id, GuestExecBin, "--tunnel")
+	cmd := exec.Command(dockerBin, "exec", "-u", "0", "-i", s.id, GuestExecBin, "--tunnel")
 	in, e := cmd.StdinPipe()
 	if e != nil {
 		return e
