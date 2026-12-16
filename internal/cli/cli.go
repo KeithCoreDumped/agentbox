@@ -25,6 +25,10 @@ var version = "dev"
 
 var refreshExecRuntime = container.RefreshRuntime
 
+// syncSSH pushes the workspace's [[ssh]] names to the container through
+// its reaper (docs/plans/261216-ssh-bridge.md §5.1); best-effort.
+var syncSSH = container.SyncSSH
+
 const usage = `agentbox — workspace-aware CLI-to-container runtime for coding agents
 
 Workspaces:
@@ -53,6 +57,11 @@ Configuration:
   agentbox grant path|show|edit|check|apply [PATH|--all]  workspace grant
   agentbox proxy status|stop             shared network proxy
   agentbox logs [--last|-f|--proxy|ID]   execution logs
+
+SSH bridge:
+  agentbox ssh check NAME [PATH]         probe the workspace's [[ssh]] entry NAME end to end
+  agentbox ssh sessions                  list outbound and inbound ssh bridge sessions
+  agentbox ssh disconnect NAME|ID|--all  end bridge sessions and list processes they left running
 
 Host:
   agentbox setup                         link shims to this binary and write the config template
@@ -123,6 +132,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdGrant(args[1:], stdout, stderr)
 	case "logs":
 		return cmdLogs(args[1:], stdout, stderr)
+	// Internal: the fixed remote entry of an SSH bridge, run by the outer
+	// ssh of another host (docs/plans/261216-ssh-bridge.md §6.1); not in help.
+	case "ssh":
+		return cmdSSH(args[1:], stdout, stderr)
+	case "ssh-proxy":
+		return cmdSSHProxy(args[1:], stdout, stderr)
 	// Hidden internal entrypoints spawned detached by the container
 	// provisioning path (docs/design/session-execution.md §4); never user-facing.
 	case "__reaper-spawn", "__reaper":
@@ -290,6 +305,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	for _, warning := range report.Warnings {
 		fmt.Fprintln(stderr, "agentbox: "+warning)
 	}
+	syncSSH(*c, stderr)
 	for _, name := range tools.Names {
 		if entry := entries[name]; entry.Warning != "" {
 			fmt.Fprintf(stderr, "agentbox: %s (using %s %s)\n", entry.Warning, name, entry.Version)

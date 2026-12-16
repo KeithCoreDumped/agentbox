@@ -144,6 +144,8 @@ type forwardService struct {
 	nextRetry time.Time
 	backoff   time.Duration
 	closing   bool
+	// ssh is the SSH bridge state (sshbridge.go); nil disables it.
+	ssh *sshBridge
 }
 
 func newForwardService(c Info) (*forwardService, error) {
@@ -157,7 +159,7 @@ func newForwardService(c Info) (*forwardService, error) {
 	if e != nil {
 		return nil, e
 	}
-	s := &forwardService{dir: c.RunDir(), id: c.ID, entries: entries}
+	s := &forwardService{dir: c.RunDir(), id: c.ID, entries: entries, ssh: newSSHBridge(c)}
 	path := filepath.Join(s.dir, "reaper.sock")
 	if e = os.Remove(path); e != nil && !os.IsNotExist(e) {
 		return nil, e
@@ -193,13 +195,25 @@ func (s *forwardService) close() {
 		s.host.Close()
 	}
 }
-func (s *forwardService) active() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.entries) > 0 }
+
+// active keeps the reaper alive: proxy registrations, a grant with usable
+// [[ssh]] entries, or live bridge streams.
+func (s *forwardService) active() bool {
+	s.mu.Lock()
+	n, h := len(s.entries), s.host
+	s.mu.Unlock()
+	if n > 0 || s.ssh.wanted() || s.ssh.liveSessions() > 0 {
+		return true
+	}
+	return h != nil && h.BridgeStreams() > 0
+}
 
 // status reports the tunnel state from memory only; it never waits on reg.
 func (s *forwardService) status() string {
+	wanted := s.ssh.wanted()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.entries) == 0 {
+	if len(s.entries) == 0 && !wanted {
 		return "none"
 	}
 	if s.host != nil {
@@ -237,16 +251,23 @@ func (s *forwardService) maintain() {
 	defer s.reg.Unlock()
 	s.resetIfCleared()
 	if len(s.entries) > 0 && time.Now().After(s.nextRetry) {
-		if s.connect() != nil {
-			if s.backoff == 0 {
-				s.backoff = time.Second
-			} else {
-				s.backoff = min(s.backoff*2, 30*time.Second)
-			}
-			s.nextRetry = time.Now().Add(s.backoff)
+		s.connectWithBackoff()
+	}
+	s.sshCycle(false)
+}
+
+// connectWithBackoff connects and schedules the next retry on failure;
+// the caller holds reg.
+func (s *forwardService) connectWithBackoff() {
+	if s.connect() != nil {
+		if s.backoff == 0 {
+			s.backoff = time.Second
 		} else {
-			s.backoff = 0
+			s.backoff = min(s.backoff*2, 30*time.Second)
 		}
+		s.nextRetry = time.Now().Add(s.backoff)
+	} else {
+		s.backoff = 0
 	}
 }
 
@@ -295,7 +316,7 @@ func (s *forwardService) connect() error {
 			return nil
 		}
 	}
-	cmd := exec.Command(dockerBin, "exec", "-i", s.id, GuestExecBin, "--tunnel")
+	cmd := exec.Command(dockerBin, "exec", "-u", "0", "-i", s.id, GuestExecBin, "--tunnel")
 	in, e := cmd.StdinPipe()
 	if e != nil {
 		return e
@@ -314,6 +335,11 @@ func (s *forwardService) connect() error {
 	p := &processPipe{cmd: cmd, in: in}
 	go func() { cmd.Wait(); p.Close() }()
 	h := tunnel.NewHost(out, in, p)
+	// The opener re-checks the helper protocol itself; older helpers
+	// never request a bridge.
+	if s.ssh != nil {
+		h.SetBridgeOpener(s.ssh.open)
+	}
 	for _, entry := range s.entries {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		port, e := h.Listen(ctx, entry.Port, entry.Target)
@@ -326,6 +352,11 @@ func (s *forwardService) connect() error {
 	if !s.setHost(h) {
 		h.Close()
 		return fmt.Errorf("proxy reaper is stopping")
+	}
+	// Names go out on every (re)connect; push skips helpers that predate
+	// the names frame.
+	if e := s.ssh.push(h); e != nil {
+		s.ssh.logf("cannot push ssh names: %v", e)
 	}
 	return nil
 }
@@ -348,8 +379,19 @@ func (s *forwardService) resetIfCleared() {
 func (s *forwardService) handle(c net.Conn) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(20 * time.Second))
+	var raw json.RawMessage
+	if json.NewDecoder(io.LimitReader(c, 1024)).Decode(&raw) != nil {
+		return
+	}
 	var target string
-	if json.NewDecoder(io.LimitReader(c, 1024)).Decode(&target) != nil {
+	if json.Unmarshal(raw, &target) != nil {
+		// Object requests (ssh bridge); anything else is ignored as
+		// before.
+		var req ControlRequest
+		if json.Unmarshal(raw, &req) != nil || req.Op == "" {
+			return
+		}
+		json.NewEncoder(c).Encode(s.control(req))
 		return
 	}
 	r := forwardReply{}

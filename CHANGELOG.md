@@ -4,6 +4,23 @@
 
 记录从下列版本开始，此前的版本不再补记。
 
+## v2.12.0-alpha.1
+
+### 破坏性变更
+
+* helper 协议升为 9，环境镜像同时更新。升级 CLI 后，旧容器不再转发宿主 loopback 代理（显示 `dropped-proxy` 与升级提示），也不能使用 SSH 桥：旧 helper 会把新隧道的 2 MiB 突发判为窗口溢出。迁移：在各 workspace 运行 `agentbox upgrade`。
+
+### 新增
+
+* SSH 桥：在 workspace grant 中添加 `[[ssh]]`（`name`、`host`、`workspace`，可选 `agentbox`），容器内的 agent 即可用原生 `ssh`、`scp`、`sftp`、`rsync`、`git` 及 `-L`/`-R`/`-A` 进入另一台主机上的 agentbox workspace 容器。连接由宿主 ssh 发出，宿主 SSH 身份不进入容器，只能到达远端 workspace 容器而非远端宿主 shell；远端容器停止时自动启动，需要升级或正在维护时拒绝。`[[ssh]]` 每次连接时重新读取，无需 `grant apply`。远端须安装 v2.12.0-alpha.1 或更高版本的 agentbox，本机须能免交互 ssh 登录远端并已接受其 host key。桥流量不经过 `network = "proxy"` 的规则。配置与安全说明见 [SSH 桥](docs/user/configuration.md#ssh-桥)。
+* `agentbox ssh check NAME [PATH]` 端到端探测远端 agentbox 与 workspace；`agentbox ssh sessions` 列出出站与入站桥会话；`agentbox ssh disconnect NAME|ID|--all` 断开会话并列出被保留的脱离进程。`agentbox doctor` 报告桥状态。
+
+### 变更
+
+* stdio 隧道每流窗口由 256 KiB 增至 2 MiB，经宿主 loopback 代理的下载（宿主→容器）单流吞吐明显提升；每容器并发连接上限由 1024 降为 128。
+* 隧道进程在容器内以 root 运行，以便写入 `/etc/ssh/ssh_config.d/agentbox.conf`。
+* 含 `[[ssh]]` 的 workspace 在容器运行期间常驻宿主 reaper 与隧道进程。
+
 ## v2.11.3-alpha.3
 
 ### 破坏性变更

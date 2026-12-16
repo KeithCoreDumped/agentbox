@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -199,6 +200,10 @@ func TestExecForwardFailureReportsCause(t *testing.T) {
 	refreshExecRuntime = func(container.Info, ...*hostinput.Reader) (map[string]tools.Entry, pkgcfg.Report, error) {
 		return nil, pkgcfg.Report{}, nil
 	}
+	// The fake reaper below answers proxy registrations only.
+	originalSync := syncSSH
+	t.Cleanup(func() { syncSSH = originalSync })
+	syncSSH = func(container.Info, io.Writer) {}
 	// Unix socket paths are limited to about 100 bytes.
 	state, err := os.MkdirTemp("/tmp", "abfwd")
 	if err != nil {
@@ -297,7 +302,7 @@ func execFixture(t *testing.T) (subdir, canonicalSubdir, execArgs, runDir string
 	execArgs = filepath.Join(dockerDir, "execargs")
 	id := workspace.ID(canonicalRoot, workspace.DefaultProfile)
 	name := workspace.ContainerName(canonicalRoot, workspace.DefaultProfile)
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"8","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.run-layout":"2","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"ghcr.io/keithcoredumped/agentbox-base:dev","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"9","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.run-layout":"2","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
 		name, id, id, canonicalRoot, cliHostHome(t), "homes/"+id+"/home")
 	stub := fmt.Sprintf(`#!/bin/sh
 if [ "$1" = info ] && [ "$3" = '{{json .SecurityOptions}}' ]; then echo '[]'; exit 0; fi
@@ -531,7 +536,7 @@ func TestUpgradeCurrentDoesNotSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"8","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Image":"img","Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"9","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
 		name, id, id, canonical, id, home, "homes/"+id+"/home")
 	inspect = addToolMountFixtures(t, inspect, home)
 	stub := fmt.Sprintf(`#!/bin/sh
@@ -554,7 +559,7 @@ case "$1" in
       "$sed" 's/^\[//;s/\]$//' "$file"
     done
     printf ']\n' ;;
-  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; elif [ "$4" = "{{.Architecture}}" ]; then echo `+runtime.GOARCH+`; else echo '{"io.agentbox.helper-protocol":"8"}'; fi ;;
+  image) if [ "$4" = "{{.Id}}" ]; then echo sha256:x; elif [ "$4" = "{{.Architecture}}" ]; then echo `+runtime.GOARCH+`; else echo '{"io.agentbox.helper-protocol":"9"}'; fi ;;
   version) echo 27.1.0 ;;
   volume) printf '[{"Name":"agentbox-homes-v1","Labels":{"agentbox.managed":"true","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.created-by":"agentbox"}}]\n' ;;
   run) : ;;
@@ -650,7 +655,7 @@ func TestStatusCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	dockerDir := t.TempDir()
-	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"8","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
+	inspect := fmt.Sprintf(`[{"Id":"cid123","Name":"/%s","State":{"Status":"running"},"Config":{"Labels":{"agentbox.managed":"true","agentbox.schema":"2","io.agentbox.helper-protocol":"9","agentbox.home-layout":"shared-volume-subpath-v1","agentbox.home-volume":"agentbox-homes-v1","agentbox.home-id":"%s","agentbox.generation":"1","agentbox.workspace-id":"%s","agentbox.workspace":%q,"agentbox.profile":"default"}},"HostConfig":{"Mounts":[{"Type":"volume","Source":"agentbox-homes-v1","Target":%q,"VolumeOptions":{"NoCopy":true,"Subpath":%q}}]}}]`,
 		name, id, id, canonical, cliHostHome(t), "homes/"+id+"/home")
 	stub := fmt.Sprintf("#!/bin/sh\ncase \"$1\" in\n  ps) echo cid123 ;;\n  exec) echo /etc/profile.d/agentbox.sh ;;\n  inspect) printf '%%s\\n' '%s' ;;\nesac\n", inspect)
 	if err := os.WriteFile(filepath.Join(dockerDir, "docker"), []byte(scopedFixture(stub)), 0o755); err != nil {

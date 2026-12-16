@@ -223,10 +223,46 @@ managed 容器的 hostname 是 `managed-<project>`（非 default profile 时为 
 在宿主设置 `HTTP_PROXY`、`HTTPS_PROXY` 或 `ALL_PROXY`（及小写形式），例如
 `http://127.0.0.1:7890`，受管会话与 `agentbox exec` 会经 stdio 隧道访问宿主代理。
 代理只需监听 loopback，无需开启 LAN 或添加防火墙规则，无新增 grant/config 开关。
-需要包含 helper 协议 7 的环境；旧镜像请执行 `agentbox upgrade`。
+需要包含 helper 协议 9 的环境；旧镜像请执行 `agentbox upgrade`。
 
 端口通常保持原值；冲突时显示 `proxy-forward-port` 并改写本次会话变量。
 每容器最多登记 8 个目标，超过时执行 `agentbox stop` 后重试。会话退出后后台
 进程仍可使用已经登记的代理，容器停止后登记清空。无代理变量的会话不自动注入。
 NO_PROXY 按白名单转发；SOCKS 仅支持 TCP。程序不读取代理变量时仍可直连。
 `network = "proxy"` 不转发这些变量，继续使用它自己的强制代理配置。
+
+## SSH 桥
+
+`[[ssh]]` 让容器内的 agent 用原生 OpenSSH（`ssh`、`scp`、`sftp`、`rsync`、`git`、`-L`/`-R`/`-A`）进入另一台主机上的 agentbox workspace 容器。连接由宿主的 ssh 发出，宿主的 SSH 身份不进入容器；只能到达远端 workspace 容器，不能到达远端宿主 shell。
+
+在 workspace grant 中添加（`agentbox grant edit .`）：
+
+```toml
+[[ssh]]
+name      = "gpu"       # 容器内 ssh gpu
+host      = "gpu-host"  # 宿主 ~/.ssh/config 中的 alias 或主机名
+workspace = "a1b2c3"    # 远端 workspace：登记路径或 ID 前缀
+# agentbox = "/opt/bin/agentbox"   # 远端 agentbox 路径，默认自动查找
+```
+
+* `[[ssh]]` 每次打开连接时重新读取，修改后无需 `grant apply`，也不换容器。
+* 容器内 `/etc/ssh/ssh_config.d/agentbox.conf` 列出已授权的名字，可直接 `ssh gpu`、`scp f gpu:`、`rsync -a dir gpu:`。会话开始、`agentbox exec` 与 `grant apply` 时刷新；容器内 `~/.ssh/config` 中的同名设置优先。
+* 远端命令与 sftp 都从远端 workspace 根目录开始，相对路径落在该目录。远端容器停止时自动启动；需要 `upgrade`、迁移或正在维护时拒绝，并提示应由谁处理。
+* 前提：本机能以 `ssh -o BatchMode=yes <host> true` 免交互登录（密钥或 agent），且已接受远端 host key；远端安装 agentbox（默认依次查找非登录 `PATH`、`~/.local/bin/agentbox`、登录与交互 shell 的 `PATH`，找不到时设置 `agentbox`）。两端容器都需要 helper 协议 9，旧容器执行 `agentbox upgrade`。
+* 含 `[[ssh]]` 的 workspace 在容器运行期间常驻一个宿主 reaper 与隧道进程。
+
+| 命令 | 作用 |
+|---|---|
+| `agentbox ssh check NAME [PATH]` | 端到端探测：远端 agentbox 路径与版本、远端 workspace 状态，失败时给出修复提示 |
+| `agentbox ssh sessions` | 列出本机的出站与入站桥会话 |
+| `agentbox ssh disconnect NAME\|ID\|--all` | 断开会话，列出被保留的脱离进程 |
+
+断开时远端会话收到 SIGHUP，约 2 秒后仍存活的进程视为有意脱离（如 `setsid -f cmd`），保留运行并列出 PID 与命令行。
+
+安全说明：
+
+* 桥流量经宿主 ssh 出站，不经过 `network = "proxy"` 的规则；`doctor` 对这类 workspace 给出提示。
+* agent 进入远端 workspace 后拥有该 workspace 的全部 grant；远端 workspace 中可写的文件可能被远端宿主上的 CLI 执行，与本地相同。
+* 可选加固：远端为桥使用专用密钥，并在 `authorized_keys` 中把它限制为只能运行 ssh-proxy，例如
+  `command="/home/u/.local/bin/agentbox ssh-proxy a1b2c3",no-pty,no-agent-forwarding,no-X11-forwarding,no-port-forwarding ssh-ed25519 AAAA...`，
+  并在本机 `~/.ssh/config` 中为该 host 指定 `IdentityFile`。这种配置下远端只会运行 ssh-proxy：`ssh check` 的远端检查与 `ssh disconnect` 的远端优雅断开不可用，断开时只关闭本地连接，远端会话按外层连接断开处理。
