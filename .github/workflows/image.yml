@@ -35,6 +35,7 @@ on:
       - internal/pkgcfg/**
       - internal/platform/**
       - internal/release/**
+      - internal/sshd/**
       - internal/tools/**
       - internal/tunnel/**
       - internal/uvcache/**
