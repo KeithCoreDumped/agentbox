@@ -91,7 +91,9 @@ func clientConfig() *ssh.ClientConfig {
 
 // newClient serves one connection over a socketpair (net.Pipe is
 // unbuffered and deadlocks the simultaneous SSH version exchange).
-func newClient(t *testing.T, home string) *ssh.Client {
+func newClient(t *testing.T, home string) *ssh.Client { t.Helper(); return newClientDir(t, home, "") }
+
+func newClientDir(t *testing.T, home, dir string) *ssh.Client {
 	t.Helper()
 	if home != "" {
 		old := lookupUser
@@ -118,6 +120,7 @@ func newClient(t *testing.T, home string) *ssh.Client {
 		defer close(served)
 		_ = Serve(ctx, sc, Options{
 			SessionHelper: []string{os.Args[0], "--sshd-session"},
+			Dir:           dir,
 			Log:           testLog{t},
 			Grace:         300 * time.Millisecond,
 		})
@@ -214,14 +217,15 @@ func TestEnv(t *testing.T) {
 }
 
 func TestSFTP(t *testing.T) {
+	// home names the session dir here; $HOME is elsewhere and must not be used.
 	home := t.TempDir()
-	c := newClient(t, home)
+	c := newClientDir(t, t.TempDir(), home)
 	sc, err := sftp.NewClient(c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sc.Close()
-	f, err := sc.Create("put.txt") // relative: from $HOME
+	f, err := sc.Create("put.txt") // relative: from the session dir, not $HOME
 	if err != nil {
 		t.Fatal(err)
 	}

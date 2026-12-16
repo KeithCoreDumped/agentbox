@@ -542,8 +542,9 @@ func (ss *session) helperExited() bool {
 	}
 }
 
-// startSFTP serves the sftp subsystem in-process; relative paths
-// resolve from $HOME like OpenSSH's sftp-server.
+// startSFTP serves the sftp subsystem in-process. Relative paths resolve
+// from the session directory (the workspace root under ssh-proxy), the
+// same place exec sessions start, so `scp f gpu:` and `ssh gpu ls` agree.
 func (ss *session) startSFTP() (bool, func()) {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
@@ -559,7 +560,14 @@ func (ss *session) startSFTP() (bool, func()) {
 		io.Writer
 		io.Closer
 	}{ss.ch, ss.ch, io.NopCloser(nil)}
-	srv, err := sftp.NewServer(stream, sftp.WithServerWorkingDirectory(lookupUser().home))
+	dir := ss.s.opts.Dir
+	if dir == "" {
+		dir, _ = os.Getwd()
+	}
+	if dir == "" {
+		dir = lookupUser().home
+	}
+	srv, err := sftp.NewServer(stream, sftp.WithServerWorkingDirectory(dir))
 	if err != nil {
 		return false, nil
 	}
