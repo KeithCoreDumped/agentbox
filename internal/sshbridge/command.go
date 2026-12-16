@@ -11,14 +11,15 @@
 // POSIX shell accepts in single quotes.
 package sshbridge
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
+)
 
 // MinHelperProtocol is the oldest container helper protocol whose
-// agentbox-exec serves --sshd-stdio. It equals auxfiles.BridgeProtocol
-// (introduced together with the 2 MiB tunnel window, plan §4); it is a
-// separate constant only so this package does not depend on auxfiles
-// while that change lands.
-const MinHelperProtocol = 9
+// agentbox-exec serves --sshd-stdio.
+const MinHelperProtocol = auxfiles.BridgeProtocol
 
 // ProxyVerb is the remote management verb the outer ssh runs.
 const ProxyVerb = "ssh-proxy"
