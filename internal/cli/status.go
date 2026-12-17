@@ -242,6 +242,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 		}
 		notes := container.HomeNotes(*c)
 		notes = append(notes, container.HostnameNotes(*c)...)
+		notes = append(notes, container.MACNotes(*c)...)
 		if n := joinNotes(append(notes, pathNote(root))); n != "" {
 			fmt.Fprintf(tw, "notes:\t%s\n", n)
 		}

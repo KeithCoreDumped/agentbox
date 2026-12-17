@@ -356,6 +356,10 @@ for i, arg in enumerate(args):
         opts=dict(x.split('=',1) if '=' in x else (x,'true') for x in next(csv.reader([args[i+1]])))
         if opts.get('type') == 'bind':
             mounts.append({'Type':'bind','Source':opts.get('src',opts.get('source')),'Target':opts.get('dst',opts.get('target')),'ReadOnly':'readonly' in opts})
+    if arg == '--hostname':
+        c['Config']['Hostname'] = args[i+1]
+    if arg == '--mac-address':
+        c.setdefault('NetworkSettings', {})['Networks'] = {'bridge': {'NetworkID': 'bridge-id', 'MacAddress': args[i+1]}}
     if arg == '-v':
         parts = args[i+1].split(':')
         mounts.append({'Type':'bind', 'Source':parts[0], 'Target':parts[1], 'ReadOnly':len(parts)>2 and parts[2]=='ro'})
@@ -425,6 +429,20 @@ PY
     rm -f "$dir/names/$old"
     echo "$cid" > "$dir/names/$3"
     ;;
+  network)
+    echo "$@" >> "$dir/calls"
+    if [ "$2" = disconnect ]; then
+      if [ -f "$dir/fail-disconnect" ]; then echo "disconnect failed" >&2; exit 1; fi
+      cid="$4"
+      if [ ! -f "$dir/json/$cid" ] && [ -f "$dir/names/$cid" ]; then cid=$(cat "$dir/names/$cid"); fi
+      python3 - "$dir/json/$cid" "$3" <<'PY'
+import json, sys
+path, net = sys.argv[1:]
+with open(path) as f: doc = json.load(f)
+doc[0].setdefault('NetworkSettings', {}).setdefault('Networks', {}).pop(net, None)
+with open(path, 'w') as f: json.dump(doc, f)
+PY
+    fi ;;
   rm)
     echo "$@" >> "$dir/calls"
     if [ -f "$dir/fail-rm" ]; then echo "rm interrupted" >&2; exit 1; fi

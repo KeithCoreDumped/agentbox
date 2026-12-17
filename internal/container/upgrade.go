@@ -84,6 +84,7 @@ type Plan struct {
 	notCreated     bool
 	busy           bool         // planned while sessions held the workspace
 	tmpInCommit    bool         // the replacement keeps /tmp in the commit (tmp_commit.go)
+	inPlace        bool         // grant apply only reconnects the network (mac_address)
 	replay         *replay.Plan // cross-epoch system changes to replay
 }
 
@@ -948,6 +949,10 @@ func (p *Plan) Pending() bool { return p.resumeOnly || len(p.Actions) > 0 }
 // Busy reports that the plan was computed while sessions held the
 // workspace; running it fails with ErrActiveExec until they end.
 func (p *Plan) Busy() bool { return p.busy }
+
+// InPlace reports a grant apply that only reconnects the network
+// (mac_address) and keeps the container.
+func (p *Plan) InPlace() bool { return p.inPlace }
 
 // ResumeOnly reports that the plan only resumes an unfinished operation.
 func (p *Plan) ResumeOnly() bool { return p.resumeOnly }

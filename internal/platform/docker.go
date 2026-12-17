@@ -45,6 +45,43 @@ func dockerOutput(binary string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
+// DockerEndpoint resolves the daemon endpoint the docker CLI binary uses:
+// DOCKER_HOST unless DOCKER_CONTEXT is set, otherwise the endpoint of the
+// current (or DOCKER_CONTEXT) context, for example unix:///var/run/docker.sock.
+func DockerEndpoint(binary string) (string, error) {
+	resolved, err := exec.LookPath(binary)
+	if err != nil {
+		return "", fmt.Errorf("docker endpoint: %w", err)
+	}
+	return dockerEndpoint(resolved)
+}
+
+func dockerEndpoint(binary string) (string, error) {
+	endpoint := ""
+	// DOCKER_CONTEXT takes precedence over DOCKER_HOST, as in the Docker CLI.
+	if os.Getenv("DOCKER_CONTEXT") == "" {
+		endpoint = os.Getenv("DOCKER_HOST")
+	}
+	if endpoint == "" {
+		context := os.Getenv("DOCKER_CONTEXT")
+		if context == "" {
+			out, err := dockerOutput(binary, "context", "show")
+			if err != nil {
+				return "", err
+			}
+			context = strings.TrimSpace(string(out))
+		}
+		out, err := dockerOutput(binary, "context", "inspect", context, "--format", "{{json .Endpoints.docker.Host}}")
+		if err != nil {
+			return "", err
+		}
+		if err := json.Unmarshal(out, &endpoint); err != nil {
+			return "", fmt.Errorf("docker daemon mode: invalid context endpoint: %w", err)
+		}
+	}
+	return endpoint, nil
+}
+
 func probeDaemon(binary string) (bool, error) {
 	out, err := dockerOutput(binary, "info", "--format", "{{json .SecurityOptions}}")
 	if err != nil {
@@ -63,27 +100,9 @@ func probeDaemon(binary string) (bool, error) {
 	if !rootless {
 		return false, nil
 	}
-	endpoint := ""
-	// DOCKER_CONTEXT takes precedence over DOCKER_HOST, as in the Docker CLI.
-	if os.Getenv("DOCKER_CONTEXT") == "" {
-		endpoint = os.Getenv("DOCKER_HOST")
-	}
-	if endpoint == "" {
-		context := os.Getenv("DOCKER_CONTEXT")
-		if context == "" {
-			out, err = dockerOutput(binary, "context", "show")
-			if err != nil {
-				return false, err
-			}
-			context = strings.TrimSpace(string(out))
-		}
-		out, err = dockerOutput(binary, "context", "inspect", context, "--format", "{{json .Endpoints.docker.Host}}")
-		if err != nil {
-			return false, err
-		}
-		if err := json.Unmarshal(out, &endpoint); err != nil {
-			return false, fmt.Errorf("docker daemon mode: invalid context endpoint: %w", err)
-		}
+	endpoint, err := dockerEndpoint(binary)
+	if err != nil {
+		return false, err
 	}
 	if !strings.HasPrefix(endpoint, "unix:///") {
 		return false, fmt.Errorf("rootless daemon does not belong to current user: only a local, user-owned unix socket is supported")

@@ -138,6 +138,13 @@ type Grant struct {
 	// recorded by the existing container, otherwise the discovered one. It is
 	// host state, not part of the digest.
 	CondaPrefix string
+	// MACAddress is the normalized mac_address ("" when unset). It is not
+	// part of the digest: the container's actual MAC is compared instead and
+	// a change is applied by reconnecting the network in place.
+	MACAddress string
+	// Hostname is the normalized hostname override ("" selects the derived
+	// display hostname). It enters the digest only when set.
+	Hostname string
 }
 
 // GPU modes: off, or on with the host's configured injection method.
@@ -168,7 +175,7 @@ func (g Grant) EffectivePermission() (permission, source string) {
 
 // Empty reports whether g requests no extra resources.
 func (g Grant) Empty() bool {
-	return len(g.Mounts) == 0 && len(g.Devices) == 0 && g.Network != "proxy" && !g.GPU && !g.Conda && !g.UV && g.ShmSize == 0 && g.CUDA == ""
+	return len(g.Mounts) == 0 && len(g.Devices) == 0 && g.Network != "proxy" && !g.GPU && !g.Conda && !g.UV && g.ShmSize == 0 && g.CUDA == "" && g.MACAddress == "" && g.Hostname == ""
 }
 
 // FilePath is ~/.config/agentbox/workspaces/<project>-<short-hash>.toml
@@ -258,6 +265,8 @@ type fileTOML struct {
 	Routing    toml.Primitive `toml:"routing"`
 	ShmSize    *string        `toml:"shm_size"`
 	CUDA       *string        `toml:"cuda"`
+	MACAddress *string        `toml:"mac_address"`
+	Hostname   *string        `toml:"hostname"`
 	GPU        bool           `toml:"gpu"`
 	UV         bool           `toml:"uv"`
 	Conda      bool           `toml:"conda"`
@@ -268,6 +277,8 @@ type fileTOML struct {
 	Devices    []deviceTOML   `toml:"device"`
 	SSH        []sshTOML      `toml:"ssh"`
 	ssh        []SSHGrant
+	mac        string
+	hostname   string
 }
 
 type mountTOML struct {
@@ -287,7 +298,7 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 	// key without echoing potentially sensitive TOML source text.
 	var raw map[string]any
 	if _, err := toml.Decode(string(data), &raw); err == nil {
-		for _, resource := range []string{"shm_size", "cuda"} {
+		for _, resource := range []string{"shm_size", "cuda", "mac_address", "hostname"} {
 			if value, exists := raw[resource]; exists {
 				if _, ok := value.(string); !ok {
 					return fileTOML{}, fmt.Errorf("%s must be a string", resource)
@@ -336,7 +347,7 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 		for _, key := range keys {
 			listError = listError || listSection(key[0])
 			problem := "unknown grant key " + key.String()
-			if len(key) > 1 && (key[len(key)-1] == "gpu" || key[len(key)-1] == "conda" || key[len(key)-1] == "uv" || key[len(key)-1] == "shm_size" || key[len(key)-1] == "cuda") {
+			if len(key) > 1 && (key[len(key)-1] == "gpu" || key[len(key)-1] == "conda" || key[len(key)-1] == "uv" || key[len(key)-1] == "shm_size" || key[len(key)-1] == "cuda" || key[len(key)-1] == "mac_address" || key[len(key)-1] == "hostname") {
 				problem += "; " + key[len(key)-1] + " 须移到所有表之前 (move " + key[len(key)-1] + " before all tables)"
 			}
 			problems = append(problems, problem)
@@ -362,6 +373,16 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 	if f.ssh, err = validateSSH(f.SSH); err != nil {
 		return fileTOML{}, err
 	}
+	if f.MACAddress != nil {
+		if f.mac, err = ParseMAC(*f.MACAddress); err != nil {
+			return fileTOML{}, err
+		}
+	}
+	if f.Hostname != nil {
+		if f.hostname, err = ParseHostname(*f.Hostname); err != nil {
+			return fileTOML{}, err
+		}
+	}
 	return f, nil
 }
 
@@ -385,7 +406,7 @@ func parseWithConda(data []byte, canonical, recordedPrefix string) (Grant, error
 			return Grant{}, err
 		}
 	}
-	g := Grant{ShmSize: shm, UV: f.UV, Conda: f.Conda, GPU: f.GPU, Workspace: canonical, Permission: f.Permission, Network: f.Network, SSH: f.ssh}
+	g := Grant{ShmSize: shm, UV: f.UV, Conda: f.Conda, GPU: f.GPU, Workspace: canonical, Permission: f.Permission, Network: f.Network, SSH: f.ssh, MACAddress: f.mac, Hostname: f.hostname}
 	if f.UV && hostOS != "linux" {
 		return Grant{}, errors.New("uv = true is only supported on Linux hosts")
 	}
@@ -557,7 +578,9 @@ func isCharOrBlock(fi os.FileInfo) bool {
 // (with mode), then devices sorted by path (with the owning gid that
 // create passes to --group-add). Order in the file does not matter
 // (docs/design/grants.md §5). Permission is deliberately excluded: it applies on
-// every exec and never makes a container stale; so are the [[ssh]] entries.
+// every exec and never makes a container stale; so are the [[ssh]] entries
+// and mac_address (changed in place by reconnecting the network). hostname
+// is included only when set, so grants without it keep their digest.
 func Digest(g Grant) string {
 	var b strings.Builder
 	b.WriteString("v1\n")
@@ -578,6 +601,9 @@ func Digest(g Grant) string {
 	}
 	if g.Conda {
 		b.WriteString("conda host\n")
+	}
+	if g.Hostname != "" {
+		fmt.Fprintf(&b, "hostname %s\n", g.Hostname)
 	}
 	mounts := append([]Mount(nil), g.Mounts...)
 	sort.Slice(mounts, func(i, j int) bool { return mounts[i].Path < mounts[j].Path })

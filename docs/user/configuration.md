@@ -122,7 +122,7 @@ npm = "https://mirror.example/npm"
 
 ## statusline 显示 hostname
 
-managed 容器的 hostname 是 `managed-<project>`（非 default profile 时为 `managed-<project>-<profile>`）。在 statusline 里加一个显示 hostname 的部件，宿主会话显示真实主机名，managed 会话显示 `managed-<project>`，两边用同一份配置。此前创建的容器在 `list`、`status --details`、`doctor` 中标 `stale-hostname`，随下一次必要的换容器生效，不单独触发换容器。
+managed 容器的 hostname 是 `managed-<project>`（非 default profile 时为 `managed-<project>-<profile>`）。grant 设置了 `hostname`（见[机器绑定的 license](#机器绑定的-licensemac-地址与-hostname)）时改用该值，statusline 也显示该值。在 statusline 里加一个显示 hostname 的部件，宿主会话显示真实主机名，managed 会话显示 `managed-<project>`，两边用同一份配置。此前创建的容器在 `list`、`status --details`、`doctor` 中标 `stale-hostname`，随下一次必要的换容器生效，不单独触发换容器。
 
 * **Claude（ccstatusline）**：在 ccstatusline TUI 中添加 Custom Command 部件，命令填 `hostname`；或在宿主 `~/.config/ccstatusline/settings.json` 的部件列表中加入 `{ "id": "9", "type": "custom-command", "commandPath": "hostname", "color": "red" }`（`id` 取未占用的值）。下次 exec 时自动复制进容器。
 * **Agy（agy-powerline）**：在宿主 agy-powerline 配置中添加 `exec` 部件，命令填 `hostname -s`。下一次 managed `agy` 会话将使用该配置。
@@ -134,6 +134,27 @@ managed 容器的 hostname 是 `managed-<project>`（非 default profile 时为 
   type = "command"
   command = "hostname"
   ```
+
+## 机器绑定的 license：MAC 地址与 hostname
+
+按机器绑定的 license（FlexLM 一类，检查 MAC 地址和/或 hostname）可以在 workspace 容器内使用。在 workspace grant（`agentbox grant edit .`）所有表之前设置顶层键：
+
+```toml
+workspace = "/absolute/project"
+mac_address = "02:00:00:00:00:01"
+hostname = "lic-host"
+```
+
+* `mac_address`：6 组两位十六进制，`:` 或 `-` 分隔，大小写不限，统一为小写 `:` 形式。须为单播地址（首字节最低位为 0）且不能全零；可以是网卡的真实（全局）地址。作用于容器唯一的网络：默认的 Docker bridge，或 `network = "proxy"` 时的 `agentbox-proxy`。不设置时 Docker 每次重启容器都会换一个随机 MAC，license 无法绑定。
+* `hostname`：RFC 1123 主机名，可含 `.`（FQDN），每段最长 63 字节，总长最长 64 字节，统一为小写。设置后替换 `managed-<project>`。
+* 两个键在 `grant apply`、`upgrade`、`reset` 换容器后保持不变。
+* **首次创建容器前同时设好两者**。之后修改：
+  * `mac_address` 修改、删除后运行 `agentbox grant apply`，原地断开并重连容器网络，不换容器，可写层与 `/tmp` 保留。运行中的容器会短暂断网，IP 可能变化，确认提示中会说明；已停止的容器不询问。删除该键后由 Docker 重新分配地址。原地切换需要 Docker 守护进程 API 1.54 或更高（本机 Docker 29.8 实测：以低于 1.54 的版本请求时守护进程返回成功但忽略 MAC），并且 Docker endpoint 是本地 unix socket；否则 `grant apply` 改为换容器完成，并在确认中说明。
+  * `hostname` 修改、删除须换容器：Docker 不能修改已有容器的 hostname。`agentbox grant apply` 保存可写层后换容器。
+* 同一宿主上各 workspace 的 MAC 不得重复：同一网络上重复的 MAC 会让两个容器都断网。创建容器和 `grant apply` 时与其他 managed 容器的实际 MAC 以及其他 workspace grant 中声明的值比较，冲突即拒绝；`agentbox doctor` 报告 grant 文件之间的重复。
+* 容器的实际 MAC 与 `mac_address` 不符，或容器没有连上网络时，`list` 标 `stale-mac` 或 `network-detached`，`status` 与会话给出一行提示，运行 `agentbox grant apply` 修复，不阻断会话。未设置 `mac_address` 时不检查。
+* 其他机器标识不在支持范围内：DMI / `product_uuid`、磁盘序列号、USB dongle 无法设置；`/etc/machine-id` 可在容器内自行修改，随可写层保留。
+* Agentbox 不检查 license 是否合规。把同一个 MAC 复制到多台机器使用是否符合 license 条款由用户负责。
 
 ## workspace 网络代理
 

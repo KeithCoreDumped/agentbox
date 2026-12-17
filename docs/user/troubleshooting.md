@@ -46,6 +46,10 @@
 | 代理 workspace 断网或拒绝新会话 | `agentbox proxy status` 查看；配置改过时运行 `agentbox config apply` |
 | 会话或 `agentbox exec` 提示旧格式状态不受支持 | 见 [全新安装迁移](migration/fresh-install.md) |
 | 路径已移动或删除，无法 unmanage | 用 `agentbox unmanage --id <ID 前缀>` |
+| `grant apply` 改 `mac_address` 时提示 `the MAC address change needs a new container` | Docker endpoint 不是本地 unix socket（`tcp://`、`ssh://` context），或守护进程 API 低于 1.54、重连后读回的 MAC 不符；`grant apply` 改为保存可写层后换容器，新容器直接带新 MAC。换用本地 socket 的 context 或升级 Docker 后可原地切换 |
+| `grant apply` 提示 `the previous MAC address was restored` | 重连网络失败，已按原 MAC 重连恢复，容器不变；排查 Docker 报错后重试 |
+| `grant apply` 提示 `restoring the previous MAC address also failed`，或 `list` 标 `network-detached` | 容器未连上网络（会话可用但无网络），重跑 `agentbox grant apply` 重新连接 |
+| `mac_address ... is already used by container` / `is also declared in` | 另一个 workspace 已使用或声明同一 MAC；为每个 workspace 设不同的地址，`agentbox doctor` 列出重复的 grant 文件 |
 
 ## 重启与重建
 

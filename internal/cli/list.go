@@ -272,6 +272,9 @@ func containerNotes(c container.Info, cfg config.Config, cfgErr error, currentDi
 			notes = append(notes, n)
 		}
 	}
+	for _, n := range container.MACNotes(c) {
+		notes = append(notes, n+" (agentbox grant apply)")
+	}
 	notes = append(notes, container.HomeNotes(c)...)
 	return notes
 }

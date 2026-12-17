@@ -26,20 +26,27 @@ type SnapshotDevice struct {
 
 // Snapshot is run/<container>/grants.json.
 type Snapshot struct {
-	ShmSize int64            `json:"shm_size,omitempty"`
-	CUDA    string           `json:"cuda,omitempty"`
-	UV      bool             `json:"uv,omitempty"`
-	Conda   bool             `json:"conda,omitempty"`
-	GPU     bool             `json:"gpu"`
-	Network string           `json:"network,omitempty"`
-	Digest  string           `json:"digest"`
-	Mounts  []SnapshotMount  `json:"mounts"`
-	Devices []SnapshotDevice `json:"devices,omitempty"`
+	ShmSize int64  `json:"shm_size,omitempty"`
+	CUDA    string `json:"cuda,omitempty"`
+	UV      bool   `json:"uv,omitempty"`
+	Conda   bool   `json:"conda,omitempty"`
+	GPU     bool   `json:"gpu"`
+	Network string `json:"network,omitempty"`
+	// Hostname is the hostname override the container was created with.
+	Hostname string `json:"hostname,omitempty"`
+	// MACAddress is the mac_address last requested for the container's
+	// network: at create, or by an in-place grant apply. Docker does not
+	// report the configured MAC of a stopped container, and does not tell a
+	// requested MAC from an assigned one; this record does.
+	MACAddress string           `json:"mac_address,omitempty"`
+	Digest     string           `json:"digest"`
+	Mounts     []SnapshotMount  `json:"mounts"`
+	Devices    []SnapshotDevice `json:"devices,omitempty"`
 }
 
 // SnapshotOf records g plus live (dev, inode) of each mount source.
 func SnapshotOf(g Grant) (Snapshot, error) {
-	s := Snapshot{ShmSize: g.ShmSize, CUDA: g.CUDA, Digest: Digest(g), Network: g.Network, GPU: g.GPU, Conda: g.Conda, UV: g.UV}
+	s := Snapshot{ShmSize: g.ShmSize, CUDA: g.CUDA, Digest: Digest(g), Network: g.Network, GPU: g.GPU, Conda: g.Conda, UV: g.UV, Hostname: g.Hostname, MACAddress: g.MACAddress}
 	for _, m := range g.Mounts {
 		dev, ino, err := FileIdent(m.Path)
 		if err != nil {
@@ -59,6 +66,21 @@ func WriteSnapshot(runDir string, g Grant) error {
 	if err != nil {
 		return err
 	}
+	return writeSnapshot(runDir, s)
+}
+
+// RecordSnapshotMAC updates the recorded mac_address after the network was
+// reconnected in place; the rest of the snapshot is kept as created.
+func RecordSnapshotMAC(runDir, mac string) error {
+	s, err := ReadSnapshot(runDir)
+	if err != nil {
+		return err
+	}
+	s.MACAddress = mac
+	return writeSnapshot(runDir, s)
+}
+
+func writeSnapshot(runDir string, s Snapshot) error {
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err

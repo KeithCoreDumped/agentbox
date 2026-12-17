@@ -31,6 +31,9 @@ func installFakeGrantApply(t *testing.T, f *fakeGrantApply) {
 		if f.need == grantNeedsContainer {
 			s.changes = []string{"mounts changed"}
 		}
+		if f.need == grantInPlace {
+			s.changes = []string{"mac_address 02:00:00:00:00:01"}
+		}
 		return s, nil
 	}
 	workspaceSessions = func(string, string) []container.Session {
@@ -46,6 +49,8 @@ func installFakeGrantApply(t *testing.T, f *fakeGrantApply) {
 			return &container.ApplyResult{NotCreated: true}, nil
 		case grantInEffect:
 			return &container.ApplyResult{}, nil
+		case grantInPlace:
+			return &container.ApplyResult{Reconnected: true, Container: &container.Info{Name: "ws-" + workspace.ShortID(root, profile)}}, nil
 		}
 		return &container.ApplyResult{Replaced: true, Container: &container.Info{Name: "ws-" + workspace.ShortID(root, profile)}}, nil
 	}
@@ -232,6 +237,36 @@ func TestGrantEdit(t *testing.T) {
 			t.Fatalf("edit = %d applied %d %q %q", code, f.applied, out.String(), errb.String())
 		}
 	})
+	t.Run("mac_address applies in place", func(t *testing.T) {
+		verbEnv(t)
+		f := &fakeGrantApply{need: grantInPlace}
+		installFakeGrantApply(t, f)
+		root, _ := managedWithGrant(t, "")
+		fakeTerminal(t, "y\n", func(path string) {
+			b, _ := os.ReadFile(path)
+			os.WriteFile(path, []byte(strings.Replace(string(b), "\n", "\nmac_address = \"02:00:00:00:00:01\"\n", 1)), 0o600)
+		})
+		var out, errb bytes.Buffer
+		code := cmdGrant([]string{"edit", root}, &out, &errb)
+		if code != 0 || !strings.Contains(errb.String(), "reconnects the container's network in place") || f.applied != 1 || !strings.Contains(out.String(), "grant applied in place") {
+			t.Fatalf("edit = %d applied %d %q %q", code, f.applied, out.String(), errb.String())
+		}
+	})
+	t.Run("mac_address with active session", func(t *testing.T) {
+		verbEnv(t)
+		f := &fakeGrantApply{need: grantInPlace, busy: true}
+		installFakeGrantApply(t, f)
+		root, _ := managedWithGrant(t, "")
+		fakeTerminal(t, "y\n", func(path string) {
+			b, _ := os.ReadFile(path)
+			os.WriteFile(path, []byte(strings.Replace(string(b), "\n", "\nmac_address = \"02:00:00:00:00:01\"\n", 1)), 0o600)
+		})
+		var out, errb bytes.Buffer
+		code := cmdGrant([]string{"edit", root}, &out, &errb)
+		if code != 0 || !strings.Contains(out.String(), "network needs reconnecting to apply the grant: mac_address 02:00:00:00:00:01") || f.applied != 0 {
+			t.Fatalf("edit = %d applied %d %q %q", code, f.applied, out.String(), errb.String())
+		}
+	})
 	t.Run("invalid content is reported without apply prompt", func(t *testing.T) {
 		verbEnv(t)
 		f := &fakeGrantApply{need: grantNeedsContainer}
@@ -264,6 +299,11 @@ func TestGrantApply(t *testing.T) {
 	out.Reset()
 	if code := cmdGrant([]string{"apply", root}, &out, &errb); code != 0 || !strings.Contains(out.String(), "grant applied") || f.applied != 3 {
 		t.Fatalf("apply = %d %q", code, out.String())
+	}
+	f.need = grantInPlace
+	out.Reset()
+	if code := cmdGrant([]string{"apply", root}, &out, &errb); code != 0 || !strings.Contains(out.String(), "grant applied in place to ws-") || !strings.Contains(out.String(), "(network reconnected)") {
+		t.Fatalf("apply in place = %d %q", code, out.String())
 	}
 	applyGrant = func(string, string, container.Options, io.Writer) (*container.ApplyResult, error) {
 		return nil, &grants.FileError{Path: "/x.toml", Err: errors.New("bad")}

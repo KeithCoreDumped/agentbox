@@ -29,6 +29,9 @@ type ApplyResult struct {
 	// layer was saved into it). False when only session-level keys
 	// changed or nothing changed.
 	Replaced bool
+	// Reconnected reports that only the network attachment changed
+	// (mac_address): the container was reconnected in place.
+	Reconnected bool
 	// NotCreated reports a workspace whose container does not exist yet;
 	// the grant applies when it is created.
 	NotCreated bool
@@ -87,6 +90,40 @@ func ApplyGrant(root, profile, imageTag string, opts Options, progress io.Writer
 	if !plan.resumeOnly && len(plan.Actions) == 0 {
 		fmt.Fprintf(progress, "agentbox: grant %s: the container already matches; nothing to apply\n", filepath.Base(grants.FilePath(root, profile)))
 		return res, nil
+	}
+	if plan.inPlace {
+		fmt.Fprintf(progress, "agentbox: applying grant %s in place: %s\n", filepath.Base(grants.FilePath(root, profile)), strings.Join(plan.Actions, ", "))
+		after, err := macReconnect(*c, g.MACAddress, progress)
+		if err == nil {
+			res.Container, res.Reconnected = after, true
+			fmt.Fprintln(progress, "agentbox: grant applied in place; the container was kept")
+			return res, nil
+		}
+		if !errors.Is(err, errMACIgnored) {
+			return nil, err
+		}
+		// The daemon cannot set the MAC in place: create a new container
+		// with it, after the same confirmations as any replacement.
+		fmt.Fprintf(progress, "agentbox: %v\nagentbox: the MAC address change needs a new container\n", err)
+		if c, err = Find(id); err != nil {
+			return nil, err
+		}
+		if c == nil {
+			return nil, fmt.Errorf("container of %s disappeared", root)
+		}
+		res.Container = c
+		plan.inPlace = false
+		plan.Actions = append(plan.Actions, inPlaceFallback)
+		res.Changes = plan.Actions
+		plan.Prompts = nil
+		if err := addReplacementPrompts(plan, *c, st, root, g); err != nil {
+			return nil, err
+		}
+		for _, p := range plan.Prompts {
+			if err := confirmMaintenance(opts, p, progress); err != nil {
+				return nil, err
+			}
+		}
 	}
 	// A HOME mount point conflict would otherwise surface only at create,
 	// after the container changes were saved. A resumed apply that already
@@ -191,22 +228,80 @@ func planApplyLocked(root, profile, id, imageTag string) (*Plan, grants.Grant, e
 	if plan.image == "" {
 		return nil, g, fmt.Errorf("image %s is not present locally; run `agentbox upgrade`", imageTag)
 	}
-	plan.Actions = applyChanges(root, *c, g)
+	// Changes are in place (only the network attachment: mac_address) or
+	// need a replacement (everything else). With both, the new container
+	// is created with the new MAC directly.
+	replace := applyChanges(root, *c, g)
+	inPlace := networkChanges(*c, g)
+	if len(inPlace) > 0 && g.MACAddress != "" {
+		if err := checkMACConflict(id, g.MACAddress); err != nil {
+			return nil, g, err
+		}
+	}
+	if len(replace) == 0 && len(inPlace) > 0 {
+		if reason := inPlaceUnsupported(); reason != "" {
+			replace = append(inPlace, inPlaceFallback+": "+reason)
+		} else {
+			plan.inPlace = true
+			plan.Actions = inPlace
+			if plan.staleJournal != nil {
+				plan.Actions = append([]string{staleApplyAction}, plan.Actions...)
+			}
+			if c.Running() {
+				plan.Prompts = append(plan.Prompts, Prompt{
+					Kind: "reconnect", Workspace: root,
+					Summary:  fmt.Sprintf("Reconnecting the network of %s in place (%s):", root, strings.Join(inPlace, ", ")),
+					Items:    []string{"the running container briefly loses its network connection", "its IP address may change", "the container, its writable layer and /tmp are kept"},
+					Question: "Continue?",
+				})
+			}
+			return plan, g, nil
+		}
+	} else {
+		replace = append(replace, inPlace...)
+	}
+	plan.Actions = replace
 	if plan.staleJournal != nil {
 		plan.Actions = append([]string{staleApplyAction}, plan.Actions...)
 	}
 	if len(plan.Actions) == 0 || plan.Actions[len(plan.Actions)-1] == staleApplyAction {
 		return plan, g, nil
 	}
-	if err := addReplacementPrompt(plan, *c, st, root, g); err != nil {
+	if err := addReplacementPrompts(plan, *c, st, root, g); err != nil {
 		return nil, g, err
 	}
-	if sp, err := shadowPrompt(*c, g, root); err != nil {
-		return nil, g, err
+	return plan, g, nil
+}
+
+// inPlaceFallback names the replacement of a change that could have been
+// made in place.
+const inPlaceFallback = "the MAC address change needs a new container"
+
+// inPlaceUnsupported explains why the network cannot be reconnected in
+// place here ("" when it can): a non-unix Docker endpoint, or a daemon
+// whose API version does not apply a MAC address on network connect.
+var inPlaceUnsupported = func() string {
+	client, err := newEngineClient()
+	if err != nil {
+		return err.Error()
+	}
+	if !client.supportsMACConnect() {
+		return fmt.Sprintf("Docker API %s does not set a MAC address on network connect (needs %s)", client.version, minMACConnectAPI)
+	}
+	return ""
+}
+
+// addReplacementPrompts adds the confirmations of replacing c.
+func addReplacementPrompts(plan *Plan, c Info, st *envstate.File, root string, g grants.Grant) error {
+	if err := addReplacementPrompt(plan, c, st, root, g); err != nil {
+		return err
+	}
+	if sp, err := shadowPrompt(c, g, root); err != nil {
+		return err
 	} else if sp != nil {
 		plan.Prompts = append([]Prompt{*sp}, plan.Prompts...)
 	}
-	return plan, g, nil
+	return nil
 }
 
 // applyChanges describes why c must be replaced to match g, or nil.
@@ -341,6 +436,13 @@ func grantDiff(old grants.Snapshot, g grants.Grant) []string {
 	}
 	if old.CUDA != g.CUDA {
 		out = append(out, "cuda changed")
+	}
+	if old.Hostname != g.Hostname {
+		if g.Hostname == "" {
+			out = append(out, "hostname override removed")
+		} else {
+			out = append(out, "hostname "+g.Hostname)
+		}
 	}
 	return out
 }

@@ -206,12 +206,16 @@ func grantEdit(root, profile string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "The container is not created; the grant will apply when the container is created.")
 	case grantInEffect:
 		fmt.Fprintln(stdout, "The container needs no change; session settings such as permission apply on the next session.")
-	case grantNeedsContainer:
+	case grantNeedsContainer, grantInPlace:
 		if state.busy {
 			grantEditBusy(root, profile, state, stdout)
 			return 0
 		}
-		if !confirmVerb("Apply now? This creates a new container and keeps its writable layer.", stderr) {
+		question := "Apply now? This creates a new container and keeps its writable layer."
+		if state.need == grantInPlace {
+			question = "Apply now? This reconnects the container's network in place; the container is kept."
+		}
+		if !confirmVerb(question, stderr) {
 			fmt.Fprintln(stdout, "Not applied; run `agentbox grant apply` later.")
 			return 0
 		}
@@ -225,6 +229,8 @@ func grantEdit(root, profile string, stdout, stderr io.Writer) int {
 func grantEditBusy(root, profile string, state grantApplyStatus, stdout io.Writer) {
 	if state.resume {
 		fmt.Fprintln(stdout, "An unfinished `agentbox grant apply` needs to be resumed.")
+	} else if state.need == grantInPlace {
+		fmt.Fprintf(stdout, "The container's network needs reconnecting to apply the grant: %s.\n", strings.Join(state.changes, ", "))
 	} else {
 		fmt.Fprintf(stdout, "The container needs replacing to apply the grant: %s.\n", strings.Join(state.changes, ", "))
 	}
@@ -287,6 +293,12 @@ func runApplyGrant(root, profile string, opts container.Options, stdout, stderr 
 	switch {
 	case res.NotCreated:
 		fmt.Fprintln(stdout, "container not created; the grant will apply when the container is created")
+	case res.Reconnected:
+		name := ""
+		if res.Container != nil {
+			name = " to " + res.Container.Name
+		}
+		fmt.Fprintf(stdout, "grant applied in place%s (network reconnected)\n", name)
 	case !res.Replaced:
 		fmt.Fprintln(stdout, "grant already in effect; session settings such as permission apply on the next session")
 	default:

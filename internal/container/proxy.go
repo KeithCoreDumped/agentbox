@@ -304,10 +304,12 @@ func checkProxyTopology(c Info) error {
 }
 
 // checkProxyAttachment uses inspected workspace metadata without loading pending
-// configuration or inspecting the network again.
+// configuration or inspecting the network again. Docker reports no network ID
+// for a container that never started, or that was reconnected while stopped
+// (grant apply changing mac_address); the check after start covers it.
 func checkProxyAttachment(c Info, t proxyTopology) error {
 	_, attached := c.Networks[proxyName]
-	if c.Labels[LabelProxyTopology] != t.Digest() || !attached || len(c.Networks) != 1 || (c.Networks[proxyName] != t.InternalID && !(c.State == "created" && c.Networks[proxyName] == "")) {
+	if c.Labels[LabelProxyTopology] != t.Digest() || !attached || len(c.Networks) != 1 || (c.Networks[proxyName] != t.InternalID && !(!c.Running() && c.Networks[proxyName] == "")) {
 		return fmt.Errorf("proxy topology is incompatible with this container; restore the original proxy topology")
 	}
 	return nil
