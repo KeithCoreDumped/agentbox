@@ -22,6 +22,9 @@ const (
 	// grantNeedsContainer: the grant or host-derived resources differ from
 	// the container; applying replaces it while keeping its writable layer.
 	grantNeedsContainer
+	// grantInPlace: only the network attachment differs (mac_address);
+	// applying reconnects the network and keeps the container.
+	grantInPlace
 )
 
 // grantApplyStatus is what applying the grant of a workspace needs.
@@ -48,6 +51,8 @@ var grantApplyState = func(root, profile string) (grantApplyStatus, error) {
 	switch {
 	case plan.NotCreated():
 		s.need = grantNotCreated
+	case plan.InPlace():
+		s.need = grantInPlace
 	case plan.Pending():
 		s.need = grantNeedsContainer
 	}

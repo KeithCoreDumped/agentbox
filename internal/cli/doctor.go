@@ -894,6 +894,7 @@ func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool, hostHome 
 		}
 		d.grantWorkspace(cfg, root, path, g, gerr, c, hasContainer, imagePresent, glibc)
 	}
+	d.duplicateMACs()
 
 	listing, err := os.ReadDir(paths.WorkspacesConfigDir())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -915,6 +916,30 @@ func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool, hostHome 
 			continue
 		}
 		d.warn("orphan grant file %s (no matching managed workspace)", filepath.Join(paths.WorkspacesConfigDir(), f.Name()))
+	}
+}
+
+// duplicateMACs reports a mac_address declared by more than one managed
+// workspace grant: the second container would be refused at create and
+// grant apply.
+func (d *doctor) duplicateMACs() {
+	declared, err := grants.DeclaredMACs()
+	if err != nil {
+		d.warn("cannot check mac_address duplicates: %v", err)
+		return
+	}
+	dups := grants.DuplicateMACs(declared)
+	macs := make([]string, 0, len(dups))
+	for mac := range dups {
+		macs = append(macs, mac)
+	}
+	sort.Strings(macs)
+	for _, mac := range macs {
+		var files []string
+		for _, f := range dups[mac] {
+			files = append(files, f.Path)
+		}
+		d.fail("mac_address %s is declared by several workspace grants: %s; give each workspace a distinct MAC address", mac, strings.Join(files, ", "))
 	}
 }
 

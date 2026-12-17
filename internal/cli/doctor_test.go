@@ -982,6 +982,39 @@ func TestDoctorOrphanGrantFile(t *testing.T) {
 	}
 }
 
+func TestDoctorDuplicateMAC(t *testing.T) {
+	setupDoctor(t, "2.0.5 (Claude Code)", "2.0.5 (Claude Code)", false)
+	var paths []string
+	for _, name := range []string{"a", "b"} {
+		canonical, err := workspace.Canonicalize(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := workspace.Manage(canonical, workspace.DefaultProfile); err != nil {
+			t.Fatal(err)
+		}
+		path := grants.FilePath(canonical, workspace.DefaultProfile)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		mac := "02:00:00:00:00:01"
+		if name == "b" {
+			mac = "02-00-00-00-00-01"
+		}
+		if err := os.WriteFile(path, []byte("workspace = \""+canonical+"\"\nmac_address = \""+mac+"\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, path)
+	}
+	var out bytes.Buffer
+	if code := Run([]string{"doctor"}, &out, &out); code == 0 {
+		t.Fatalf("duplicate MAC is a failure:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "mac_address 02:00:00:00:00:01 is declared by several workspace grants") || !strings.Contains(out.String(), filepath.Base(paths[0])) || !strings.Contains(out.String(), filepath.Base(paths[1])) {
+		t.Fatalf("want duplicate MAC failure:\n%s", out.String())
+	}
+}
+
 func TestDoctorGrantParses(t *testing.T) {
 	setupDoctor(t, "2.0.5 (Claude Code)", "2.0.5 (Claude Code)", false)
 	root := t.TempDir()
