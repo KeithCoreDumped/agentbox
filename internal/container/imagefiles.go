@@ -85,6 +85,9 @@ func deliverImageFiles(c Info, image string, progress io.Writer) error {
 	if err != nil || len(missing) == 0 {
 		return err
 	}
+	if err := dropWriteBaseline(c); err != nil {
+		return err
+	}
 	tmpName := "agentbox-files-" + filepath.Base(c.Name)
 	if existing, err := inspectByNameOrID(tmpName); err == nil && existing != nil {
 		if existing.Labels["io.agentbox.files-source"] != c.Name {

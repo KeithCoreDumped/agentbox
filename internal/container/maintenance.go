@@ -39,7 +39,8 @@ type ApplyResult struct {
 // device groups, user uid). When only session-level keys (permission)
 // changed nothing is done; otherwise the writable layer is saved (a
 // commit on the snapshot, flattened to base + 1 layer beyond
-// maxSnapshotLayers), a new container is created with the new
+// maxSnapshotLayers, or nothing when it holds no change since creation),
+// a new container is created with the new
 // parameters, and the old one is removed after the new one is ready.
 // The configured imageTag supplies the HOME helper. Repeating
 // `grant apply` resumes any unfinished operation.

@@ -27,7 +27,8 @@ import (
 // running state, then removes the old container and renames the new one
 // to <project>-<id12>. Grant apply and state migration first save the
 // writable layer (docker commit, flattened to base + 1 layer only beyond
-// maxSnapshotLayers); reset and
+// maxSnapshotLayers, skipped when the layer holds nothing beyond its
+// creation baseline); reset and
 // a cross-epoch upgrade create the new container from an image. Every
 // phase is journaled in the environment state; a failure keeps the old
 // container and the journal, and rerunning the same command resumes.
@@ -178,7 +179,7 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 		}
 	}
 	if keep && !phaseAtLeast(op, envstate.PhaseCreating) {
-		if op.SnapshotImageID == "" {
+		if op.SnapshotImageID == "" && !op.CommitSkipped {
 			if old == nil {
 				return nil, fail(fmt.Errorf("container %s to save was removed outside Agentbox; run `agentbox reset`", op.SourceName))
 			}
@@ -254,7 +255,9 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 	}
 
 	if transferTmp(op) && !op.TmpImported {
-		if err := importTmpTransfer(ctx, *candidate, op, progress, "importing /tmp", false); err != nil {
+		// Without a commit the candidate's /tmp is the old image's, which
+		// the archive of the full /tmp supersedes.
+		if err := importTmpTransfer(ctx, *candidate, op, progress, "importing /tmp", false, op.CommitSkipped); err != nil {
 			return nil, fail(err)
 		}
 		if err := ctx.Err(); err != nil {
@@ -457,6 +460,7 @@ func ensureCandidate(st *envstate.File, o createOpts, progress io.Writer) (*Info
 		refreshCUDALinker(*c, progress)
 		cleanGPUPlaceholders(*c, o, progress)
 		installWSLRegStub(*c, progress)
+		recordWriteBaseline(*c)
 		op.CandidateID = c.ID
 		return c, nil
 	}

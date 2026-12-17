@@ -141,6 +141,11 @@ type Operation struct {
 	// because bind sources the new container drops are missing: /tmp is
 	// not transferred and stays in the committed snapshot. TmpToken is still set.
 	TmpInCommit bool `json:"tmpInCommit,omitempty"`
+	// CommitSkipped records that the source's writable layer held nothing
+	// beyond what Agentbox wrote when creating it: no commit is made and
+	// the new container is created from SnapshotImageID, the source's own
+	// snapshot (empty: the base image).
+	CommitSkipped bool `json:"commitSkipped,omitempty"`
 
 	// Command is the user command that resumes this operation, for
 	// example "grant apply" or "upgrade".

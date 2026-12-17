@@ -253,6 +253,9 @@ func prepareTmpTransfer(ctx context.Context, id string, st *envstate.File, old I
 	if err := envstate.Save(id, st); err != nil {
 		return err
 	}
+	if err := decideSkipCommit(ctx, id, st, old, helper, w); err != nil {
+		return err
+	}
 	if !op.OldRunning {
 		if err := Stop(old.ID); err != nil {
 			return err
@@ -307,7 +310,10 @@ func checkTmpArchive(ctx context.Context, op *envstate.Operation) error {
 	return f.Close()
 }
 
-func importTmpTransfer(ctx context.Context, c Info, op *envstate.Operation, w io.Writer, stage string, restore bool) error {
+// importTmpTransfer unpacks the archive into c's /tmp. clearFirst empties
+// c's /tmp first, for a candidate whose /tmp comes from an image the
+// archive supersedes.
+func importTmpTransfer(ctx context.Context, c Info, op *envstate.Operation, w io.Writer, stage string, restore, clearFirst bool) error {
 	f, err := openCheckedTmpArchive(ctx, op)
 	if err != nil {
 		return err
@@ -319,6 +325,11 @@ func importTmpTransfer(ctx context.Context, c Info, op *envstate.Operation, w io
 		return err
 	}
 	defer cleanup()
+	if clearFirst {
+		if _, err := tmpExec(ctx, c, helper, "--tmp-clear", nil, nil); err != nil {
+			return fmt.Errorf("clearing /tmp of %s: %w", c.Name, err)
+		}
+	}
 	counter, finish := transferProgress(w, stage)
 	defer finish()
 	action := "--tmp-import"
@@ -406,7 +417,7 @@ func restoreTmpSource(ctx context.Context, id string, st *envstate.File, old *In
 			return err
 		}
 		old.State = "running"
-		if err := importTmpTransfer(ctx, *old, op, progress, "restoring /tmp in the old container", true); err != nil {
+		if err := importTmpTransfer(ctx, *old, op, progress, "restoring /tmp in the old container", true, false); err != nil {
 			return err
 		}
 		op.TmpRestored = true
@@ -443,6 +454,10 @@ func restoreTmpSource(ctx context.Context, id string, st *envstate.File, old *In
 	}
 	op.TmpClearing, op.TmpCleared, op.TmpRestored = false, false, false
 	op.CandidateID = ""
+	if op.CommitSkipped {
+		// The old container runs again and may change: decide anew.
+		op.CommitSkipped, op.SnapshotImageID = false, ""
+	}
 	op.Phase = envstate.PhaseCommit
 	if op.SnapshotImageID != "" {
 		op.Phase = envstate.PhaseCreating

@@ -1102,6 +1102,7 @@ func finishGeneration(o createOpts, progress io.Writer) (*Info, error) {
 	refreshCUDALinker(c, progress)
 	cleanGPUPlaceholders(c, o, progress)
 	installWSLRegStub(c, progress)
+	recordWriteBaseline(c)
 	c.State = "running"
 	refreshProxyInfo(&c)
 	cleanupEphemeralCredentials(c)

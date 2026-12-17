@@ -76,6 +76,10 @@ func replayIntoCandidate(id string, old *Info, candidate Info, progress io.Write
 	if old == nil {
 		return nil, fmt.Errorf("old container was removed before its system changes were replayed; run `agentbox reset`")
 	}
+	// Replayed changes belong to the user, not to provisioning.
+	if err := dropWriteBaseline(candidate); err != nil {
+		return nil, err
+	}
 	if !old.Running() {
 		if err := Start(old.ID); err != nil {
 			return nil, err

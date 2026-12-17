@@ -18,6 +18,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/envver"
+	"github.com/KeithCoreDumped/agentbox/internal/fsbaseline"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
@@ -63,6 +64,13 @@ func fakeDocker(t *testing.T, script string) {
 		return transferStats{}, nil
 	}
 	t.Cleanup(func() { estimateReplacement, tmpHelper, tmpExec = oldEstimate, oldTmpHelper, oldTmpExec })
+	// Stub images have no helper that describes files: no baseline is
+	// recorded and every replacement commits unless a test installs one.
+	oldDescribe := describePaths
+	describePaths = func(context.Context, Info, string, []string) ([]fsbaseline.Entry, error) {
+		return nil, fmt.Errorf("fixture helper cannot describe files")
+	}
+	t.Cleanup(func() { describePaths = oldDescribe })
 	// The docker save/load round trip of flattening is covered by
 	// internal/flatten and the local Docker validation; stubbed here.
 	oldFlatten := flattenImage
@@ -413,6 +421,9 @@ PY
     ;;
   tag)
     echo "$@" >> "$dir/calls" ;;
+  diff)
+    echo "$@" >> "$dir/calls"
+    if [ -f "$dir/diff-$2" ]; then cat "$dir/diff-$2"; fi ;;
   rename)
     echo "$@" >> "$dir/calls"
     cid="$2"
