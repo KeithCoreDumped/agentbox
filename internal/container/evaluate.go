@@ -294,6 +294,13 @@ func EvaluateExisting(root, profile, image string, c *Info, st *envstate.File) A
 	if a.GrantApply {
 		pending(false, "the container differs from the workspace grant or host resources", "run `agentbox grant apply` (keeps container changes)")
 	}
+	if grantErr == nil {
+		// Network identity is fixed in place; it does not block sessions.
+		for _, d := range identityDrift(*c, g) {
+			a.GrantApply = true
+			pending(false, "container "+d, "run `agentbox grant apply` (reconnects the network in place)")
+		}
+	}
 	if len(HostnameNotes(*c)) > 0 {
 		a.add(false, "hostname display differs; applied when the container is next replaced")
 	}

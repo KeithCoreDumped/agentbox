@@ -87,8 +87,14 @@ func HomeNotes(c Info) []string {
 
 // HostnameNotes reports containers whose display hostname predates or
 // differs from the derived one (docs/design/workspace.md §3). Cosmetic only: shown by
-// list/inspect/doctor, not as a session notice.
+// list/inspect/doctor, not as a session notice. It compares with the
+// effective hostname; a grant hostname override is covered by the grant
+// digest (stale-grant) instead.
 func HostnameNotes(c Info) []string {
+	override, err := grants.LoadHostname(c.Workspace(), c.Profile())
+	if err == nil && override != "" {
+		return nil
+	}
 	if c.Hostname != workspace.Hostname(c.Workspace(), c.Profile()) {
 		return []string{"stale-hostname"}
 	}

@@ -139,23 +139,27 @@ type Info struct {
 	UVCacheMountValid bool
 	StartedAt         string
 	Created           string
-	Networks          map[string]string
-	ID                string
-	ImageID           string
-	Name              string
-	Image             string
-	State             string // created | running | exited | ...
-	Hostname          string
-	User              *string
-	Init              *bool
-	CapDrop           *[]string
-	Env               []string
-	DeviceRequests    *[]DeviceRequest
-	Devices           *[]inspectDevice
-	GroupAdd          []string
-	Labels            map[string]string
-	HostMounts        []homes.Mount
-	live              []LiveMount
+	// Networks maps each attached network to its ID; nil when unknown.
+	Networks map[string]string
+	// MACs maps each attached network to the endpoint MAC address Docker
+	// reports ("" for a stopped container that has run before).
+	MACs           map[string]string
+	ID             string
+	ImageID        string
+	Name           string
+	Image          string
+	State          string // created | running | exited | ...
+	Hostname       string
+	User           *string
+	Init           *bool
+	CapDrop        *[]string
+	Env            []string
+	DeviceRequests *[]DeviceRequest
+	Devices        *[]inspectDevice
+	GroupAdd       []string
+	Labels         map[string]string
+	HostMounts     []homes.Mount
+	live           []LiveMount
 }
 
 // WorkspaceID returns the container's discovery key ("" for foreign
@@ -414,7 +418,7 @@ type inspectContainer struct {
 	HostConfig      *inspectHostConfig `json:"HostConfig"`
 	Mounts          []inspectLiveMount `json:"Mounts"`
 	NetworkSettings struct {
-		Networks map[string]struct{ NetworkID string }
+		Networks map[string]struct{ NetworkID, MacAddress string }
 	}
 }
 
@@ -504,9 +508,15 @@ func decodeContainerInspect(out []byte) ([]Info, error) {
 		} else {
 			c.HostConfig = &inspectHostConfig{}
 		}
-		networks := map[string]string{}
+		// Docker always reports Networks ({} when disconnected); nil means
+		// the inspect output did not say, and network checks are skipped.
+		var networks, macs map[string]string
+		if c.NetworkSettings.Networks != nil {
+			networks, macs = map[string]string{}, map[string]string{}
+		}
 		for name, n := range c.NetworkSettings.Networks {
 			networks[name] = n.NetworkID
+			macs[name] = strings.ToLower(n.MacAddress)
 		}
 		var capDrop *[]string
 		if len(c.HostConfig.CapDrop) != 0 {
@@ -516,7 +526,7 @@ func decodeContainerInspect(out []byte) ([]Info, error) {
 			}
 		}
 		infos = append(infos, Info{
-			ShmSize: shm, IpcMode: c.HostConfig.IpcMode, DeviceRequests: requests, StartedAt: c.State.StartedAt, Created: c.Created, Networks: networks,
+			ShmSize: shm, IpcMode: c.HostConfig.IpcMode, DeviceRequests: requests, StartedAt: c.State.StartedAt, Created: c.Created, Networks: networks, MACs: macs,
 			ID:       c.ID,
 			ImageID:  c.ImageID,
 			Name:     strings.TrimPrefix(c.Name, "/"),
@@ -977,7 +987,7 @@ func newCreateOpts(root, profile, id, imageTag, digest, name string, gen int, ve
 		baseDigest = digest
 	}
 	return createOpts{
-		Name: name, Hostname: workspace.Hostname(root, profile),
+		Name: name, Hostname: g.EffectiveHostname(root, profile),
 		Root: root, Profile: profile, ID: id,
 		ImageTag: imageTag, Digest: digest, RunDir: paths.WorkspaceRunDir(id[:12], gen),
 		User: user, Home: home, Grant: g, Generation: gen, Version: ver,
@@ -1444,6 +1454,13 @@ func createArgs(o createOpts) ([]string, error) {
 	}
 	if o.Hostname != "" {
 		args = append(args, "--hostname", o.Hostname)
+	}
+	if mac := o.Grant.MACAddress; mac != "" {
+		// Applies to the only network: the default bridge, or agentbox-proxy.
+		if err := checkMACConflict(o.ID, mac); err != nil {
+			return nil, err
+		}
+		args = append(args, "--mac-address", mac)
 	}
 	labels := [][2]string{
 		{LabelManaged, "true"},

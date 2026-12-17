@@ -51,6 +51,17 @@ func GrantItems(g grants.Grant, c *Info) []GrantItem {
 	add(false, "network", network, func() string {
 		return yesNo((c.Labels[LabelNetwork] == "proxy") == (g.Network == "proxy"))
 	})
+	if g.MACAddress != "" {
+		add(false, "mac_address", g.MACAddress, func() string {
+			if !networkAttached(*c) {
+				return "no (network not connected)"
+			}
+			return yesNo(currentMAC(*c) == g.MACAddress)
+		})
+	}
+	if g.Hostname != "" {
+		add(false, "hostname", g.Hostname, func() string { return yesNo(c.Hostname == g.Hostname) })
+	}
 	add(false, "gpu", gpuGrantValue(g), func() string {
 		if c.GPUState() == GPUUnknown {
 			return "unknown"
