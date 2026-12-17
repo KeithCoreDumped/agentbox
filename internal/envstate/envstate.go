@@ -57,8 +57,10 @@ const (
 // Recoverable maintenance phases. Commands resume from the recorded
 // phase instead of allocating a new operation.
 const (
-	PhaseStopping  = "stopping"
-	PhaseCommit    = "commit"
+	PhaseStopping = "stopping"
+	PhaseCommit   = "commit"
+	// PhaseFlatten records the decision to flatten the commit of a
+	// replacement whose snapshot exceeds the layer limit.
 	PhaseFlatten   = "flatten"
 	PhaseCreating  = "creating"
 	PhaseSwitching = "switching"
@@ -139,6 +141,11 @@ type Operation struct {
 	// because bind sources the new container drops are missing: /tmp is
 	// not transferred and stays in the committed snapshot. TmpToken is still set.
 	TmpInCommit bool `json:"tmpInCommit,omitempty"`
+	// CommitSkipped records that the source's writable layer held nothing
+	// beyond what Agentbox wrote when creating it: no commit is made and
+	// the new container is created from SnapshotImageID, the source's own
+	// snapshot (empty: the base image).
+	CommitSkipped bool `json:"commitSkipped,omitempty"`
 
 	// Command is the user command that resumes this operation, for
 	// example "grant apply" or "upgrade".

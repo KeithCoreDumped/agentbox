@@ -282,7 +282,7 @@ func TestApplyGrantReplacesContainerKeepingWritableLayer(t *testing.T) {
 		}
 	}
 	text := out.String()
-	for _, want := range []string{"applying grant ", "1 mount added", "saving container changes (base img:tag + 1 layer)", "creating new container " + old.Name, "removing old container", "grant applied"} {
+	for _, want := range []string{"applying grant ", "1 mount added", "flattening 5 saved layers (base img:tag + 1 layer)", "creating new container " + old.Name, "removing old container", "grant applied"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("output lacks %q:\n%s", want, text)
 		}

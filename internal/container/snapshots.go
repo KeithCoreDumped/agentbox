@@ -143,18 +143,38 @@ func noSuchImage(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no such image")
 }
 
+// imageParent returns the parent image ID the classic image store records
+// for a `docker commit` result; the containerd store records none.
+var imageParent = func(id string) string {
+	out, err := runDocker("image", "inspect", "--format", "{{.Parent}}", id)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
 // pruneWorkspaceSnapshots removes this workspace's snapshot and commit
-// images that no container, state or operation references. Legacy
-// snapshot chains are removed child first: an image refused because a
-// child still exists is retried after the other removals. Failures are
-// warnings; the next replacement retries.
+// images that no container, state or operation references. A snapshot
+// that is used directly is a commit on top of the earlier snapshot; in the
+// classic image store that earlier snapshot is its parent and cannot be
+// removed, so ancestors of a kept snapshot are kept too. The containerd
+// store shares layers by content and records no parent: the earlier
+// snapshot is removed. Unreferenced chains (after flattening) are removed
+// child first: an image refused because a child still exists is retried
+// after the other removals. Failures are warnings; the next replacement
+// retries.
 func pruneWorkspaceSnapshots(id string, w io.Writer) {
 	ids, labels, err := workspaceSnapshots(id)
 	if err != nil {
 		fmt.Fprintf(w, "agentbox: warning: cannot list saved container images: %v\n", err)
 		return
 	}
-	var pending []string
+	ours := make(map[string]bool, len(ids))
+	for _, snap := range ids {
+		ours[snap] = true
+	}
+	keep := map[string]bool{}
+	var candidates []string
 	for i, snap := range ids {
 		protected, unknown, err := snapshotProtected(snap, labels[i][labelSnapshotOperation])
 		if err != nil {
@@ -163,9 +183,31 @@ func pruneWorkspaceSnapshots(id string, w io.Writer) {
 		}
 		if unknown != "" {
 			fmt.Fprintf(w, "agentbox: warning: keeping unreferenced image %s: %s\n", shortImageID(snap), unknown)
+			keep[snap] = true
 			continue
 		}
-		if !protected {
+		if protected {
+			keep[snap] = true
+		} else {
+			candidates = append(candidates, snap)
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	// Walk the parents of every kept image within this workspace's images.
+	var roots []string
+	for snap := range keep {
+		roots = append(roots, snap)
+	}
+	for _, snap := range roots {
+		for p := imageParent(snap); ours[p] && !keep[p]; p = imageParent(p) {
+			keep[p] = true
+		}
+	}
+	var pending []string
+	for _, snap := range candidates {
+		if !keep[snap] {
 			pending = append(pending, snap)
 		}
 	}
@@ -211,7 +253,7 @@ func newSnapshotToken() (string, error) {
 // as a label, so a resume after a crash mid-commit adopts the image the
 // daemon finished instead of committing a second one. docker commit pauses
 // a running container while it runs; the container is not stopped.
-func commitSnapshot(id string, st *envstate.File, source string) (string, error) {
+func commitSnapshot(id string, st *envstate.File, source string, labels map[string]string) (string, error) {
 	op := st.Operation
 	if op.SnapshotToken != "" {
 		ids, labels, err := workspaceSnapshots(id, "label="+labelSnapshotOperation+"="+op.SnapshotToken)
@@ -233,7 +275,7 @@ func commitSnapshot(id string, st *envstate.File, source string) (string, error)
 			return "", err
 		}
 	}
-	return Commit(source, op.SnapshotToken)
+	return Commit(source, op.SnapshotToken, labels)
 }
 
 // adoptFlattened finds the flattened image an interrupted load of this
@@ -267,31 +309,70 @@ func imageRootFS(ref string) ([]string, error) {
 	return layers, nil
 }
 
-// baseLayersOf resolves the base diff IDs of commitID: the base image's
-// RootFS when it is still present locally, else the base-layer count the
-// previous flatten recorded on the image.
-func baseLayersOf(commitID, baseImage string, commitLabels map[string]string) ([]string, error) {
-	committed, err := imageRootFS(commitID)
+// baseLayersOf resolves the base diff IDs of image: the base image's
+// RootFS when it is still present locally, else the base-layer count
+// recorded on the image. It also returns all of image's diff IDs. An image
+// without layers above the base is accepted only with allowEqual.
+func baseLayersOf(image, baseImage string, labels map[string]string, allowEqual bool) (base, all []string, err error) {
+	all, err = imageRootFS(image)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	above := func(n int) bool { return n < len(all) || (allowEqual && n == len(all)) }
 	if baseImage != "" {
-		if base, err := imageRootFS(baseImage); err == nil {
-			if len(base) >= len(committed) {
-				return nil, fmt.Errorf("saved image has no layers above base %s", baseImage)
+		if b, err := imageRootFS(baseImage); err == nil {
+			if !above(len(b)) {
+				return nil, nil, fmt.Errorf("saved image has no layers above base %s", baseImage)
 			}
-			for i := range base {
-				if committed[i] != base[i] {
-					return nil, fmt.Errorf("saved image does not start with the layers of base %s", baseImage)
+			for i := range b {
+				if all[i] != b[i] {
+					return nil, nil, fmt.Errorf("saved image does not start with the layers of base %s", baseImage)
 				}
 			}
-			return base, nil
+			return b, all, nil
 		}
 	}
-	if n, err := strconv.Atoi(commitLabels[labelBaseLayers]); err == nil && n > 0 && n < len(committed) {
-		return committed[:n], nil
+	if n, err := strconv.Atoi(labels[labelBaseLayers]); err == nil && n > 0 && above(n) {
+		return all[:n], all, nil
 	}
-	return nil, fmt.Errorf("base image %s is not present locally and the saved image does not record its base layers; pull the base image and retry", baseImage)
+	return nil, nil, fmt.Errorf("base image %s is not present locally and the saved image does not record its base layers; pull the base image and retry", baseImage)
+}
+
+// maxSnapshotLayers is how many layers a snapshot may have above the base
+// image. A commit that goes beyond it is flattened to base + 1 layer;
+// otherwise the commit is used directly, so a replacement does not re-read
+// every earlier change through docker save and load.
+const maxSnapshotLayers = 4
+
+// SnapshotLayers reports how many layers image has above its base and
+// their total size. base is the base image reference or ID.
+func SnapshotLayers(image, base string) (layers int, size int64, err error) {
+	labels, err := ImageLabels(image)
+	if err != nil {
+		return 0, 0, err
+	}
+	b, all, err := baseLayersOf(image, base, labels, true)
+	if err != nil {
+		return 0, 0, err
+	}
+	layers = len(all) - len(b)
+	if layers == 0 {
+		return 0, 0, nil
+	}
+	// Commit and flatten entries each add one non-empty layer on top.
+	history, err := runDocker("image", "history", "--no-trunc", "--human=false", "--format", "{{.Size}}", image)
+	if err != nil {
+		return layers, 0, err
+	}
+	rows := strings.Fields(string(history))
+	for i := 0; i < layers && i < len(rows); i++ {
+		n, err := parseDockerBytes([]byte(rows[i]))
+		if err != nil {
+			return layers, 0, err
+		}
+		size += n
+	}
+	return layers, size, nil
 }
 
 // flattenImage turns the `docker commit` result into base + 1 layer and
@@ -407,9 +488,18 @@ func flattenRoundTripWithTransfer(commitID string, baseLayers []string, tag stri
 	return res, nil
 }
 
-// saveContainerChanges commits source and flattens the result to base + 1
-// layer tagged SnapshotTag(id); it returns the new image ID. Interrupted
-// attempts are adopted through the operation token.
+// saveContainerChanges commits source and returns the snapshot the new
+// container is created from, tagged SnapshotTag(id): the commit itself
+// while the snapshot has at most maxSnapshotLayers layers above the base,
+// else the commit flattened to base + 1 layer. Interrupted attempts are
+// adopted through the operation token.
+//
+// Journal states, resumed without committing again:
+//   - PhaseCommit, no CommitImageID: commit pending (or adopted by token);
+//   - PhaseCommit with CommitImageID: committed, not flattened; the layer
+//     count decides again;
+//   - PhaseFlatten: flattening CommitImageID was decided; a loaded image
+//     carrying the token is adopted.
 func saveContainerChanges(ctx context.Context, id string, st *envstate.File, source Info, progress io.Writer) (string, error) {
 	op := st.Operation
 	if snap, err := adoptFlattened(id, op.SnapshotToken); err != nil {
@@ -418,6 +508,10 @@ func saveContainerChanges(ctx context.Context, id string, st *envstate.File, sou
 		return snap, nil
 	}
 	started := time.Now()
+	base := st.BaseImageDigest
+	if base == "" {
+		base = st.BaseImage
+	}
 	if op.CommitImageID != "" {
 		if ok, err := ImagePresent(op.CommitImageID); err != nil {
 			return "", err
@@ -427,7 +521,8 @@ func saveContainerChanges(ctx context.Context, id string, st *envstate.File, sou
 	}
 	if op.CommitImageID == "" {
 		fmt.Fprintln(progress, "agentbox: docker commit")
-		commitID, err := commitSnapshot(id, st, source.ID)
+		labels := commitLabels(source, base)
+		commitID, err := commitSnapshot(id, st, source.ID, labels)
 		if err != nil {
 			return "", err
 		}
@@ -436,19 +531,28 @@ func saveContainerChanges(ctx context.Context, id string, st *envstate.File, sou
 			return "", err
 		}
 	}
-	commitLabels, err := ImageLabels(op.CommitImageID)
+	imgLabels, err := ImageLabels(op.CommitImageID)
 	if err != nil {
 		return "", err
 	}
-	base := st.BaseImageDigest
-	if base == "" {
-		base = st.BaseImage
-	}
-	baseLayers, err := baseLayersOf(op.CommitImageID, base, commitLabels)
+	baseLayers, all, err := baseLayersOf(op.CommitImageID, base, imgLabels, false)
 	if err != nil {
 		return "", err
 	}
-	fmt.Fprintf(progress, "agentbox: saving container changes (base %s + 1 layer)\n", displayImage(st.BaseImage))
+	layers := len(all) - len(baseLayers)
+	if op.Phase != envstate.PhaseFlatten {
+		if layers <= maxSnapshotLayers {
+			if _, err := runDocker("tag", op.CommitImageID, SnapshotTag(id)); err != nil {
+				return "", fmt.Errorf("tagging saved container changes: %w", err)
+			}
+			fmt.Fprintf(progress, "agentbox: container changes saved (base %s + %s)\n", displayImage(st.BaseImage), plural(layers, "layer", "layers"))
+			return op.CommitImageID, nil
+		}
+		if err := setOpPhase(id, st, envstate.PhaseFlatten); err != nil {
+			return "", err
+		}
+	}
+	fmt.Fprintf(progress, "agentbox: flattening %d saved layers (base %s + 1 layer)\n", layers, displayImage(st.BaseImage))
 	labels := map[string]string{
 		labelSnapshotFlattened: op.SnapshotToken,
 		labelSnapshotOperation: "",
@@ -476,6 +580,28 @@ func saveContainerChanges(ctx context.Context, id string, st *envstate.File, sou
 		fmt.Fprintf(progress, "agentbox: container changes saved (%s)\n", d.Round(time.Second))
 	}
 	return snap, nil
+}
+
+// commitLabels are the labels docker commit adds for a snapshot of
+// source: the base-layer count, so a later flatten works without the base
+// tag, and a cleared flatten token the source image may carry.
+func commitLabels(source Info, base string) map[string]string {
+	labels := map[string]string{labelSnapshotFlattened: ""}
+	image := source.ImageID
+	if image == "" {
+		image = source.Image
+	}
+	if image == "" {
+		return labels
+	}
+	srcLabels, err := ImageLabels(image)
+	if err != nil {
+		return labels
+	}
+	if b, _, err := baseLayersOf(image, base, srcLabels, true); err == nil {
+		labels[labelBaseLayers] = strconv.Itoa(len(b))
+	}
+	return labels
 }
 
 // displayImage shortens an image reference to its final path element.

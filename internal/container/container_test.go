@@ -18,6 +18,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
 	"github.com/KeithCoreDumped/agentbox/internal/envver"
+	"github.com/KeithCoreDumped/agentbox/internal/fsbaseline"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
@@ -63,6 +64,13 @@ func fakeDocker(t *testing.T, script string) {
 		return transferStats{}, nil
 	}
 	t.Cleanup(func() { estimateReplacement, tmpHelper, tmpExec = oldEstimate, oldTmpHelper, oldTmpExec })
+	// Stub images have no helper that describes files: no baseline is
+	// recorded and every replacement commits unless a test installs one.
+	oldDescribe := describePaths
+	describePaths = func(context.Context, Info, string, []string) ([]fsbaseline.Entry, error) {
+		return nil, fmt.Errorf("fixture helper cannot describe files")
+	}
+	t.Cleanup(func() { describePaths = oldDescribe })
 	// The docker save/load round trip of flattening is covered by
 	// internal/flatten and the local Docker validation; stubbed here.
 	oldFlatten := flattenImage
@@ -294,7 +302,11 @@ case "$1" in
       case "$4" in
         "{{.Id}}") echo "sha256:deadbeef" ;;
         "{{json .RootFS.Layers}}")
-          if [ "$5" = "sha256:deadbeef" ] || [ "$5" = "img:tag" ]; then echo '["sha256:l1"]'; else echo '["sha256:l1","sha256:l2","sha256:l3"]'; fi ;;
+          # Images other than the base default to more layers above the
+          # base than maxSnapshotLayers, so their commit is flattened.
+          if [ -f "$dir/rootfs/$5" ]; then cat "$dir/rootfs/$5";
+          elif [ "$5" = "sha256:deadbeef" ] || [ "$5" = "img:tag" ]; then echo '["sha256:l1"]'; else echo '["sha256:l1","sha256:l2","sha256:l3","sha256:l4","sha256:l5","sha256:l6"]'; fi ;;
+        "{{.Parent}}") if [ -f "$dir/parent/$5" ]; then cat "$dir/parent/$5"; fi ;;
         *) if [ -n "$5" ] && [ -f "$dir/image-labels/$5" ]; then cat "$dir/image-labels/$5"; elif [ -f "$dir/image-labels.json" ]; then cat "$dir/image-labels.json"; else echo '{"io.agentbox.helper-protocol":"9","io.agentbox.compat-epoch":"1"}'; fi ;;
       esac
     fi ;;
@@ -374,6 +386,7 @@ def mode(m):
     return 'ro' if m.get('ReadOnly') else ''
 c['Mounts'] = [{'Type':m['Type'], 'Name':m['Source'] if m['Type'] == 'volume' else '', 'Source':m['Source'], 'Destination':m['Target'], 'Mode':mode(m), 'RW':not m.get('ReadOnly')} for m in mounts]
 c['Config']['Image'] = args[-3]
+c['Image'] = 'sha256:deadbeef' if args[-3] in ('img:tag', 'sha256:deadbeef') else args[-3]
 with open(path, 'w') as f: json.dump(doc, f)
 PY
     echo "$cid" > "$dir/names/$name"
@@ -410,6 +423,11 @@ PY
         exit 1 ;;
     esac
     ;;
+  tag)
+    echo "$@" >> "$dir/calls" ;;
+  diff)
+    echo "$@" >> "$dir/calls"
+    if [ -f "$dir/diff-$2" ]; then cat "$dir/diff-$2"; fi ;;
   rename)
     echo "$@" >> "$dir/calls"
     cid="$2"

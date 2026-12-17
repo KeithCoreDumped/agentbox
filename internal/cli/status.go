@@ -93,6 +93,19 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 				} else if g.SnapshotImageID != "" {
 					saved = container.SnapshotTag(id)
 				}
+				if g.SnapshotImageID != "" {
+					base := a.State.BaseImageDigest
+					if base == "" {
+						base = a.State.BaseImage
+					}
+					if n, size, err := container.SnapshotLayers(g.SnapshotImageID, base); err == nil {
+						layers := "layers"
+						if n == 1 {
+							layers = "layer"
+						}
+						saved += fmt.Sprintf(" (base + %d %s, %s)", n, layers, container.TransferSize(size))
+					}
+				}
 				fmt.Fprintf(stdout, "Saved changes: %s\n", saved)
 			}
 			// Old containers exist only in state written by an earlier

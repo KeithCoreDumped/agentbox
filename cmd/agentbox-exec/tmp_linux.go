@@ -23,7 +23,15 @@ const tmpResolve = unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLV
 type tmpStats struct {
 	Entries, Bytes, Sockets, Mounts int64
 	SkippedDevices                  int64
+	// KeptExisting counts imported non-directory entries skipped because
+	// the target already had an entry there: a newer version kept in the
+	// snapshot when /tmp was written between clearing and docker commit.
+	KeptExisting int64
 }
+
+// errTmpKept marks an imported entry skipped because the target already
+// has one at that path.
+var errTmpKept = errors.New("existing entry kept")
 
 var errTmpDeviceSkipped = errors.New("device node could not be created")
 
@@ -81,7 +89,7 @@ func transferTmp(action string) error {
 		return fmt.Errorf("unknown /tmp operation %s", action)
 	}
 	if err == nil {
-		fmt.Fprintf(os.Stderr, "tmp entries=%d bytes=%d sockets=%d mounts=%d skipped_devices=%d\n", stats.Entries, stats.Bytes, stats.Sockets, stats.Mounts, stats.SkippedDevices)
+		fmt.Fprintf(os.Stderr, "tmp entries=%d bytes=%d sockets=%d mounts=%d skipped_devices=%d kept_existing=%d\n", stats.Entries, stats.Bytes, stats.Sockets, stats.Mounts, stats.SkippedDevices, stats.KeptExisting)
 	}
 	return err
 }
@@ -250,6 +258,7 @@ func importTmp(root int, r *tar.Reader, stats *tmpStats, restore bool) error {
 	created := make(map[string]bool)
 	seen := make(map[string]bool)
 	skipped := make(map[string]bool)
+	kept := make(map[string]bool)
 	var dirs []tar.Header
 	for {
 		h, err := r.Next()
@@ -272,14 +281,21 @@ func importTmp(root int, r *tar.Reader, stats *tmpStats, restore bool) error {
 		}
 		seen[h.Name] = true
 		var added bool
-		if h.Typeflag == tar.TypeLink && skipped[h.Linkname] {
+		switch {
+		case h.Typeflag == tar.TypeLink && skipped[h.Linkname]:
 			err = errTmpDeviceSkipped
-		} else {
+		case h.Typeflag == tar.TypeLink && kept[h.Linkname]:
+			// Linking to the newer file would change its content.
+			err = errTmpKept
+		default:
 			added, err = importTmpEntry(root, r, h, created, restore)
 		}
 		if errors.Is(err, errTmpDeviceSkipped) {
 			skipped[h.Name] = true
 			stats.SkippedDevices++
+		} else if errors.Is(err, errTmpKept) {
+			kept[h.Name] = true
+			stats.KeptExisting++
 		} else if err != nil {
 			return fmt.Errorf("importing %q: %w", h.Name, err)
 		}
@@ -331,6 +347,9 @@ func importTmpEntry(root int, r io.Reader, h *tar.Header, created map[string]boo
 			if h.Typeflag != tar.TypeDir && st.Mode&unix.S_IFMT != unix.S_IFDIR {
 				return true, nil
 			}
+		}
+		if !restore && h.Typeflag != tar.TypeDir {
+			return false, errTmpKept
 		}
 		return false, nil
 	}

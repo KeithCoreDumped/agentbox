@@ -20,6 +20,11 @@ import (
 
 type ReplacementEstimate struct {
 	Tmp, Other, Snapshot, Space, Free int64
+	// SnapshotLayers is how many layers the existing snapshot has above
+	// the base image; Flatten predicts that the commit of this replacement
+	// goes beyond maxSnapshotLayers and is flattened, re-reading Snapshot.
+	SnapshotLayers int
+	Flatten        bool
 	// TmpUnknown marks a stopped container that cannot start: /tmp is not
 	// measured and is saved with the other changes (Tmp = 0, Other =
 	// SizeRw).
@@ -37,9 +42,24 @@ func (e ReplacementEstimate) Items() []string {
 	return []string{
 		tmp,
 		fmt.Sprintf("%-24s %s", "other changes", transferSize(e.Other)),
-		fmt.Sprintf("%-24s %s  (re-read by docker save)", "existing snapshot layer", transferSize(e.Snapshot)),
+		e.snapshotItem(),
 		fmt.Sprintf("%-24s %s  (free: %s)", "temporary host space", transferSize(e.Space), transferSize(e.Free)),
 	}
+}
+
+func (e ReplacementEstimate) snapshotItem() string {
+	if e.SnapshotLayers == 0 && e.Snapshot == 0 {
+		return fmt.Sprintf("%-24s %s", "existing snapshot", "none")
+	}
+	size := transferSize(e.Snapshot)
+	if e.SnapshotLayers > 0 {
+		size += ", " + plural(e.SnapshotLayers, "layer", "layers")
+	}
+	note := fmt.Sprintf("kept; flattened beyond %d layers", maxSnapshotLayers)
+	if e.Flatten {
+		note = "flattened with the new changes: re-read by docker save"
+	}
+	return fmt.Sprintf("%-24s %s  (%s)", "existing snapshot", size, note)
 }
 
 var estimateReplacement = measureReplacement
@@ -66,18 +86,31 @@ func measureReplacement(c Info, base string, tmpInCommit bool) (ReplacementEstim
 	}
 	e.Other = max(0, rw-e.Tmp)
 	if ref := c.SnapshotImage(); ref != "" {
-		history, err := runDocker("image", "history", "--no-trunc", "--human=false", "--format", "{{.Size}}", ref)
+		e.SnapshotLayers, e.Snapshot, err = SnapshotLayers(ref, base)
 		if err != nil {
-			return e, err
-		}
-		first, _, _ := strings.Cut(string(history), "\n")
-		e.Snapshot, err = parseDockerBytes([]byte(first))
-		if err != nil {
-			return e, err
+			// Unknown base layers: the flatten would fail anyway; count
+			// the top layer as before and plan for a flatten.
+			history, herr := runDocker("image", "history", "--no-trunc", "--human=false", "--format", "{{.Size}}", ref)
+			if herr != nil {
+				return e, herr
+			}
+			first, _, _ := strings.Cut(string(history), "\n")
+			e.Snapshot, err = parseDockerBytes([]byte(first))
+			if err != nil {
+				return e, err
+			}
+			e.SnapshotLayers = maxSnapshotLayers
 		}
 	}
-	// The spool, merged layer and load archive can coexist. A full
-	// archive also needs room for the base copies.
+	e.Flatten = e.SnapshotLayers+1 > maxSnapshotLayers
+	// The spool, merged layer and load archive of a flatten can coexist. A
+	// full archive also needs room for the base copies. Without a flatten
+	// only /tmp passes through the host.
+	e.Space = e.Tmp + (64 << 20)
+	if !e.Flatten {
+		e.Free, err = replacementFreeSpace()
+		return e, err
+	}
 	if base == "" {
 		base = c.ImageID
 	}
@@ -89,7 +122,7 @@ func measureReplacement(c Info, base string, tmpInCommit bool) (ReplacementEstim
 	if err != nil {
 		return e, err
 	}
-	e.Space = e.Tmp + 3*(e.Other+e.Snapshot) + (64 << 20)
+	e.Space += 3 * (e.Other + e.Snapshot)
 	if containerdStore() {
 		e.Space += 2 * n
 	}

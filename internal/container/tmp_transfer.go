@@ -28,6 +28,9 @@ type transferStats struct {
 	Sockets        int64
 	Mounts         int64
 	SkippedDevices int64
+	// KeptExisting counts imported entries skipped because the target
+	// already had a newer entry at that path (helpers that report it).
+	KeptExisting int64
 }
 
 type progressCounter struct{ bytes atomic.Int64 }
@@ -58,6 +61,9 @@ func transferProgress(out io.Writer, stage string) (*progressCounter, func()) {
 	}()
 	return counter, func() { close(done); <-stopped }
 }
+
+// TransferSize formats a byte count as Agentbox reports data sizes.
+func TransferSize(n int64) string { return transferSize(n) }
 
 func transferSize(n int64) string {
 	switch {
@@ -151,7 +157,7 @@ func runTmpHelper(ctx context.Context, c Info, helper, action string, in io.Read
 		return transferStats{}, dockerError(err, stderr.String())
 	}
 	var result transferStats
-	if n, err := fmt.Sscanf(stderr.String(), "tmp entries=%d bytes=%d sockets=%d mounts=%d skipped_devices=%d", &result.Entries, &result.Bytes, &result.Sockets, &result.Mounts, &result.SkippedDevices); n < 4 {
+	if n, err := fmt.Sscanf(stderr.String(), "tmp entries=%d bytes=%d sockets=%d mounts=%d skipped_devices=%d kept_existing=%d", &result.Entries, &result.Bytes, &result.Sockets, &result.Mounts, &result.SkippedDevices, &result.KeptExisting); n < 4 {
 		return result, fmt.Errorf("reading /tmp transfer report: %w", err)
 	}
 	return result, nil
@@ -247,6 +253,9 @@ func prepareTmpTransfer(ctx context.Context, id string, st *envstate.File, old I
 	if err := envstate.Save(id, st); err != nil {
 		return err
 	}
+	if err := decideSkipCommit(ctx, id, st, old, helper, w); err != nil {
+		return err
+	}
 	if !op.OldRunning {
 		if err := Stop(old.ID); err != nil {
 			return err
@@ -301,7 +310,10 @@ func checkTmpArchive(ctx context.Context, op *envstate.Operation) error {
 	return f.Close()
 }
 
-func importTmpTransfer(ctx context.Context, c Info, op *envstate.Operation, w io.Writer, stage string, restore bool) error {
+// importTmpTransfer unpacks the archive into c's /tmp. clearFirst empties
+// c's /tmp first, for a candidate whose /tmp comes from an image the
+// archive supersedes.
+func importTmpTransfer(ctx context.Context, c Info, op *envstate.Operation, w io.Writer, stage string, restore, clearFirst bool) error {
 	f, err := openCheckedTmpArchive(ctx, op)
 	if err != nil {
 		return err
@@ -313,6 +325,11 @@ func importTmpTransfer(ctx context.Context, c Info, op *envstate.Operation, w io
 		return err
 	}
 	defer cleanup()
+	if clearFirst {
+		if _, err := tmpExec(ctx, c, helper, "--tmp-clear", nil, nil); err != nil {
+			return fmt.Errorf("clearing /tmp of %s: %w", c.Name, err)
+		}
+	}
 	counter, finish := transferProgress(w, stage)
 	defer finish()
 	action := "--tmp-import"
@@ -328,6 +345,9 @@ func importTmpTransfer(ctx context.Context, c Info, op *envstate.Operation, w io
 	}
 	if report.SkippedDevices > 0 {
 		fmt.Fprintf(w, "agentbox: warning: skipped %d device entries while importing /tmp\n", report.SkippedDevices)
+	}
+	if report.KeptExisting > 0 && !restore {
+		fmt.Fprintf(w, "agentbox: kept %d newer /tmp entries saved with the container changes; their exported copies were skipped\n", report.KeptExisting)
 	}
 	return nil
 }
@@ -397,7 +417,7 @@ func restoreTmpSource(ctx context.Context, id string, st *envstate.File, old *In
 			return err
 		}
 		old.State = "running"
-		if err := importTmpTransfer(ctx, *old, op, progress, "restoring /tmp in the old container", true); err != nil {
+		if err := importTmpTransfer(ctx, *old, op, progress, "restoring /tmp in the old container", true, false); err != nil {
 			return err
 		}
 		op.TmpRestored = true
@@ -434,6 +454,10 @@ func restoreTmpSource(ctx context.Context, id string, st *envstate.File, old *In
 	}
 	op.TmpClearing, op.TmpCleared, op.TmpRestored = false, false, false
 	op.CandidateID = ""
+	if op.CommitSkipped {
+		// The old container runs again and may change: decide anew.
+		op.CommitSkipped, op.SnapshotImageID = false, ""
+	}
 	op.Phase = envstate.PhaseCommit
 	if op.SnapshotImageID != "" {
 		op.Phase = envstate.PhaseCreating

@@ -26,7 +26,9 @@ import (
 // A replacement creates a new container while the old one keeps its
 // running state, then removes the old container and renames the new one
 // to <project>-<id12>. Grant apply and state migration first save the
-// writable layer (docker commit, flattened to base + 1 layer); reset and
+// writable layer (docker commit, flattened to base + 1 layer only beyond
+// maxSnapshotLayers, skipped when the layer holds nothing beyond its
+// creation baseline); reset and
 // a cross-epoch upgrade create the new container from an image. Every
 // phase is journaled in the environment state; a failure keeps the old
 // container and the journal, and rerunning the same command resumes.
@@ -177,11 +179,15 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 		}
 	}
 	if keep && !phaseAtLeast(op, envstate.PhaseCreating) {
-		if op.SnapshotImageID == "" {
+		if op.SnapshotImageID == "" && !op.CommitSkipped {
 			if old == nil {
 				return nil, fail(fmt.Errorf("container %s to save was removed outside Agentbox; run `agentbox reset`", op.SourceName))
 			}
-			if err := setOpPhase(id, st, envstate.PhaseCommit); err != nil {
+			phase := envstate.PhaseCommit
+			if op.Phase == envstate.PhaseFlatten {
+				phase = envstate.PhaseFlatten
+			}
+			if err := setOpPhase(id, st, phase); err != nil {
 				return nil, fail(err)
 			}
 			snap, err := saveContainerChanges(ctx, id, st, *old, progress)
@@ -189,6 +195,10 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 				return nil, fail(err)
 			}
 			op.SnapshotImageID = snap
+			if snap == op.CommitImageID {
+				// The commit is used directly; it is no intermediate image.
+				op.CommitImageID = ""
+			}
 			if err := envstate.Save(id, st); err != nil {
 				return nil, fail(err)
 			}
@@ -245,7 +255,9 @@ func resumeReplace(root, profile, id string, st *envstate.File, g grants.Grant, 
 	}
 
 	if transferTmp(op) && !op.TmpImported {
-		if err := importTmpTransfer(ctx, *candidate, op, progress, "importing /tmp", false); err != nil {
+		// Without a commit the candidate's /tmp is the old image's, which
+		// the archive of the full /tmp supersedes.
+		if err := importTmpTransfer(ctx, *candidate, op, progress, "importing /tmp", false, op.CommitSkipped); err != nil {
 			return nil, fail(err)
 		}
 		if err := ctx.Err(); err != nil {
@@ -344,7 +356,7 @@ func replaceCreateOpts(root, profile, id string, st *envstate.File, g grants.Gra
 	var o createOpts
 	var err error
 	if op.Kind == envstate.OpReplace {
-		o, err = newCreateOpts(root, profile, id, op.TargetImage, st.BaseImageDigest, op.CandidateName, gen, st.Version(), "snapshot", op.SnapshotImageID, g)
+		o, err = newCreateOpts(root, profile, id, op.TargetImage, st.BaseImageDigest, op.CandidateName, gen, st.Version(), metadataSource(st.Version(), op.SnapshotImageID), op.SnapshotImageID, g)
 		if err != nil {
 			return o, err
 		}
@@ -448,6 +460,7 @@ func ensureCandidate(st *envstate.File, o createOpts, progress io.Writer) (*Info
 		refreshCUDALinker(*c, progress)
 		cleanGPUPlaceholders(*c, o, progress)
 		installWSLRegStub(*c, progress)
+		recordWriteBaseline(*c)
 		op.CandidateID = c.ID
 		return c, nil
 	}

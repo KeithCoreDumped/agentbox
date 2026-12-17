@@ -191,7 +191,9 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !e.TmpUnknown || e.Tmp != 0 || e.Other != 5000000 || e.Space != 3*5000000+(64<<20) {
+	// The first commit adds the only layer above the base: no flatten, no
+	// host space beyond the fixed reserve.
+	if !e.TmpUnknown || e.Tmp != 0 || e.Other != 5000000 || e.Flatten || e.Space != 64<<20 {
 		t.Fatalf("estimate %+v", e)
 	}
 	calls, _ := os.ReadFile(filepath.Join(filepath.Dir(dockerBin), "calls"))
