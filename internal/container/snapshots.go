@@ -143,8 +143,9 @@ func noSuchImage(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "no such image")
 }
 
-// imageParent returns the parent image ID the classic image store records
-// for a `docker commit` result; the containerd store records none.
+// imageParent returns the parent image ID recorded for a `docker commit`
+// result. Both stores record it; only the classic store refuses to remove
+// a parent, so only the classic store walks it.
 var imageParent = func(id string) string {
 	out, err := runDocker("image", "inspect", "--format", "{{.Parent}}", id)
 	if err != nil {
@@ -158,8 +159,8 @@ var imageParent = func(id string) string {
 // that is used directly is a commit on top of the earlier snapshot; in the
 // classic image store that earlier snapshot is its parent and cannot be
 // removed, so ancestors of a kept snapshot are kept too. The containerd
-// store shares layers by content and records no parent: the earlier
-// snapshot is removed. Unreferenced chains (after flattening) are removed
+// store records the parent too, but shares layers by content and removes
+// a parent without affecting its child: the earlier snapshot is removed. Unreferenced chains (after flattening) are removed
 // child first: an image refused because a child still exists is retried
 // after the other removals. Failures are warnings; the next replacement
 // retries.
@@ -200,9 +201,11 @@ func pruneWorkspaceSnapshots(id string, w io.Writer) {
 	for snap := range keep {
 		roots = append(roots, snap)
 	}
-	for _, snap := range roots {
-		for p := imageParent(snap); ours[p] && !keep[p]; p = imageParent(p) {
-			keep[p] = true
+	if !containerdStore() {
+		for _, snap := range roots {
+			for p := imageParent(snap); ours[p] && !keep[p]; p = imageParent(p) {
+				keep[p] = true
+			}
 		}
 	}
 	var pending []string
