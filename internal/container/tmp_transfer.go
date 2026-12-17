@@ -28,6 +28,9 @@ type transferStats struct {
 	Sockets        int64
 	Mounts         int64
 	SkippedDevices int64
+	// KeptExisting counts imported entries skipped because the target
+	// already had a newer entry at that path (helpers that report it).
+	KeptExisting int64
 }
 
 type progressCounter struct{ bytes atomic.Int64 }
@@ -58,6 +61,9 @@ func transferProgress(out io.Writer, stage string) (*progressCounter, func()) {
 	}()
 	return counter, func() { close(done); <-stopped }
 }
+
+// TransferSize formats a byte count as Agentbox reports data sizes.
+func TransferSize(n int64) string { return transferSize(n) }
 
 func transferSize(n int64) string {
 	switch {
@@ -151,7 +157,7 @@ func runTmpHelper(ctx context.Context, c Info, helper, action string, in io.Read
 		return transferStats{}, dockerError(err, stderr.String())
 	}
 	var result transferStats
-	if n, err := fmt.Sscanf(stderr.String(), "tmp entries=%d bytes=%d sockets=%d mounts=%d skipped_devices=%d", &result.Entries, &result.Bytes, &result.Sockets, &result.Mounts, &result.SkippedDevices); n < 4 {
+	if n, err := fmt.Sscanf(stderr.String(), "tmp entries=%d bytes=%d sockets=%d mounts=%d skipped_devices=%d kept_existing=%d", &result.Entries, &result.Bytes, &result.Sockets, &result.Mounts, &result.SkippedDevices, &result.KeptExisting); n < 4 {
 		return result, fmt.Errorf("reading /tmp transfer report: %w", err)
 	}
 	return result, nil
@@ -328,6 +334,9 @@ func importTmpTransfer(ctx context.Context, c Info, op *envstate.Operation, w io
 	}
 	if report.SkippedDevices > 0 {
 		fmt.Fprintf(w, "agentbox: warning: skipped %d device entries while importing /tmp\n", report.SkippedDevices)
+	}
+	if report.KeptExisting > 0 && !restore {
+		fmt.Fprintf(w, "agentbox: kept %d newer /tmp entries saved with the container changes; their exported copies were skipped\n", report.KeptExisting)
 	}
 	return nil
 }

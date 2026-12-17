@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -1877,10 +1878,18 @@ func LatestVersion(imageTag string) envver.Version {
 // Commit snapshots a container's filesystem as a new image and returns
 // the image ID. A non-empty token is recorded as the operation label so
 // an interrupted commit can be found again (see commitSnapshot).
-func Commit(nameOrID, token string) (string, error) {
+func Commit(nameOrID, token string, labels map[string]string) (string, error) {
 	args := []string{"commit", "--change", "LABEL " + labelSnapshotMark + "=true"}
 	if token != "" {
 		args = append(args, "--change", "LABEL "+labelSnapshotOperation+"="+token)
+	}
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		args = append(args, "--change", "LABEL "+k+"="+labels[k])
 	}
 	out, err := runDocker(append(args, nameOrID)...)
 	if err != nil {

@@ -15,6 +15,7 @@
 package container
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -122,7 +123,7 @@ func (e *e2eEnv) py(c, script string) string {
 
 func (e *e2eEnv) commit(c string) string {
 	e.t.Helper()
-	id, err := Commit(c, "")
+	id, err := Commit(c, "", nil)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -239,12 +240,18 @@ func manifestDiff(a, b string) string {
 
 func (e *e2eEnv) requireBasePlusOne(image string, base []string) {
 	e.t.Helper()
+	e.requireBasePlus(image, base, 1)
+}
+
+// requireBasePlus asserts image is base plus n layers.
+func (e *e2eEnv) requireBasePlus(image string, base []string, n int) {
+	e.t.Helper()
 	layers, err := imageRootFS(image)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if len(layers) != len(base)+1 {
-		e.t.Fatalf("image %s has %d layers, want base %d + 1", image, len(layers), len(base))
+	if len(layers) != len(base)+n {
+		e.t.Fatalf("image %s has %d layers, want base %d + %d", image, len(layers), len(base), n)
 	}
 	for i := range base {
 		if layers[i] != base[i] {
@@ -596,9 +603,10 @@ func TestE2EAgentboxLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Three grant applies: base + 1 layer every time, contents kept.
+	// Four grant applies: each commit is used directly and adds one layer
+	// (up to maxSnapshotLayers), contents kept.
 	var mounts []string
-	for i := 1; i <= 3; i++ {
+	for i := 1; i <= 4; i++ {
 		before := e.agentboxManifest(*c, mounts...)
 		prev := *c
 		mounts = append(mounts, e.mountDir(fmt.Sprintf("mount%d", i)))
@@ -625,12 +633,18 @@ func TestE2EAgentboxLifecycle(t *testing.T) {
 		if _, err := os.Stat(prev.RunDir()); !os.IsNotExist(err) {
 			t.Fatalf("old run dir kept: %v", err)
 		}
-		e.requireBasePlusOne(c.Image, base)
+		e.requireBasePlus(c.Image, base, i)
 		if tagID := ImageDigest(SnapshotTag(id)); tagID != c.Image {
 			t.Fatalf("snapshot tag %s points at %s, container uses %s", SnapshotTag(id), tagID, c.Image)
 		}
-		if snaps, _, _ := workspaceSnapshots(id); len(snaps) != 1 {
-			t.Fatalf("saved-change images left: %v", snaps)
+		// The classic store keeps the earlier snapshots as parents; the
+		// containerd store shares their layers by content.
+		wantSnaps := i
+		if containerdStore() {
+			wantSnaps = 1
+		}
+		if snaps, _, _ := workspaceSnapshots(id); len(snaps) != wantSnaps {
+			t.Fatalf("saved-change images: %v, want %d", snaps, wantSnaps)
 		}
 		after := e.agentboxManifest(*c, mounts...)
 		if d := manifestDiff(withoutUserXattrs(before), withoutUserXattrs(after)); d != "" {
@@ -639,9 +653,10 @@ func TestE2EAgentboxLifecycle(t *testing.T) {
 		e.py(c.ID, fmt.Sprintf("open('/opt/abx-round-%d', 'w').write('r')", i))
 	}
 
-	// Failure after commit: the old container keeps running; rerunning
-	// adopts the committed image.
-	mounts = append(mounts, e.mountDir("mount4"))
+	// Failure after commit, in the flatten of the fifth layer: the old
+	// container keeps running; rerunning adopts the committed image and
+	// flattens it to base + 1 layer.
+	mounts = append(mounts, e.mountDir("mount5"))
 	e.grant(root, mounts...)
 	realFlatten := flattenImage
 	flattenImage = func(string, []string, string, map[string]string, snapshotTransfer) (string, error) {
@@ -668,10 +683,14 @@ func TestE2EAgentboxLifecycle(t *testing.T) {
 	if ok, _ := ImagePresent(commitImage); ok {
 		t.Fatal("intermediate commit image kept")
 	}
+	e.requireBasePlusOne(c.Image, base)
+	if snaps, _, _ := workspaceSnapshots(id); len(snaps) != 1 {
+		t.Fatalf("snapshot chain left after flattening: %v", snaps)
+	}
 
 	// A CLI killed during the commit phase: the old container stays, the
 	// rerun completes.
-	mounts = append(mounts, e.mountDir("mount5"))
+	mounts = append(mounts, e.mountDir("mount6"))
 	e.grant(root, mounts...)
 	e.py(c.ID, "open('/opt/abx-big', 'wb').write(__import__('os').urandom(300 << 20))")
 	before := e.agentboxManifest(*c, mounts[:len(mounts)-1]...)
@@ -702,7 +721,7 @@ func TestE2EAgentboxLifecycle(t *testing.T) {
 	}
 	got = e.only(root)
 	c = &got
-	e.requireBasePlusOne(c.Image, base)
+	e.requireBasePlus(c.Image, base, 2)
 	if d := manifestDiff(withoutUserXattrs(before), withoutUserXattrs(e.agentboxManifest(*c, mounts...))); d != "" {
 		t.Fatalf("resumed grant apply changed the filesystem:\n%s", d)
 	}
@@ -764,33 +783,43 @@ func TestE2EAgentboxLifecycle(t *testing.T) {
 // once the journal reaches the commit phase.
 func (e *e2eEnv) killDuringCommit(root string) string {
 	e.t.Helper()
+	return e.killWhen(root, e.image, "the commit phase", func(op *envstate.Operation) (bool, string) {
+		if op.Phase != envstate.PhaseCommit || op.SnapshotToken == "" {
+			return false, ""
+		}
+		if out, err := exec.Command("pgrep", "-f", "docker commit").Output(); err == nil && len(out) > 0 {
+			return true, "docker commit was running"
+		}
+		return true, "before docker commit returned"
+	})
+}
+
+// killWhen runs grant apply with image in a child process and SIGKILLs it
+// once ready accepts the journal.
+func (e *e2eEnv) killWhen(root, image, what string, ready func(*envstate.Operation) (bool, string)) string {
+	e.t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run", "^TestE2EChildApplyGrant$")
-	cmd.Env = append(os.Environ(), "ABX_E2E_CHILD_ROOT="+root, "ABX_E2E_IMAGE="+e.image)
+	cmd.Env = append(os.Environ(), "ABX_E2E_CHILD_ROOT="+root, "ABX_E2E_IMAGE="+image)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		e.t.Fatal(err)
 	}
 	id := workspace.ID(root, "default")
-	deadline := time.Now().Add(60 * time.Second)
+	deadline := time.Now().Add(120 * time.Second)
 	for time.Now().Before(deadline) {
 		st, _ := envstate.LoadReferences(id)
-		if st != nil && st.Operation != nil && st.Operation.Phase == envstate.PhaseCommit && st.Operation.SnapshotToken != "" {
-			commitRunning := false
-			if out, err := exec.Command("pgrep", "-f", "docker commit").Output(); err == nil && len(out) > 0 {
-				commitRunning = true
+		if st != nil && st.Operation != nil {
+			if ok, note := ready(st.Operation); ok {
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				_ = cmd.Wait()
+				return note
 			}
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			_ = cmd.Wait()
-			if commitRunning {
-				return "docker commit was running"
-			}
-			return "before docker commit returned"
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	_ = cmd.Wait()
-	e.t.Fatal("child never reached the commit phase")
+	e.t.Fatalf("child never reached %s", what)
 	return ""
 }
 
@@ -1057,13 +1086,19 @@ assert stat.S_ISFIFO(os.stat('/tmp/saved/fifo').st_mode)
 	if err := rawStart(c.ID); err != nil {
 		t.Fatal(err)
 	}
-	realFlatten := flattenImage
-	t.Cleanup(func() { flattenImage = realFlatten })
-	flattenImage = func(string, []string, string, map[string]string, snapshotTransfer) (string, error) {
-		return "", errors.New("injected failure before save")
+	realExec := tmpExec
+	t.Cleanup(func() { tmpExec = realExec })
+	tmpExec = func(ctx context.Context, target Info, helper, action string, in io.Reader, out io.Writer) (transferStats, error) {
+		if action == "--tmp-import" && target.ID != c.ID {
+			return transferStats{}, errors.New("injected failure importing /tmp")
+		}
+		return realExec(ctx, target, helper, action, in, out)
 	}
 	if _, err := ApplyGrant(root, "default", e.image, Options{Yes: true}, os.Stdout); err == nil {
-		t.Fatal("expected a save failure")
+		t.Fatal("expected an import failure")
+	}
+	if cur, err := Find(id); err != nil || cur == nil || cur.ID != c.ID {
+		t.Fatalf("failed replacement switched to %+v (%v)", cur, err)
 	}
 	checkData(c.ID)
 	st, err := envstate.Load(id)
@@ -1078,7 +1113,7 @@ assert stat.S_ISFIFO(os.stat('/tmp/saved/fifo').st_mode)
 		t.Fatalf("temporary directory after rollback: %v", err)
 	}
 
-	flattenImage = realFlatten
+	tmpExec = realExec
 	if os.Getenv("ABX_E2E_TMP_LARGE") == "1" {
 		e.py(c.ID, `
 with open('/tmp/saved/large', 'wb') as f:
@@ -1087,15 +1122,13 @@ with open('/opt/saved-large', 'wb') as f:
     f.truncate(1 << 30)
 `)
 		// Start a fresh snapshot for the large-file measurement.
-		if err := RemoveImage(st.Operation.CommitImageID); err != nil {
-			t.Fatal(err)
+		if snap, _ := envstate.Load(id); snap.Operation != nil {
+			for _, img := range []string{snap.Operation.SnapshotImageID, snap.Operation.CommitImageID} {
+				if img != "" {
+					e.docker("rmi", "-f", img)
+				}
+			}
 		}
-	}
-	flattenImage = func(commit string, base []string, tag string, labels map[string]string, transfer snapshotTransfer) (string, error) {
-		probe := e.run("commit-probe", commit)
-		e.docker("exec", probe, "test", "!", "-e", "/tmp/saved")
-		e.docker("rm", "-f", probe)
-		return realFlatten(commit, base, tag, labels, transfer)
 	}
 	start := time.Now()
 	res, err := ApplyGrant(root, "default", e.image, Options{Yes: true}, os.Stdout)

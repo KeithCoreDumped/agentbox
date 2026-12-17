@@ -19,8 +19,8 @@ import (
 //     recreate/rebuild/reset journals are abandoned after removing their
 //     never-activated new container;
 //   - a container with the earlier name and run directory layout is
-//     replaced once (its writable layer saved and flattened), which also
-//     collapses snapshot chains to base + 1 layer.
+//     replaced once (its writable layer saved); a snapshot chain beyond
+//     maxSnapshotLayers is flattened to base + 1 layer.
 
 // legacyJournal reports an operation journal written by an earlier CLI.
 func legacyJournal(op *envstate.Operation) bool {

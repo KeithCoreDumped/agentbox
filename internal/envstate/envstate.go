@@ -57,8 +57,10 @@ const (
 // Recoverable maintenance phases. Commands resume from the recorded
 // phase instead of allocating a new operation.
 const (
-	PhaseStopping  = "stopping"
-	PhaseCommit    = "commit"
+	PhaseStopping = "stopping"
+	PhaseCommit   = "commit"
+	// PhaseFlatten records the decision to flatten the commit of a
+	// replacement whose snapshot exceeds the layer limit.
 	PhaseFlatten   = "flatten"
 	PhaseCreating  = "creating"
 	PhaseSwitching = "switching"

@@ -294,7 +294,11 @@ case "$1" in
       case "$4" in
         "{{.Id}}") echo "sha256:deadbeef" ;;
         "{{json .RootFS.Layers}}")
-          if [ "$5" = "sha256:deadbeef" ] || [ "$5" = "img:tag" ]; then echo '["sha256:l1"]'; else echo '["sha256:l1","sha256:l2","sha256:l3"]'; fi ;;
+          # Images other than the base default to more layers above the
+          # base than maxSnapshotLayers, so their commit is flattened.
+          if [ -f "$dir/rootfs/$5" ]; then cat "$dir/rootfs/$5";
+          elif [ "$5" = "sha256:deadbeef" ] || [ "$5" = "img:tag" ]; then echo '["sha256:l1"]'; else echo '["sha256:l1","sha256:l2","sha256:l3","sha256:l4","sha256:l5","sha256:l6"]'; fi ;;
+        "{{.Parent}}") if [ -f "$dir/parent/$5" ]; then cat "$dir/parent/$5"; fi ;;
         *) if [ -n "$5" ] && [ -f "$dir/image-labels/$5" ]; then cat "$dir/image-labels/$5"; elif [ -f "$dir/image-labels.json" ]; then cat "$dir/image-labels.json"; else echo '{"io.agentbox.helper-protocol":"9","io.agentbox.compat-epoch":"1"}'; fi ;;
       esac
     fi ;;
@@ -370,6 +374,7 @@ def mode(m):
     return 'ro' if m.get('ReadOnly') else ''
 c['Mounts'] = [{'Type':m['Type'], 'Name':m['Source'] if m['Type'] == 'volume' else '', 'Source':m['Source'], 'Destination':m['Target'], 'Mode':mode(m), 'RW':not m.get('ReadOnly')} for m in mounts]
 c['Config']['Image'] = args[-3]
+c['Image'] = 'sha256:deadbeef' if args[-3] in ('img:tag', 'sha256:deadbeef') else args[-3]
 with open(path, 'w') as f: json.dump(doc, f)
 PY
     echo "$cid" > "$dir/names/$name"
@@ -406,6 +411,8 @@ PY
         exit 1 ;;
     esac
     ;;
+  tag)
+    echo "$@" >> "$dir/calls" ;;
   rename)
     echo "$@" >> "$dir/calls"
     cid="$2"

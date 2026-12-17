@@ -267,7 +267,7 @@ func planUpgradeLocked(root, profile, id, imageTag string) (*Plan, error) {
 		if err := addReplacementPrompt(plan, *c, st, root, g); err != nil {
 			return nil, err
 		}
-		plan.Actions = append(plan.Actions, fmt.Sprintf("move to the container name %s and save container changes as base + 1 layer", workspace.ContainerName(root, profile)))
+		plan.Actions = append(plan.Actions, fmt.Sprintf("move to the container name %s and save container changes", workspace.ContainerName(root, profile)))
 		if sp, err := shadowPrompt(*c, g, root); err != nil {
 			return nil, err
 		} else if sp != nil {

@@ -11,8 +11,9 @@ import (
 var phaseOrder = map[string]int{
 	envstate.PhaseStopping:  1,
 	envstate.PhaseCommit:    2,
-	envstate.PhaseCreating:  3,
-	envstate.PhaseSwitching: 4,
+	envstate.PhaseFlatten:   3,
+	envstate.PhaseCreating:  4,
+	envstate.PhaseSwitching: 5,
 	envstate.PhaseMigrating: 1,
 }
 

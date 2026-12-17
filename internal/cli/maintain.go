@@ -218,6 +218,8 @@ func maintainAll(command, verb string, yes bool, opts container.Options, stdout,
 			estimate.TmpUnknown = estimate.TmpUnknown || e.TmpUnknown
 			estimate.Other += e.Other
 			estimate.Snapshot += e.Snapshot
+			estimate.SnapshotLayers += e.SnapshotLayers
+			estimate.Flatten = estimate.Flatten || e.Flatten
 			estimate.Space = max(estimate.Space, e.Space)
 			estimate.Free = max(estimate.Free, e.Free)
 		}

@@ -37,8 +37,9 @@ type ApplyResult struct {
 // ApplyGrant makes the container match the workspace grant and the
 // host-derived resources (CUDA Toolkit, uv Python directory, conda prefix,
 // device groups, user uid). When only session-level keys (permission)
-// changed nothing is done; otherwise the writable layer is saved
-// (flattened to base + 1 layer), a new container is created with the new
+// changed nothing is done; otherwise the writable layer is saved (a
+// commit on the snapshot, flattened to base + 1 layer beyond
+// maxSnapshotLayers), a new container is created with the new
 // parameters, and the old one is removed after the new one is ready.
 // The configured imageTag supplies the HOME helper. Repeating
 // `grant apply` resumes any unfinished operation.
