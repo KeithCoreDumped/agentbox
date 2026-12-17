@@ -21,6 +21,7 @@ import (
 
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
+	"github.com/KeithCoreDumped/agentbox/internal/release"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
 
@@ -396,7 +397,9 @@ func TestE2EMACHostname(t *testing.T) {
 func buildImage(t *testing.T, tag, base string) {
 	t.Helper()
 	cmd := exec.Command(dockerBin, "build", "-q", "-t", tag, "-")
-	cmd.Stdin = strings.NewReader("FROM " + base + "\nLABEL abx-mac-test-upgrade=1\n")
+	// Clear the release labels: a copy of a published eE-rN image would
+	// otherwise claim that version without its environment manifest.
+	cmd.Stdin = strings.NewReader("FROM " + base + "\nLABEL abx-mac-test-upgrade=1 " + release.LabelEpoch + "= " + release.LabelRevision + "=\n")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("docker build: %v\n%s", err, out)
 	}

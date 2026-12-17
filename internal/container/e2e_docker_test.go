@@ -992,12 +992,28 @@ func TestE2ELegacyStateMigration(t *testing.T) {
 	if got.ID != c.ID || got.RunDir() != paths.WorkspaceRunDir(id[:12], got.Generation()) {
 		t.Fatalf("migrated container %+v", got)
 	}
-	e.requireBasePlusOne(got.Image, base)
+	// The move commits on top of the legacy snapshot chain and uses the
+	// commit directly while it stays within maxSnapshotLayers.
+	layers, err := imageRootFS(got.Image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(layers) - len(base)
+	if n < 1 || n > maxSnapshotLayers {
+		t.Fatalf("migrated image has base + %d layers, want 1..%d", n, maxSnapshotLayers)
+	}
+	e.requireBasePlus(got.Image, base, n)
 	if protocol := e.docker("exec", got.ID, helper, auxfiles.ProtocolFlag); protocol != strconv.Itoa(auxfiles.ProtocolVersion) {
 		t.Fatalf("migrated helper protocol: got %s, want %d", protocol, auxfiles.ProtocolVersion)
 	}
-	if snaps, _, _ := workspaceSnapshots(id); len(snaps) != 1 {
-		t.Fatalf("legacy snapshot chain not removed: %v", snaps)
+	// The classic store keeps the chain as parents of the commit; the
+	// containerd store removes the earlier snapshots.
+	wantSnaps := n
+	if containerdStore() {
+		wantSnaps = 1
+	}
+	if snaps, _, _ := workspaceSnapshots(id); len(snaps) != wantSnaps {
+		t.Fatalf("saved-change images after migration: %v, want %d", snaps, wantSnaps)
 	}
 	for _, n := range []string{first.Name, second.Name, third.Name} {
 		if _, err := os.Stat(paths.RunDir(n)); !os.IsNotExist(err) {
@@ -1034,8 +1050,11 @@ func TestE2EReplacementTransfersTmp(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("creating workspace: %v", err)
 	}
+	// A change outside /tmp so the replacement commits instead of
+	// skipping the commit of an unchanged container.
 	e.py(c.ID, `
 import os, socket
+open('/opt/abx-saved-change', 'w').write('x')
 os.mkdir('/tmp/saved')
 p = '/tmp/saved/file'
 open(p, 'wb').write(b'payload')
@@ -1162,7 +1181,9 @@ with open('/opt/saved-large', 'wb') as f:
 const tmpListing = `
 import hashlib, os, stat
 for d, dirs, files in os.walk('/tmp'):
-    dirs.sort()
+    # Mount points (workspace and grant mounts under a /tmp root) are
+    # created per container, not transferred.
+    dirs[:] = sorted(x for x in dirs if not os.path.ismount(os.path.join(d, x)))
     for n in sorted(dirs + files):
         p = os.path.join(d, n)
         s = os.lstat(p)
