@@ -26,6 +26,14 @@ workspace = %q
 
 # Network: omitted/default = Docker bridge; proxy = shared TUN sidecar.
 # network = "proxy"  # requires [proxy] in config.toml; rootful Docker only
+
+# Machine identity for host-bound licenses. Set both before the container is
+# first created. mac_address: unicast, unique among workspaces on this host;
+# a change is applied in place by grant apply (network briefly reconnects).
+# hostname replaces managed-<project>; a change needs a new container.
+# Keep these keys before all tables.
+# mac_address = "02:00:00:00:00:01"
+# hostname = "license-host"
 `, canonical)
 	if goos == "linux" {
 		s += `
