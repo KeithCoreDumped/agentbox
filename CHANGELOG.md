@@ -4,6 +4,26 @@
 
 记录从下列版本开始，此前的版本不再补记。
 
+## v2.14.0-alpha.2
+
+### 新增
+
+* grant 顶层键 `mac_address` 与 `hostname`，供绑定机器的 license 使用：容器以指定的 MAC 地址与 hostname 创建，`grant apply`、`upgrade`、`reset` 后保持不变。只改 `mac_address` 时，`grant apply` 原地重连网络，不换容器；Docker 无法设置 MAC 时退回为替换容器。`list` 与 `status` 显示 `stale-mac`、`network-detached`，多个 workspace 声明同一 MAC 时 `doctor` 报 `fail`。原地重连要求 Docker endpoint 是本地 unix socket，且守护进程 API 不低于 1.54。见[配置](docs/user/configuration.md#机器绑定的-licensemac-地址与-hostname)。
+* [用 agent 配置用户态 CDI](docs/user/gpu-cdi-agent-prompt.md)：一段可直接交给 agent 的提示，由 agent 在无 root 的情况下生成 NVIDIA CDI spec 并设置 `[gpu] inject = "cdi"`。
+
+### 变更
+
+* `grant apply` 等保留可写层的替换更快：保存的改动直接作为一层叠在基础镜像上，新容器立即从中创建；保存层超过 4 层时才合并为 1 层。容器自创建以来除 `/tmp` 外没有改动时跳过保存（输出 `skipping docker commit`）。搬运 `/tmp` 期间新写入的条目不会被旧副本覆盖。`status --details` 的 `Saved changes` 显示保存层数与总大小。见[使用](docs/user/usage.md#grant)。
+* `agentbox doctor` 的结果分为 `fail`、`warn`、`info`、`ok` 四级，只有 `fail`（已阻断使用、不会自行恢复）时退出码为 1。容器已停止、隧道未运行、link agent 未登记等下一次会话会自动修复的状态降为 `info`。见[故障排查](docs/user/troubleshooting.md#先看什么)。
+* 安装新版本后，安装脚本立即替换仍在运行旧版本的 link agent，并重新登记使用 uv 共享缓存的运行中容器；空闲（没有会话和桥连接）的旧版本容器 reaper 也会被替换，忙碌的保留并给出一行提示。此前旧 reaper 要等容器停止后才会更新，SSH 桥等新功能在此之前不可用。
+* `agentbox ssh check` 在远端做与真实连接相同的完整 grant 校验，`uv`、`conda`、`gpu` 的宿主前提不满足时在 check 阶段就报错。
+
+### 修复
+
+* 远端 grant 设置 `uv = true` 且 uv 只在登录 shell 的 `PATH` 中（如 `~/.local/bin`）时，SSH 桥连接报 `uv = true requires uv on the host PATH`。远端 ssh-proxy 由 sshd 以非登录 shell 启动，现在会读取远端登录 shell 的 `PATH` 并排在前面，查找宿主工具时与远端终端会话一致。远端须升级到本版本。见 [SSH 桥](docs/user/configuration.md#ssh-桥)。
+* containerd image store 下，替换容器后更早的快照镜像不会被删除，占用的磁盘空间持续增长。
+* shim 目录以带引号的 `~/...` 写入 `PATH` 时不会展开，shim 不生效；`doctor` 现在报 `fail`，并给出改用 `$HOME` 或去掉引号的修法。
+
 ## v2.14.0-alpha.1
 
 ### 破坏性变更
