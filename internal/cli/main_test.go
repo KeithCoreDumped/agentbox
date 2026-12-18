@@ -16,5 +16,7 @@ func TestMain(m *testing.M) {
 			os.Unsetenv(k)
 		}
 	}
+	// ssh-proxy would otherwise run the developer's login shell.
+	sshProxyLoginPATH = func() string { return "" }
 	os.Exit(m.Run())
 }

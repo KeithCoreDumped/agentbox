@@ -30,14 +30,25 @@ import (
 
 // Test hooks for the parts of ssh-proxy that need Docker.
 var (
-	sshProxyStdin    io.Reader = os.Stdin
-	sshProxyDocker             = "docker"
-	sshProxyLock               = container.LockSession
-	sshProxyEnsure             = container.EnsureHeldRegister
-	sshProxyProtocol           = container.AppliedProtocol
-	sshProxyExec               = runSSHDStdio
-	sshProxyFind               = container.Find
+	sshProxyStdin     io.Reader = os.Stdin
+	sshProxyDocker              = "docker"
+	sshProxyLock                = container.LockSession
+	sshProxyEnsure              = container.EnsureHeldRegister
+	sshProxyProtocol            = container.AppliedProtocol
+	sshProxyExec                = runSSHDStdio
+	sshProxyFind                = container.Find
+	sshProxyLoginPATH           = func() string { return sshbridge.LoginPATH(os.Getenv("SHELL")) }
 )
+
+// adoptLoginPATH puts the login shell's PATH ahead of the PATH sshd gave
+// ssh-proxy, so host tool lookups (the uv grant check, tool layer
+// pass-through, the link agent registration) see the same directories as
+// a terminal session on this host.
+func adoptLoginPATH() {
+	if login := sshProxyLoginPATH(); login != "" {
+		_ = os.Setenv("PATH", sshbridge.MergePATH(login, os.Getenv("PATH")))
+	}
+}
 
 // sshProxyRefusal is a failure reported in the handshake.
 type sshProxyRefusal struct {
@@ -82,6 +93,7 @@ func cmdSSHProxy(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 1 || args[0] == "" || strings.HasPrefix(args[0], "-") {
 		return fail("", refuse(sshbridge.CodeInternal, 2, "usage: agentbox ssh-proxy <workspace path or ID>"))
 	}
+	adoptLoginPATH()
 	root, entry, ref := resolveSSHWorkspace(args[0])
 	if ref != nil {
 		return fail("", ref)
@@ -372,6 +384,7 @@ func cmdSSHProxyCheck(arg string, stdout, stderr io.Writer) int {
 	if arg == "" || strings.HasPrefix(arg, "-") {
 		return fail(refuse(sshbridge.CodeInternal, 2, "usage: agentbox ssh-proxy --check <workspace path or ID>"))
 	}
+	adoptLoginPATH()
 	root, entry, ref := resolveSSHWorkspace(arg)
 	if ref != nil {
 		return fail(ref)
@@ -396,6 +409,11 @@ func cmdSSHProxyCheck(arg string, stdout, stderr io.Writer) int {
 	c, err := sshProxyFind(id)
 	if err != nil {
 		return fail(sshProxyEnsureError(err))
+	}
+	// The full validation a connection's wake-up runs, including host
+	// prerequisites (uv, conda, gpu), against the existing conda prefix.
+	if _, err := grants.LoadWithConda(root, entry.Profile, container.RecordedCondaPrefix(c)); err != nil {
+		return fail(refuse(sshbridge.CodeConfig, 95, "grant error: %v; run `%s`", err, confighint.Command(err)))
 	}
 	state, helper := "missing (created on first connect)", ""
 	if c != nil {
