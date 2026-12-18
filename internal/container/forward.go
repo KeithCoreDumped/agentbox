@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/KeithCoreDumped/agentbox/internal/buildid"
 	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 	"github.com/KeithCoreDumped/agentbox/internal/tunnel"
 )
@@ -146,6 +147,11 @@ type forwardService struct {
 	closing   bool
 	// ssh is the SSH bridge state (sshbridge.go); nil disables it.
 	ssh *sshBridge
+	// build identifies the executable serving this reaper (OpPing).
+	build string
+	// quit closes on an accepted OpShutdown; the reaper loop then exits.
+	quit     chan struct{}
+	quitOnce sync.Once
 }
 
 func newForwardService(c Info) (*forwardService, error) {
@@ -159,7 +165,7 @@ func newForwardService(c Info) (*forwardService, error) {
 	if e != nil {
 		return nil, e
 	}
-	s := &forwardService{dir: c.RunDir(), id: c.ID, entries: entries, ssh: newSSHBridge(c)}
+	s := &forwardService{dir: c.RunDir(), id: c.ID, entries: entries, ssh: newSSHBridge(c), build: buildid.Running(), quit: make(chan struct{})}
 	path := filepath.Join(s.dir, "reaper.sock")
 	if e = os.Remove(path); e != nil && !os.IsNotExist(e) {
 		return nil, e
@@ -184,16 +190,34 @@ func newForwardService(c Info) (*forwardService, error) {
 	}()
 	return s, nil
 }
+
+// close stops serving; later calls do nothing. Closing the listener
+// unlinks reaper.sock, so a successor must only listen after this.
 func (s *forwardService) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing {
+		return
+	}
+	s.closing = true
 	if s.listener != nil {
 		s.listener.Close()
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.closing = true
 	if s.host != nil {
 		s.host.Close()
 	}
+}
+
+// bridgeStreams counts live ssh bridge streams, opened or opening.
+func (s *forwardService) bridgeStreams() int {
+	s.mu.Lock()
+	h := s.host
+	s.mu.Unlock()
+	n := s.ssh.liveSessions()
+	if h != nil {
+		n += h.BridgeStreams()
+	}
+	return n
 }
 
 // active keeps the reaper alive: proxy registrations, a grant with usable
@@ -207,6 +231,9 @@ func (s *forwardService) active() bool {
 	}
 	return h != nil && h.BridgeStreams() > 0
 }
+
+// quitChan is nil (never ready) for a service without a control socket.
+func (s *forwardService) quitChan() <-chan struct{} { return s.quit }
 
 // status reports the tunnel state from memory only; it never waits on reg.
 func (s *forwardService) status() string {

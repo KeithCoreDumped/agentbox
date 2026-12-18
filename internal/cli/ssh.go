@@ -179,7 +179,7 @@ func sshCheckLocal(root, profile string, stdout io.Writer) bool {
 	st, err := sshStatus(*c)
 	switch {
 	case errors.Is(err, container.ErrReaperTooOld):
-		fmt.Fprintln(stdout, "local tunnel: unknown; the container's reaper predates the ssh bridge (stop the container, then start a session)")
+		fmt.Fprintln(stdout, "local tunnel: unknown; the container's reaper predates the ssh bridge (it is replaced at a session start when no other session runs, or stop the container, then start a session)")
 		return false
 	case err != nil:
 		fmt.Fprintln(stdout, "local tunnel: down (no reaper; start a session or agentbox exec to recover)")

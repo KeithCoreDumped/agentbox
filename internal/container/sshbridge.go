@@ -445,6 +445,11 @@ const (
 	OpSSHSync       = "ssh-sync"
 	OpSSHSessions   = "ssh-sessions"
 	OpSSHDisconnect = "ssh-disconnect"
+	// OpPing reports the reaper's build and live bridge streams.
+	OpPing = "ping"
+	// OpShutdown asks the reaper to exit unless bridge streams are live;
+	// the caller must already know that no exec session runs.
+	OpShutdown = "shutdown"
 )
 
 // ControlRequest is an object request on reaper.sock.
@@ -468,6 +473,12 @@ type ControlReply struct {
 	HelperProtocol int             `json:"helper_protocol,omitempty"`
 	Sessions       []BridgeSession `json:"sessions,omitempty"`
 	Closed         int             `json:"closed,omitempty"`
+	// Build identifies the reaper's executable (buildid.Running).
+	Build string `json:"build,omitempty"`
+	// Streams counts live bridge streams (ping, shutdown).
+	Streams int `json:"streams,omitempty"`
+	// Busy reports a refused shutdown.
+	Busy bool `json:"busy,omitempty"`
 }
 
 // ErrReaperTooOld marks a running reaper that does not understand object
@@ -493,6 +504,16 @@ func (s *forwardService) control(req ControlRequest) ControlReply {
 			r.Closed = s.ssh.disconnect(req.ID)
 		}
 		return r
+	case OpPing:
+		return ControlReply{OK: true, Build: s.build, Streams: s.bridgeStreams()}
+	case OpShutdown:
+		if n := s.bridgeStreams(); n > 0 {
+			return ControlReply{OK: true, Busy: true, Streams: n}
+		}
+		if s.quit != nil {
+			s.quitOnce.Do(func() { close(s.quit) })
+		}
+		return ControlReply{OK: true}
 	}
 	return ControlReply{Error: "unknown control request"}
 }
@@ -609,7 +630,7 @@ func SyncSSH(c Info, progress io.Writer) {
 	}
 	switch {
 	case errors.Is(err, ErrReaperTooOld):
-		fmt.Fprintln(progress, "agentbox: warning: the container's reaper predates the ssh bridge; [[ssh]] names take effect after it restarts (stop the container with `agentbox stop`, then start a session)")
+		fmt.Fprintln(progress, "agentbox: warning: the container's reaper predates the ssh bridge; [[ssh]] names take effect after it is replaced (at a session start when no other session runs, or after `agentbox stop`)")
 	case err != nil:
 		fmt.Fprintf(progress, "agentbox: warning: ssh bridge not synced: %v\n", err)
 	case r.Tunnel != "up":

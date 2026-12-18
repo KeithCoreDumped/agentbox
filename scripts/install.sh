@@ -96,9 +96,10 @@ chmod 0755 "$bin_dir/.agentbox.new"
 mv -f "$bin_dir/.agentbox.new" "$bin_dir/agentbox"
 
 "$bin_dir/agentbox" version
-# A running link agent still serves the old binary's code; replace it now and
-# re-register running uv containers. Best-effort: never fails the install.
-"$bin_dir/agentbox" __link-agent-refresh || true
+# A running link agent or container reaper still serves the old binary's code;
+# replace idle ones now (re-registering running uv containers). Best-effort:
+# never fails the install.
+"$bin_dir/agentbox" __refresh-daemons || true
 "$bin_dir/agentbox" setup
 case ":$PATH:" in
 *":$bin_dir:"*) ;;

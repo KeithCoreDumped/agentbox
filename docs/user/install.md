@@ -49,7 +49,7 @@ sh install.sh --archive agentbox_linux_amd64.tar.gz
 * **次版本 R**：环境 revision。升级后运行 `agentbox upgrade`，同一 epoch 的组件迁移在原容器内完成。
 * **修订号 P**：只更新 CLI。
 
-建议升级 CLI 后先运行 `agentbox pull` 拉取新环境所需镜像，再按 `agentbox status` 或 `agentbox doctor` 的提示运行 `agentbox upgrade`。CLI 更新后不会自动迁移。`install.sh` 安装后会替换仍在运行的旧版 uv 硬链接代办（`uv = true` 的容器），并为运行中的容器重新登记。
+建议升级 CLI 后先运行 `agentbox pull` 拉取新环境所需镜像，再按 `agentbox status` 或 `agentbox doctor` 的提示运行 `agentbox upgrade`。CLI 更新后不会自动迁移。`install.sh` 安装后会替换仍在运行的旧版 uv 硬链接代办（`uv = true` 的容器），并为运行中的容器重新登记；容器的 reaper 若仍是旧版，且该容器没有进行中的会话和 ssh 桥连接，也会当场替换。有会话时保留旧 reaper 并提示一行，等到某次会话启动时没有其他会话、或会话全部结束后再替换；需要立即生效时运行 `agentbox stop` 后重新开始会话。
 
 形如 `vE.R.P-alpha.N`、`-beta.N`、`-rc.N` 的版本是预发布版本，默认安装不会取到，需要用 `--version` 指定。
 

@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/KeithCoreDumped/agentbox/internal/buildid"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
@@ -43,13 +44,7 @@ func logPath() string     { return filepath.Join(paths.UVCacheDir(), "link-agent
 
 // buildID identifies the running executable, so an upgraded agentbox replaces a
 // daemon still running old code even when the protocol is unchanged.
-var buildID = func() string {
-	var s unix.Stat_t
-	if e := unix.Stat("/proc/self/exe", &s); e != nil {
-		return ""
-	}
-	return fmt.Sprintf("%d:%d:%d:%d.%d", s.Dev, s.Ino, s.Size, s.Mtim.Sec, s.Mtim.Nsec)
-}
+var buildID = buildid.Running
 
 func call(q controlRequest) (controlResponse, error) {
 	var a controlResponse

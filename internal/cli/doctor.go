@@ -1520,7 +1520,7 @@ func (d *doctor) sshBridge(c container.Info, proto int) {
 	st, err := doctorSSHStatus(c)
 	switch {
 	case errors.Is(err, container.ErrReaperTooOld):
-		d.warn("%s: the reaper predates the ssh bridge; stop the container and start a session to restart it", c.Name)
+		d.warn("%s: the reaper predates the ssh bridge; it is replaced at a session start when no other session runs, or stop the container and start a session", c.Name)
 	case err != nil || st.Tunnel != "up":
 		d.info("%s: ssh bridge tunnel down; start a session or agentbox exec to recover", c.Name)
 	default:

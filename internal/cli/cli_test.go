@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KeithCoreDumped/agentbox/internal/buildid"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/envstate"
@@ -200,7 +201,7 @@ func TestExecForwardFailureReportsCause(t *testing.T) {
 	refreshExecRuntime = func(container.Info, ...*hostinput.Reader) (map[string]tools.Entry, pkgcfg.Report, error) {
 		return nil, pkgcfg.Report{}, nil
 	}
-	// The fake reaper below answers proxy registrations only.
+	// The fake reaper below answers proxy registrations and the build check only.
 	originalSync := syncSSH
 	t.Cleanup(func() { syncSSH = originalSync })
 	syncSSH = func(container.Info, io.Writer) {}
@@ -233,9 +234,14 @@ func TestExecForwardFailureReportsCause(t *testing.T) {
 			if err != nil {
 				return
 			}
-			var target string
-			json.NewDecoder(c).Decode(&target)
-			fmt.Fprintln(c, <-reply)
+			var raw json.RawMessage
+			json.NewDecoder(c).Decode(&raw)
+			if len(raw) > 0 && raw[0] == '{' {
+				// The session-start build check: a reaper of this build.
+				json.NewEncoder(c).Encode(container.ControlReply{OK: true, Build: buildid.Running()})
+			} else {
+				fmt.Fprintln(c, <-reply)
+			}
 			c.Close()
 		}
 	}()

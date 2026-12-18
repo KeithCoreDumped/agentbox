@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
+	"github.com/KeithCoreDumped/agentbox/internal/buildid"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
 	"github.com/KeithCoreDumped/agentbox/internal/proxy"
@@ -145,10 +146,12 @@ func ensureReaper(c Info) error {
 	return spawnReaper(id, f)
 }
 
-// startReaper is Ensure's post-provisioning hook. Best-effort: a spawn
-// failure degrades orphan cleanup but must not fail the session, so it
-// is reported on progress only.
+// startReaper is Ensure's post-provisioning hook. It first replaces a
+// reaper running an earlier build when no session would be cut. Best-
+// effort: a spawn failure degrades orphan cleanup but must not fail the
+// session, so it is reported on progress only.
 func startReaper(c Info, progress io.Writer) {
+	refreshReaper(c, progress)
 	if err := ensureReaper(c); err != nil {
 		fmt.Fprintf(progress, "agentbox: warning: cannot start reaper: %v\n", err)
 	}
@@ -227,6 +230,7 @@ func RunReaper(containerID string) int {
 		return 1
 	}
 	defer forwarder.close()
+	started := buildid.Running()
 	// exec/ is container-writable: it is reached only through a handle
 	// confined to RunRW, and an exec/ that is not a real directory is
 	// skipped rather than followed.
@@ -280,8 +284,26 @@ func RunReaper(containerID string) int {
 		} else {
 			idleSince = time.Now()
 		}
-		time.Sleep(reaperPollInterval)
+		// An install replaced the binary: once nothing would be cut,
+		// hand the held lock to a reaper running the new file.
+		if empty && forwarder.bridgeStreams() == 0 && reaperSuperseded(started) {
+			forwarder.close()
+			_ = spawnReaper(containerID, lockFile)
+			return 0
+		}
+		select {
+		case <-forwarder.quitChan():
+			return 0
+		case <-time.After(reaperPollInterval):
+		}
 	}
+}
+
+// reaperSuperseded reports a different executable at this reaper's path
+// than the one it started from. A var so tests can force it.
+var reaperSuperseded = func(started string) bool {
+	now := buildid.OnDisk()
+	return started != "" && now != "" && now != started
 }
 
 // reapExec blocks on one session's flock; acquiring it means the holding
