@@ -47,7 +47,7 @@ ctk=$HOME/.local/bin/nvidia-ctk    # nvidia-ctk 的绝对路径
 "$ctk" cdi generate --nvidia-cdi-hook-path "$ctk" --output ~/.config/cdi/nvidia.yaml
 ```
 
-然后在全局配置中设置 `[gpu] inject = "cdi"`。
+然后在全局配置中设置 `[gpu] inject = "cdi"`。也可以把 [配置 prompt](gpu-cdi-agent-prompt.md) 交给编码 agent，由它下载 `nvidia-ctk`、生成 spec 并完成验证。
 
 * 输出目录须是 daemon 的 CDI 搜索目录之一（`docker info` 的 `CDI spec directories`）。较新的 rootless daemon 默认包含 `~/.config/cdi`；rootful daemon 使用 `/etc/cdi`，需要 root 写入。
 * 容器启动时会以 hook 方式运行 spec 中记录的 `nvidia-ctk`，生成后不要移动或删除它。
