@@ -4,6 +4,7 @@ package linkagent
 
 import (
 	"encoding/json"
+	"errors"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"golang.org/x/sys/unix"
 	"net"
@@ -153,8 +154,8 @@ func TestDaemonRegistrationRecoveryAndCleanup(t *testing.T) {
 	r, _ := fixture(t)
 	r.reg.ContainerID = "fixture-id"
 	r.reg.ContainerName = "fixture-name"
-	if _, e = Inspect(r.reg); e == nil {
-		t.Fatal("missing daemon passed inspection")
+	if _, e = Inspect(r.reg); !errors.Is(e, ErrNotRunning) {
+		t.Fatal("missing daemon", e)
 	}
 	if e = Ensure(r.reg); e != nil {
 		t.Fatal(e)
@@ -164,8 +165,8 @@ func TestDaemonRegistrationRecoveryAndCleanup(t *testing.T) {
 	}
 	stale := r.reg
 	stale.Lower = filepath.Join(r.reg.Lower, "changed")
-	if _, e = Inspect(stale); e == nil {
-		t.Fatal("stale registration passed inspection")
+	if _, e = Inspect(stale); !errors.Is(e, ErrNotRegistered) {
+		t.Fatal("stale registration", e)
 	}
 	p := filepath.Join(r.reg.RunDir, SocketName)
 	c, e := Dial(p)
@@ -258,6 +259,42 @@ func TestDaemonReplacedOnBuildMismatch(t *testing.T) {
 		t.Fatal(e)
 	}
 	c.Close()
+}
+func TestReplaceOutdatedStopsOnlyAnotherBuild(t *testing.T) {
+	daemonState(t)
+	r, _ := fixture(t)
+	if replaced, e := ReplaceOutdated(); replaced || e != nil {
+		t.Fatal("no daemon", replaced, e)
+	}
+	if e := Ensure(r.reg); e != nil {
+		t.Fatal(e)
+	}
+	if replaced, e := ReplaceOutdated(); replaced || e != nil {
+		t.Fatal("current daemon", replaced, e)
+	}
+	old := buildID
+	buildID = func() string { return "upgraded" }
+	defer func() { buildID = old }()
+	if _, e := Inspect(r.reg); !errors.Is(e, ErrOutdated) {
+		t.Fatal("outdated daemon", e)
+	}
+	if replaced, e := ReplaceOutdated(); !replaced || e != nil {
+		t.Fatal("outdated daemon", replaced, e)
+	}
+	if held, _ := fslock.Held(filepath.Join(daemonDir(), "daemon.lock")); held {
+		t.Fatal("outdated daemon still holds its lifecycle lock")
+	}
+	if _, e := Inspect(r.reg); !errors.Is(e, ErrNotRunning) {
+		t.Fatal("stopped daemon", e)
+	}
+	// The daemon started next is another process reporting the real build.
+	buildID = old
+	if e := Ensure(r.reg); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := Inspect(r.reg); e != nil {
+		t.Fatal("re-registered endpoint", e)
+	}
 }
 func TestDaemonStopAcceptsOtherProtocol(t *testing.T) {
 	daemonState(t)

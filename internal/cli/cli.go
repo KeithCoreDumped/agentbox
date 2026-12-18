@@ -148,6 +148,11 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return container.ReaperSpawn(args[1])
 		}
 		return container.RunReaper(args[1])
+	// Run by install.sh after replacing the binary: replace an outdated link
+	// agent and re-register running uv containers. Best-effort, always exit 0.
+	case "__link-agent-refresh":
+		container.RefreshUVLinks(stderr)
+		return 0
 	default:
 		fmt.Fprintf(stderr, "Agentbox: unknown command %q\n\n%s", args[0], usage)
 		return 2

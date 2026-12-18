@@ -17,6 +17,51 @@ import (
 var ensureUVLinks = ensureContainerLinks
 var openContainerProc = os.OpenRoot
 
+// replaceLinkAgent stops an outdated daemon; tests replace it.
+var replaceLinkAgent = linkagent.ReplaceOutdated
+
+// RefreshUVLinks runs after installing a new agentbox binary. A link agent
+// still running an earlier build is stopped, and every running container with
+// the uv shared cache is registered again through the managed-session path, so
+// its endpoint does not stay missing until its next session. Without a daemon,
+// or with one running this build, it does nothing. Failures are warnings.
+func RefreshUVLinks(w io.Writer) {
+	replaced, err := replaceLinkAgent()
+	if err != nil {
+		fmt.Fprintf(w, "agentbox: %s%v\n", linkagent.WarningPrefix, err)
+		return
+	}
+	if !replaced {
+		return
+	}
+	infos, err := listManaged()
+	if err != nil {
+		fmt.Fprintf(w, "agentbox: %scannot list containers: %v\n", linkagent.WarningPrefix, err)
+		return
+	}
+	var state *uvcache.State
+	for _, c := range infos {
+		if c.Labels[uvcache.Label] != "true" || !c.Running() {
+			continue
+		}
+		if state == nil {
+			s := ensureUVCache()
+			state = &s
+		}
+		if !state.Active {
+			// Sessions skip registration without an active cache, too.
+			fmt.Fprintf(w, "agentbox: %s%s\n", uvcache.WarningPrefix, state.Reason)
+			return
+		}
+		// The interpreter install settings come from this process's environment;
+		// the next managed call replaces them without closing the endpoint.
+		if err := ensureUVLinks(c, *state); err != nil {
+			_ = linkagent.Unregister(c.RunRW())
+			fmt.Fprintf(w, "agentbox: %s: %s%v\n", c.Name, linkagent.WarningPrefix, err)
+		}
+	}
+}
+
 // InspectUVLinks diagnoses existing infrastructure without repairing it.
 func InspectUVLinks(c Info, s uvcache.State) ([]string, error) {
 	r, err := linkRegistration(c, s)

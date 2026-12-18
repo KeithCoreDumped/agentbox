@@ -3,6 +3,7 @@
 package linkagent
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,11 +18,17 @@ import (
 func Inspect(r Registration) ([]string, error) {
 	var notes []string
 	a, err := call(controlRequest{Op: "status", RunDir: r.RunDir, Registration: r})
+	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ECONNREFUSED) {
+		return notes, ErrNotRunning
+	}
 	if err != nil {
 		return notes, err
 	}
-	if a.Version != Protocol || a.Build != buildID() {
-		return notes, fmt.Errorf("link agent protocol/build differs; run a managed session to replace it")
+	if outdated(a) {
+		return notes, ErrOutdated
+	}
+	if a.Error == ErrNotRegistered.Error() {
+		return notes, ErrNotRegistered
 	}
 	if a.Error != "" {
 		return notes, fmt.Errorf("%s", a.Error)

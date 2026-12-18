@@ -94,6 +94,30 @@ func stopDaemon() error {
 	}
 	return errors.New("outdated link agent did not stop")
 }
+
+// outdated reports whether a daemon's reply comes from another protocol or build.
+func outdated(a controlResponse) bool { return a.Version != Protocol || a.Build != buildID() }
+
+// ReplaceOutdated stops a running daemon that runs another protocol or build,
+// so the next Ensure starts this executable. It reports whether one was
+// stopped; no daemon or a current one is left alone. The stopped daemon's
+// endpoints close, and callers must register each container again.
+func ReplaceOutdated() (bool, error) {
+	// Most calls find no daemon or a current one; skip the lock for them.
+	if a, e := call(controlRequest{Op: "ping"}); e != nil || !outdated(a) {
+		return false, nil
+	}
+	unlock, e := fslock.Lock(filepath.Join(daemonDir(), "start.lock"))
+	if e != nil {
+		return false, e
+	}
+	defer unlock()
+	if a, e := call(controlRequest{Op: "ping"}); e != nil || !outdated(a) {
+		return false, nil
+	}
+	return true, stopDaemon()
+}
+
 func Ensure(r Registration) error {
 	unlock, e := fslock.Lock(filepath.Join(daemonDir(), "start.lock"))
 	if e != nil {
@@ -101,7 +125,7 @@ func Ensure(r Registration) error {
 	}
 	defer unlock()
 	a, e := call(controlRequest{Op: "ping"})
-	if e == nil && (a.Version != Protocol || a.Build != buildID()) {
+	if e == nil && outdated(a) {
 		if e = stopDaemon(); e != nil {
 			return e
 		}
@@ -408,7 +432,7 @@ func RunDaemon() int {
 				case "status":
 					ep := endpoints[q.RunDir]
 					if ep == nil || !ep.intact() || !sameEndpoint(ep.reg, q.Registration) {
-						a.Error = "container link endpoint is unavailable"
+						a.Error = ErrNotRegistered.Error()
 					}
 				case "register":
 					r := q.Registration

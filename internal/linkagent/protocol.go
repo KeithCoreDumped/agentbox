@@ -3,6 +3,7 @@ package linkagent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,16 @@ const Protocol = 5
 const SocketName = "uv-link.sock"
 const GuestSocket = "/run/agentbox/uv-link.sock"
 const WarningPrefix = "uv-link-unavailable: "
+
+// Inspect reports these states, which the next managed call repairs by
+// starting or replacing the daemon and registering the container.
+var (
+	ErrNotRunning = errors.New("link agent is not running")
+	ErrOutdated   = errors.New("link agent runs another agentbox build or protocol")
+	// ErrNotRegistered is also the daemon's status reply, so its text crosses
+	// the control protocol; keep it stable.
+	ErrNotRegistered = errors.New("container link endpoint is unavailable")
+)
 
 type Mapping struct{ Guest, Host string }
 type IDRange struct{ Start, Count uint64 }
