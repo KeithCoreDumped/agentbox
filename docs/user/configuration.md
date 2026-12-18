@@ -284,11 +284,12 @@ workspace = "a1b2c3"    # 远端 workspace：登记路径或 ID 前缀
 * 容器内 `/etc/ssh/ssh_config.d/agentbox.conf` 列出已授权的名字，可直接 `ssh gpu`、`scp f gpu:`、`rsync -a dir gpu:`。会话开始、`agentbox exec` 与 `grant apply` 时刷新；容器内 `~/.ssh/config` 中的同名设置优先。
 * 远端命令与 sftp 都从远端 workspace 根目录开始，相对路径落在该目录。远端容器停止时自动启动；需要 `upgrade`、迁移或正在维护时拒绝，并提示应由谁处理。
 * 前提：本机能以 `ssh -o BatchMode=yes <host> true` 免交互登录（密钥或 agent），且已接受远端 host key；远端安装 agentbox（默认依次查找非登录 `PATH`、`~/.local/bin/agentbox`、登录与交互 shell 的 `PATH`，找不到时设置 `agentbox`）。两端容器都需要 helper 协议 9，旧容器执行 `agentbox upgrade`。
+* 远端 ssh-proxy 由 sshd 以非登录 shell 启动，启动时会读取远端登录 shell（`$SHELL -lc`，5 秒超时）的 `PATH`，排在 sshd 给出的 `PATH` 之前。查找宿主 uv 等工具时，看到的目录与远端终端会话一致。只写在交互 shell 配置里的目录（如 `~/.bashrc` 中非交互即返回的判断之后）不会被读到，应改写到 `~/.profile` 等登录配置中。
 * 含 `[[ssh]]` 的 workspace 在容器运行期间常驻一个宿主 reaper 与隧道进程。
 
 | 命令 | 作用 |
 |---|---|
-| `agentbox ssh check NAME [PATH]` | 端到端探测：远端 agentbox 路径与版本、远端 workspace 状态，失败时给出修复提示 |
+| `agentbox ssh check NAME [PATH]` | 端到端探测：远端 agentbox 路径与版本、远端 workspace 状态与 grant 校验（含 `uv`、`conda`、`gpu` 的宿主前提），失败时给出修复提示 |
 | `agentbox ssh sessions` | 列出本机的出站与入站桥会话 |
 | `agentbox ssh disconnect NAME\|ID\|--all` | 断开会话，列出被保留的脱离进程 |
 

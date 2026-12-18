@@ -251,3 +251,78 @@ func TestSSHProxySuccess(t *testing.T) {
 		t.Fatalf("old helper: %d %#v %q", code, h, rest)
 	}
 }
+
+// writeTestGrant writes the workspace grant file of root.
+func writeTestGrant(t *testing.T, root, body string) {
+	t.Helper()
+	path := grants.FilePath(root, workspace.DefaultProfile)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The check runs the full grant validation a connection runs, so a host
+// prerequisite (uv = true without a host uv) fails there, not only when
+// the agent connects.
+func TestSSHProxyCheckValidatesHostPrerequisites(t *testing.T) {
+	sshProxyEnv(t)
+	root := manageDir(t)
+	t.Cleanup(grants.SetHostOSForTest("linux"))
+	restoreUV := grants.SetHostUVForTest("")
+	t.Cleanup(func() { restoreUV() })
+	origFind, origLock := sshProxyFind, sshProxyLock
+	t.Cleanup(func() { sshProxyFind, sshProxyLock = origFind, origLock })
+	sshProxyLock = func(string) (func() error, error) { return func() error { return nil }, nil }
+	sshProxyFind = func(string) (*container.Info, error) { return nil, nil }
+	writeTestGrant(t, root, fmt.Sprintf("workspace = %q\nuv = true\n", root))
+	code, h, _, _ := runProxy(t, "--check", root)
+	if code != 95 || h.OK || h.Code != sshbridge.CodeConfig || !strings.Contains(h.Message, "requires uv on the host PATH") || !strings.Contains(h.Message, "grant check") {
+		t.Fatalf("missing uv: %d %#v", code, h)
+	}
+	restoreUV()
+	restoreUV = grants.SetHostUVForTest("/opt/uv/bin/uv")
+	if code, h, _, _ := runProxy(t, "--check", root); code != 0 || !h.OK {
+		t.Fatalf("host uv present: %d %#v", code, h)
+	}
+}
+
+// sshd gives ssh-proxy a non-login PATH; host tools that only the login
+// shell's PATH reaches (uv in ~/.local/bin) must still be found.
+func TestSSHProxyAdoptsLoginPATH(t *testing.T) {
+	sshProxyEnv(t)
+	root := manageDir(t)
+	t.Cleanup(grants.SetHostOSForTest("linux"))
+	loginBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(loginBin, "uv"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "/usr/bin:/bin")
+	origLogin, origFind, origLock := sshProxyLoginPATH, sshProxyFind, sshProxyLock
+	t.Cleanup(func() { sshProxyLoginPATH, sshProxyFind, sshProxyLock = origLogin, origFind, origLock })
+	sshProxyLock = func(string) (func() error, error) { return func() error { return nil }, nil }
+	sshProxyFind = func(string) (*container.Info, error) { return nil, nil }
+	writeTestGrant(t, root, fmt.Sprintf("workspace = %q\nuv = true\n", root))
+	sshProxyLoginPATH = func() string { return "" }
+	if code, h, _, _ := runProxy(t, "--check", root); code != 95 || !strings.Contains(h.Message, "requires uv on the host PATH") {
+		t.Fatalf("non-login PATH only: %d %#v", code, h)
+	}
+	sshProxyLoginPATH = func() string { return loginBin + ":/usr/bin" }
+	if code, h, _, _ := runProxy(t, "--check", root); code != 0 || !h.OK {
+		t.Fatalf("login PATH: %d %#v", code, h)
+	}
+	if got, want := os.Getenv("PATH"), loginBin+":/usr/bin:/bin"; got != want {
+		t.Fatalf("PATH = %q, want %q", got, want)
+	}
+	// The connecting path adopts it before waking the workspace too.
+	t.Setenv("PATH", "/usr/bin:/bin")
+	sshProxyLock = func(string) (func() error, error) { return nil, container.ErrMaintenance }
+	if code, h, _, _ := runProxy(t, root); code != 92 || h.Code != sshbridge.CodeMaintenance {
+		t.Fatalf("connect: %d %#v", code, h)
+	}
+	if got := os.Getenv("PATH"); !strings.HasPrefix(got, loginBin+":") {
+		t.Fatalf("connect PATH = %q", got)
+	}
+}
