@@ -360,6 +360,50 @@ func TestDoctorShimDirMissing(t *testing.T) {
 	}
 }
 
+// A quoted ~ stays literal in PATH and is not expanded by lookups.
+func TestDoctorShimDirLiteralTilde(t *testing.T) {
+	setupDoctor(t, "2.0.5", "2.0.5", false)
+	dirs := filepath.SplitList(os.Getenv("PATH"))
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(home, paths.ShimDir())
+	if err != nil || strings.HasPrefix(rel, "..") {
+		t.Fatalf("shim dir %s not under HOME %s", paths.ShimDir(), home)
+	}
+	literal := "~/" + rel
+	t.Setenv("PATH", strings.Join([]string{literal, dirs[len(dirs)-1]}, string(os.PathListSeparator)))
+
+	var out bytes.Buffer
+	if code := Run([]string{"doctor"}, &out, &out); code != 1 {
+		t.Fatalf("doctor exit = %d, want 1:\n%s", code, out.String())
+	}
+	got := out.String()
+	for _, want := range []string{
+		"[fail] PATH contains the literal entry " + literal + ", usually because quotes stopped ~ expansion",
+		"`export PATH=\"$HOME/" + rel + ":$PATH\"`",
+		"unquoted `PATH=" + literal + ":$PATH`",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "not on PATH") || strings.Contains(got, "on PATH at position") {
+		t.Fatalf("literal ~ entry reported as generic or OK:\n%s", got)
+	}
+
+	// A ~ entry that is not the shim dir is not ours: only the generic failure.
+	t.Setenv("PATH", strings.Join([]string{"~/bin", dirs[len(dirs)-1]}, string(os.PathListSeparator)))
+	out.Reset()
+	if code := Run([]string{"doctor"}, &out, &out); code != 1 {
+		t.Fatalf("doctor exit = %d, want 1:\n%s", code, out.String())
+	}
+	if got = out.String(); !strings.Contains(got, "not on PATH") || strings.Contains(got, "~/bin") || strings.Contains(got, "literal entry") {
+		t.Fatalf("unrelated ~ entry reported:\n%s", got)
+	}
+}
+
 func TestDoctorImageVersionsDoNotConstrainHost(t *testing.T) {
 	setupDoctor(t, "2.0.5 (Claude Code)", "9.9.9 (Claude Code)", false)
 	var out bytes.Buffer

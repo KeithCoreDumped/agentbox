@@ -86,7 +86,7 @@
 
 doctor 不为确认状态而等待、重试或启停任何进程。检查范围：
 
-* 全局：`config check` 的全部项目、Docker 可用、镜像存在且 helper 协议与 CLI 一致（读 label，不启动容器）、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身；
+* 全局：`config check` 的全部项目、Docker 可用、镜像存在且 helper 协议与 CLI 一致（读 label，不启动容器）、shim 目录在 PATH 中且靠前（PATH 中是未展开的字面 `~/…` shim 目录时单独报 fail 并给出改法：多数程序查找 PATH 时不展开 `~`）、宿主 CLI 可解析且不是自身；
 * 各 CLI 的凭据来源与宿主配置：Claude 凭据变量是否存在、Claude settings 与 `statusLine` 可解析并列出被丢弃的键；Codex 凭据来源（`host` 来源为 warning，见 [agent 配置](agent-config.md#71-凭据来源)第 7.1 节）；Grok 凭据变量与宿主 config；Agy 安装、工具层、认证来源与凭证条目是否存在（只做存在性探测，不读取值，不触发钥匙串弹框）；
 * 会话输入：`[[session.files]]` 的必需文件存在且可读，因指向 loopback 而不会转发的代理变量（只列变量名）；
 * 每个已登记 workspace：与 status 相同的评估、grant 检查（见 [grant](grants.md#7-doctor-检查)第 7 节）、工具层来源与影子安装、包管理器配置来源、HOME 卷标签与布局、`stale-hostname`、孤立 HOME；

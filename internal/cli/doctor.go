@@ -245,7 +245,11 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	pathEnv := os.Getenv("PATH")
 	shimIdx := dirIndex(pathEnv, paths.ShimDir())
 	if shimIdx < 0 {
-		d.fail("shim dir %s is not on PATH; add it early in your login-shell PATH", paths.ShimDir())
+		if entry, fix := literalTildeShim(pathEnv); entry != "" {
+			d.fail("PATH contains the literal entry %s, usually because quotes stopped ~ expansion; most programs do not expand ~ in PATH, so the shim is not used. Use `export PATH=\"%s:$PATH\"` or unquoted `PATH=%s:$PATH`", printable(entry), fix[0], fix[1])
+		} else {
+			d.fail("shim dir %s is not on PATH; add it early in your login-shell PATH", paths.ShimDir())
+		}
 	} else {
 		d.ok("shim dir %s on PATH at position %d", paths.ShimDir(), shimIdx)
 	}
@@ -1119,6 +1123,33 @@ func parseGlibc(s string) (major, minor int, ok bool) {
 
 // dirIndex returns the position of dir in a PATH-style list, comparing
 // canonical spellings so symlinked aliases match; -1 when absent.
+// literalTildeShim finds a PATH entry `~` or `~/...` that names the shim dir
+// once ~ is HOME. Shells expand ~ only unquoted and PATH lookup does not, so
+// the entry is never used. It returns the entry and the fixes for a quoted
+// ($HOME) and an unquoted (~) assignment. Other ~ entries are not ours.
+func literalTildeShim(pathEnv string) (string, [2]string) {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "", [2]string{}
+	}
+	shim := paths.ShimDir()
+	canon := paths.CanonicalDir(shim)
+	for _, entry := range filepath.SplitList(pathEnv) {
+		if entry != "~" && !strings.HasPrefix(entry, "~/") {
+			continue
+		}
+		if paths.CanonicalDir(filepath.Join(home, entry[1:])) != canon {
+			continue
+		}
+		fix := [2]string{shim, shim}
+		if rel, err := filepath.Rel(home, shim); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+			fix = [2]string{"$HOME/" + rel, "~/" + rel}
+		}
+		return entry, fix
+	}
+	return "", [2]string{}
+}
+
 func dirIndex(pathEnv, dir string) int {
 	canon := paths.CanonicalDir(dir)
 	for i, entry := range filepath.SplitList(pathEnv) {
