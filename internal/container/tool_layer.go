@@ -73,7 +73,7 @@ func shadowTool(p string) string {
 }
 
 // ToolShadowWarnings checks standard unmanaged installation destinations.
-// Doctor reports them as errors; they never prevent a managed session. A
+// Doctor reports them as warnings; they never prevent a managed session. A
 // container-installed uv or gh is expected while the host has none (agents
 // install what they need) and becomes a shadow once the host provides it.
 func ToolShadowWarnings(c Info) ([]string, error) {

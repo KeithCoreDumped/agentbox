@@ -78,7 +78,13 @@
 
 三者都基于统一评估（[升级与迁移](upgrade-and-migration.md#4-统一评估)第 4 节），只读：不启动容器、不拉取镜像、不写状态。每个待处理项只指向一个命令。`list` 每个 workspace 一行，NOTE 汇总镜像、grant 与 HOME 的待处理项；改 `permission` 不会成为待处理项。
 
-`doctor` 输出按节分组，节内为 `[ok]` / `[warn]` / `[fail]` 行，末尾给出计数。检查范围：
+`doctor` 输出按节分组，节内为 `[ok]` / `[warn]` / `[fail]` / `[info]` 行，末尾给出计数（`[info]` 不计数）。级别按影响划分：
+
+* `fail`：阻断正常使用（无法启动 managed 会话，或某项功能不可用），且不会自行恢复；只有 `fail` 使退出码非零；
+* `warn`：功能降级或需要用户处理，但不阻断；
+* `info`：下一次 managed 会话或 `exec` 会自动修复的暂时状态、可选项，或纯说明。
+
+doctor 不为确认状态而等待、重试或启停任何进程。检查范围：
 
 * 全局：`config check` 的全部项目、Docker 可用、镜像存在且 helper 协议与 CLI 一致（读 label，不启动容器）、shim 目录在 PATH 中且靠前、宿主 CLI 可解析且不是自身；
 * 各 CLI 的凭据来源与宿主配置：Claude 凭据变量是否存在、Claude settings 与 `statusLine` 可解析并列出被丢弃的键；Codex 凭据来源（`host` 来源为 warning，见 [agent 配置](agent-config.md#71-凭据来源)第 7.1 节）；Grok 凭据变量与宿主 config；Agy 安装、工具层、认证来源与凭证条目是否存在（只做存在性探测，不读取值，不触发钥匙串弹框）；

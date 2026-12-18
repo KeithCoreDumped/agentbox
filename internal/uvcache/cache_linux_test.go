@@ -363,6 +363,10 @@ func TestEnsureLifecycle(t *testing.T) {
 	}
 	mounted = false
 	live = false
+	// Only the view is gone: the next Ensure remounts it.
+	if status := Status(); status.Active || !status.Remount {
+		t.Fatalf("inactive view not remountable: %+v", status)
+	}
 	runCommand = func(string, ...string) error { return errors.New("fixture mount failure") }
 	if s = Ensure(); s.Active || !strings.Contains(s.Reason, "mount failed") {
 		t.Fatalf("%+v", s)
@@ -370,6 +374,9 @@ func TestEnsureLifecycle(t *testing.T) {
 	lookPath = func(string) (string, error) { return "", os.ErrNotExist }
 	if s = Ensure(); s.Active || !strings.Contains(s.Reason, "fuse-overlayfs unavailable") {
 		t.Fatalf("%+v", s)
+	}
+	if status := Status(); status.Active || status.Remount {
+		t.Fatalf("missing dependency reported as remountable: %+v", status)
 	}
 	rootless = func() (bool, error) { return false, nil }
 	if s = Ensure(); s.Active || !strings.Contains(s.Reason, "rootless") {

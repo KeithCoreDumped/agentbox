@@ -6,7 +6,7 @@ Linux managed 调用会刷新宿主 uv/pip 的镜像源配置，生成的文件�
 
 * 含凭据的 uv/pip URL 会被省略，由 doctor 报告。
 * 宿主目录类设置（uv `cache-dir`、`python-install-dir`、`tool-dir`、`tool-bin-dir`）与本地路径 `find-links` 不写入，doctor 只列键名。
-* 宿主配置文件无法解析时保留上一次生成的文件并警告，doctor 报错。
+* 宿主配置文件无法解析时保留上一次生成的文件并警告，doctor 报警告。
 * 不转发宿主代理设置。
 * macOS 不注入这些宿主配置。
 
@@ -22,7 +22,7 @@ Linux managed 调用会刷新宿主 uv/pip 的镜像源配置，生成的文件�
 
 * 宿主缓存只读复用，新内容写入同一用户跨 workspace 共享的私有层；容器缓存路径固定为 `/opt/agentbox/cache/uv/merged`。
 * 宿主缓存更新可直接可见，失效挂载在下一次 managed 调用恢复。
-* 不可用时会话记录 `uv-cache-unavailable`，doctor 报错，uv 访问缓存失败。
+* 不可用时会话记录 `uv-cache-unavailable`，uv 访问缓存失败；doctor 在依赖或宿主缓存不可用时报错，只是视图未挂载或已过期时，容器运行中报警告（新会话或 `agentbox exec` 重新挂载），容器已停止只作提示。
 
 宿主缓存应位于 workspace 之外，也不要通过其他 grant 将原目录暴露为可写。uv 的部分缓存元数据含绝对 archive 路径；若原目录另有可写入口，uv 可能沿该路径操作，联合视图的只读层无法保护这个额外入口。
 

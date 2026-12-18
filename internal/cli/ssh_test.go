@@ -354,7 +354,7 @@ func TestDoctorSSHBridge(t *testing.T) {
 		want  []string
 	}{
 		{9, container.ControlReply{OK: true, Tunnel: "up"}, nil, []string{"bypasses network = \"proxy\"", "ssh bridge up"}},
-		{9, container.ControlReply{OK: true, Tunnel: "down"}, nil, []string{"tunnel down; start a session or agentbox exec to recover"}},
+		{9, container.ControlReply{OK: true, Tunnel: "down"}, nil, []string{"[info] ws: ssh bridge tunnel down; start a session or agentbox exec to recover"}},
 		{9, container.ControlReply{}, container.ErrReaperUnavailable, []string{"tunnel down"}},
 		{9, container.ControlReply{}, container.ErrReaperTooOld, []string{"reaper predates the ssh bridge"}},
 		{8, container.ControlReply{}, nil, []string{"helper protocol 8 predates the ssh bridge; run agentbox upgrade"}},

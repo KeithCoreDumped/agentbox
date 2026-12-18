@@ -72,17 +72,17 @@
 * 在 HOME 下的更新器目标 `~/.local/share/claude`、`~/.codex/packages`、`~/.grok/downloads` 上覆盖只读空目录挂载（不经 grant），容器内 uid 0 写入同样得到 `EROFS`，联网时也无法生成不受管的影子版本。不为此设置 `DISABLE_UPDATES` 等变量；agy 改由会话注入 `AGY_CLI_DISABLE_AUTO_UPDATE=true`（[agent 配置](agent-config.md#91-认证模式)第 9.1 节）。
 * 挂载点的父目录（`~/.codex`、`~/.grok`、`~/.local/share` 等）在创建前以容器用户预先建立，否则 Docker 以 root 创建，CLI 无法写入自己的状态。grant 挂载不得覆盖这些路径（[grant](grants.md#2-挂载规则)第 2 节）。
 * 更新提示：`agentbox-exec` 从执行路径得到宿主版本，与 CLI 自己留在 HOME 中的更新检查缓存比较（codex `~/.codex/version.json`，grok `~/.grok/version.json`；claude 没有可靠缓存，不提示）。只在 stdin 与 stdout 都是终端时向 stderr 输出一行，不联网。宿主上的 `claude update` 等经 host passthrough 执行（[shim 与 routing](shim-and-routing.md#5-host-cli-更新)第 5 节）。
-* 影子安装：doctor 在运行中的容器里检查更新器目标（非空即说明只读挂载缺失）、`~/.local/bin`、`/usr/local` 下的 CLI 入口与 npm 包，以及 uv、uvx、gh 的常见安装位置，报 error，不阻止会话。uv、gh 只在宿主提供该工具时才算影子安装；项目 venv 内的 uv 不检查。
+* 影子安装：doctor 在运行中的容器里检查更新器目标（非空即说明只读挂载缺失）、`~/.local/bin`、`/usr/local` 下的 CLI 入口与 npm 包，以及 uv、uvx、gh 的常见安装位置，报 warning，不阻止会话。uv、gh 只在宿主提供该工具时才算影子安装；项目 venv 内的 uv 不检查。
 
 ## 7. 诊断
 
-doctor 只读，不准备、不下载。对每个工具报告宿主来源与版本或“宿主没有”（info）、已发布版本、工具锁被占用；对每个容器报告最近一次刷新的方式与问题（退回旧版本、不可用、网络失败附代理与镜像指引、退回复制）；用 `debug/elf` 读取宿主 ELF 所需的最高 `GLIBC_x.y` 与镜像 2.41 比较；检查工具层与只读空挂载是否存在（只比较路径与来源，不比较 inode）；以及第 6 节的影子安装。
+doctor 只读，不准备、不下载。对每个工具报告宿主来源与版本或“宿主没有”（info）、已发布版本、工具锁被占用；对每个容器报告最近一次刷新的方式与问题（退回旧版本、不可用、网络失败附代理与镜像指引，退回复制为 info）；用 `debug/elf` 读取宿主 ELF 所需的最高 `GLIBC_x.y` 与镜像 2.41 比较，高于镜像时报 fail；工具层只保留当前与上一个版本，记录的版本目录已被删除时报 info，由下一次 managed 会话刷新记录；检查工具层与只读空挂载是否存在（只比较路径与来源，不比较 inode）；以及第 6 节的影子安装。
 
 ## 8. 包管理器配置（仅 Linux）
 
 * 每次 managed 调用前，宿主读取配置并生成 run 目录只读部分的 `config/{uv.toml,pip.conf,condarc}`，内容不变时不写，写入为临时文件加 rename。容器经镜像软链接 `/etc/uv/uv.toml`、`/etc/pip.conf` 与创建时固定的 `CONDARC` 读取。不在创建时固化：环境变量需要换容器才能改变，单文件 bind mount 绑定 inode，编辑器“写新文件再改名”后容器看不到。
 * macOS 上删除这些生成文件，不注入任何配置。
-* 源无法读取或解析时保留上一次生成的文件（首次则只写 Agentbox 自己的键），会话照常并提示 `package-config-fallback`，doctor 报 error：一次错误的编辑不阻断会话，也不清空配置。
+* 源无法读取或解析时保留上一次生成的文件（首次则只写 Agentbox 自己的键），会话照常并提示 `package-config-fallback`，doctor 报 warning：一次错误的编辑不阻断会话，也不清空配置。
 * 不写入宿主专用的键，doctor 只列键名不列值：uv 的 `cache-dir`、`python-install-dir`、`tool-dir`、`tool-bin-dir`；本地路径的 `find-links`；含凭据的 URL（userinfo、conda `/t/<token>/` 路径段、名字整词匹配密钥的查询参数），uv 中移除整个 `[[index]]` 项。不转发代理设置；宿主进程环境中的 `UV_*` 不自动传入。
 * uv：取第一个存在的系统级配置（`XDG_CONFIG_DIRS` 优先于 `/etc`）与用户级配置，表递归合并，高优先级数组放在前面。它在容器内是系统级配置，容器 HOME 与项目中的配置仍可覆盖。
 * pip：按 XDG global、`/etc/pip.conf`、旧版用户、新版用户、`PIP_CONFIG_FILE` 的顺序合并，只写 index 相关键。pip 缓存不共享：缓存目录不可写时 pip 会整体禁用缓存，没有只读复用模式。
@@ -117,7 +117,7 @@ fuse-overlayfs -o lowerdir=<lower>,upperdir=…,workdir=…,squash_to_uid=<uid>,
 * 容器绑定固定的父目录而非 merged：直接绑定会固定当时的挂载实例，FUSE 进程退出后容器内只剩 `ENOTCONN`。绑定父目录并设 `rslave`，宿主重挂或切换 lower 会传播进运行中的容器；父目录在容器内只读。需要 Docker ≥ 25，宿主父挂载与 rootless daemon 的挂载命名空间支持子挂载传播。
 * 带 label `agentbox.uv=true` 的容器，生成的 uv.toml 总是写入 `cache-dir = "/opt/agentbox/cache/uv/merged"` 与 `link-mode = "hardlink"`（覆盖宿主 `link-mode` 时 doctor 提示），与视图当前是否可用无关；以容器 label 而非当前 grant 文件为准，授权后、换容器前的旧容器不会指向不存在的挂载。
 * 每次 managed 调用与容器启动时在锁内确认视图：依赖（`/dev/fuse`、`fuse-overlayfs`、`fusermount3`）存在，merged 为存活的 FUSE 挂载且 lower 未变则直接使用；否则先懒卸载旧挂载，清除 upper 中的 whiteout 与 opaque 标记，再以脱离会话的进程重新挂载并写 `active.json`；可用后删除其他 lower-id 目录。不依赖 systemd，宿主重启或进程退出后由下一次调用拉起。
-* 不可用时先卸载旧视图，uv 访问缓存直接报错，不改用私有缓存；会话提示 `uv-cache-unavailable`，doctor 报 fail。旧挂载无法失效时拒绝本次调用。
+* 不可用时先卸载旧视图，uv 访问缓存直接报错，不改用私有缓存；会话提示 `uv-cache-unavailable`。旧挂载无法失效时拒绝本次调用。doctor 只读：依赖与宿主缓存可用、只是视图未挂载或已过期时，容器已停止报 info（下次启动时重新挂载），容器运行中报 warning（已打开会话中的 uv 访问缓存失败，直到新会话或 `agentbox exec` 重新挂载）；依赖或宿主缓存不可用时报 fail。
 * upper 在同一用户已授权的 workspace 之间共享，不设上限，用容器内 `uv cache prune/clean` 清理。容器内删除 lower 条目只会在 upper 写 whiteout，由于 upper 跨 workspace 共享，每次挂载前复原，使 lower 重新可见。
 * 未设 `allow_other`，宿主其他用户与容器内非 0 uid 无法访问 merged。lower 应位于 workspace 之外且不另经 grant 可写暴露：uv 元数据含绝对 archive 路径，可沿其他可写入口操作。
 
@@ -128,11 +128,11 @@ fuse-overlayfs -o lowerdir=<lower>,upperdir=…,workdir=…,squash_to_uid=<uid>,
 * **启动器**：镜像内 `agentbox-exec` 按 argv[0] 充当 `uv`、`uvx`，从 `tools.json` 取本次刷新的具体 uv 版本路径执行。Go 不能在 fork 与 exec 之间执行代码，因此启动器 re-exec 出中间进程，在锁定的线程上设置 `no_new_privs`、安装 seccomp 用户态通知过滤器（只拦截本机架构的 `link`/`linkat`，外来架构与 x32 放行），把 listener fd 交回启动器后 exec uv。启动器始终是 uv 的父进程，按 uv 的退出码退出，转发 SIGTERM、SIGHUP 等定向信号，忽略终端已发给整个进程组的 SIGINT、SIGQUIT。
 * **通知处理**：读取 uv 内存中的路径，按 dirfd 与 cwd 解析，目标父目录在容器内解析符号链接（只为功能，不作安全依据），经 `NOTIF_ID_VALID` 确认请求仍有效。源不在 merged 下或目标也在 merged 下时交还内核执行：后者包括 `uvx`、`uv run --with` 在缓存内建立的临时环境，若代办会把与 lower 同 inode 的文件放进 upper，经 merged 写入即修改共享缓存。其余请求发给宿主代办，按其 errno 回复。
 * **嵌套调用**：调用链上已有 listener 时安装返回 `EBUSY`，中间进程发出哨兵探针 `linkat(AT_FDCWD, "", AT_FDCWD, "/__agentbox_uv_listener_probe_v1__", 0)`；外层启动器精确匹配后回复 0，其余任何结果都报错且不执行 uv。空源路径使内核执行时必然 `ENOENT`。探针只确认功能，伪造回复的后果仅限本容器改为复制。
-* **代办**：每用户一个脱离会话的宿主进程，为每个已授权容器监听 run 目录可写部分的 `uv-link.sock`（容器内 `/run/agentbox/uv-link.sock`），以 `SO_PEERCRED` 确认对端为宿主用户，并与启动器交换协议版本；协议或构建身份不同的代办被替换。managed 调用按需启动代办，并按容器 inspect 登记目标范围；容器的 run 目录消失时代办自动注销该容器。代办不信任启动器，校验全部在宿主完成，不复制、不写入缓存。
+* **代办**：每用户一个脱离会话的宿主进程，为每个已授权容器监听 run 目录可写部分的 `uv-link.sock`（容器内 `/run/agentbox/uv-link.sock`），以 `SO_PEERCRED` 确认对端为宿主用户，并与启动器交换协议版本；协议或构建身份不同的代办被替换。managed 调用按需启动代办，并按容器 inspect 登记目标范围；容器的 run 目录消失时代办自动注销该容器。`install.sh` 换入新二进制后运行隐藏命令 `agentbox __link-agent-refresh`：若在运行的代办来自其他构建，停止它，再对每个运行中、带 `agentbox.uv=true` 的容器走与 managed 调用相同的确认视图与登记流程，使新代办立即接管，不必等各容器的下一次会话；没有代办或代办已是当前构建时什么也不做。该步骤尽力而为，失败只打印警告，不影响安装；Python 安装配置取自安装进程的环境，下一次 managed 调用就地更新。代办不信任启动器，校验全部在宿主完成，不复制、不写入缓存。
 * **源校验**：相对 merged 的路径必须形如 `archive-v0/<id>/<rel>`（对 uv 缓存格式的唯一依赖，不符时 `EXDEV`）；按 overlay 语义逐段解析 upper 与 lower（与 whiteout 复原同一判定），以 `openat2(RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS)` 打开普通文件，经 `/proc/self/fd/<fd>` 链接所核实的 inode；lower 文件在容器内只按 other 位生效，须有 other 读位。
 * **目标校验**：范围为 workspace、同路径 rw grant 挂载与该容器的 HOME 卷（宿主前缀为卷 Mountpoint 加子路径）；取最长匹配范围，范围内嵌套的其他挂载排除；在宿主以 `openat2(RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS|RESOLVE_NO_XDEV)` 打开父目录；代办凭据比容器宽，按容器凭据检查父目录可写（属主与属组都映射进容器 user namespace，否则须有 other 写与执行位）。范围外返回 `EXDEV`。
 * **archive 一致性**：uv 在一个 wheel 已链接部分文件后再失败会中止安装。代办在某个 archive 与目标设备的组合首次请求时，在宿主 upper/lower 上遍历该 archive，判断能否整体链接；任一文件不行则从第一个请求起返回失败，uv 把整个 wheel 改为复制。判定按 archive 目录的 dev、inode、mode、mtime 缓存 30 秒，只用于决定能否整体链接，安全检查在每个请求现场执行。
-* **失败分类**：范围外、跨文件系统、权限、archive 不一致与宿主原生 uv 一样退回复制，启动器按类别各提示一次；代办、socket 或 seccomp listener 不可用时 uv 报错而不复制，会话提示 `uv-link-unavailable`，doctor 报 fail。
+* **失败分类**：范围外、跨文件系统、权限、archive 不一致与宿主原生 uv 一样退回复制，启动器按类别各提示一次；代办、socket 或 seccomp listener 不可用时 uv 报错而不复制，会话提示 `uv-link-unavailable`。doctor 对代办未运行、来自其他构建或该容器未登记报 info（下一次 managed 调用启动或替换代办并登记），其余失败报 fail。
 * **日志与诊断**：`<C>/link-agent.log` 超过 4 MiB 轮转保留 `.1`，记录容器名、拒绝目标、类别与 errno。doctor 显示该容器最近五条失败，检查代办登记、socket、容器 listener 与 lower/upper/目标的文件系统；诊断不启动、不修复代办。
 * **限制**：uv 进程树不能经 sudo 提权；uv 退出后脱离进程树的后代调用 `link`/`linkat` 得到 `ENOSYS`；以绝对路径直接执行 uv 绕过启动器，退回复制。设计依赖 uv 逐文件调用 `linkat`、按 wheel 退回复制的行为与 `archive-v0` 布局，宿主升级 uv 后需回归。
 

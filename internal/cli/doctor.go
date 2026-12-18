@@ -29,6 +29,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/grokbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
 	"github.com/KeithCoreDumped/agentbox/internal/hostinput"
+	"github.com/KeithCoreDumped/agentbox/internal/linkagent"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/pkgcfg"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
@@ -231,7 +232,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 	case !present:
 		// Existing containers stay usable; workspaces that need the image
 		// are reported as blocked by the shared assessment below.
-		d.warn("%s not present; run `agentbox pull`, or it is pulled when a container is first created", cfg.Image.Ref())
+		d.info("%s not present; run `agentbox pull`, or it is pulled when a container is first created", cfg.Image.Ref())
 	default:
 		imagePresent = true
 		d.ok("%s present", cfg.Image.Ref())
@@ -340,7 +341,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 			}
 			state, ports := container.ProxyTunnelStatus(c.RunDir())
 			if state == "down" {
-				d.warn("%s: proxy tunnel down for ports %v; start a session or agentbox exec to recover", c.Name, ports)
+				d.info("%s: proxy tunnel down for ports %v; start a session or agentbox exec to recover", c.Name, ports)
 			}
 			proto, _ := container.AppliedProtocol(c)
 			if c.Labels[container.LabelNetwork] == "proxy" {
@@ -363,7 +364,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 // no longer constrain host updates.
 func (d *doctor) hostCLI(name, hostPath string, _ bool, _ string) {
 	if hostPath == "" {
-		d.warn("host %s not found; it is unavailable in managed sessions", name)
+		d.info("host %s not found; it is unavailable in managed sessions", name)
 		return
 	}
 	if runtime.GOOS != "linux" {
@@ -915,7 +916,7 @@ func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool, hostHome 
 		if expected[f.Name()] {
 			continue
 		}
-		d.warn("orphan grant file %s (no matching managed workspace)", filepath.Join(paths.WorkspacesConfigDir(), f.Name()))
+		d.info("orphan grant file %s (no matching managed workspace)", filepath.Join(paths.WorkspacesConfigDir(), f.Name()))
 	}
 }
 
@@ -1174,7 +1175,7 @@ func (d *doctor) toolLayer(cfg config.Config) {
 	for _, c := range infos {
 		if c.Labels[uvcache.Label] == "true" {
 			if uvState == nil {
-				s := uvcache.Status(d.input)
+				s := doctorUVStatus(d.input)
 				uvState = &s
 			}
 			s := *uvState
@@ -1193,18 +1194,23 @@ func (d *doctor) toolLayer(cfg config.Config) {
 					for _, note := range notes {
 						d.warn("%s uv: %s", c.Name, printable(note))
 					}
-					if err != nil {
-						d.fail("%s uv links: %s; run agentbox upgrade if helper is outdated, then retry a managed session; restore seccomp listener support if unavailable", c.Name, printable(err.Error()))
-					} else {
-						d.ok("%s uv: link agent and container listener available", c.Name)
-					}
+					d.uvLinks(c.Name, err)
 				} else {
-					d.warn("%s uv: container stopped; listener availability untested until started", c.Name)
+					d.info("%s uv: container stopped; listener availability untested until started", c.Name)
 				}
 				if s.Reason != "" {
 					d.warn("%s uv: %s", c.Name, s.Reason)
 				}
+			} else if s.Remount && !c.Running() {
+				// Only the view is missing or stale and nothing uses it; the
+				// container's next start or session remounts it.
+				d.info("%s uv: %s; container stopped, its next start remounts the view", c.Name, s.Reason)
+			} else if s.Remount {
+				d.warn("%s uv: %s; uv in already-open sessions fails on its cache until a new session or agentbox exec remounts the view", c.Name, s.Reason)
 			} else {
+				// Without FUSE dependencies or a usable host cache, uv in the
+				// container fails on its cache until fixed (sessions may also be
+				// refused when a stale view cannot be unmounted).
 				d.fail("%s uv: %s; restore FUSE dependencies and host cache, then run a managed session", c.Name, s.Reason)
 			}
 		} else {
@@ -1226,17 +1232,10 @@ func (d *doctor) toolLayer(cfg config.Config) {
 					d.warn("%s %s: %s%s", c.Name, shown, printable(e.Warning), networkHint(e))
 				}
 				if e.Method == "copy" {
-					d.warn("%s %s copied locally because hardlinking was unavailable (filesystem or ownership)", c.Name, shown)
+					d.info("%s %s copied locally because hardlinking was unavailable (filesystem or ownership)", c.Name, shown)
 				}
 				if name != "ccstatusline" {
-					for _, rel := range e.Executables {
-						if !strings.Contains(rel, "..") && !filepath.IsAbs(rel) && !strings.Contains(e.Name, "/") && !strings.Contains(e.Directory, "/") && e.Name != ".." && e.Directory != ".." {
-							p := filepath.Join(paths.ToolsDir(), e.Name, e.Directory, rel)
-							if err := tools.CheckGLIBC(p, tools.ImageGLIBC); err != nil {
-								d.fail("%s %s: %s", c.Name, shown, printable(err.Error()))
-							}
-						}
-					}
+					d.toolGLIBC(c.Name, shown, e)
 				}
 			}
 		}
@@ -1263,8 +1262,9 @@ func (d *doctor) toolLayer(cfg config.Config) {
 			if e != nil {
 				d.warn("%s shadow check: %v", c.Name, e)
 			}
+			// A shadow runs instead of the managed tool but never blocks a session.
 			for _, w := range warnings {
-				d.fail("%s: %s", c.Name, w)
+				d.warn("%s: %s", c.Name, w)
 			}
 			// Report only: image files are never installed into existing containers.
 			missing, e := container.ImageFileWarnings(c)
@@ -1285,10 +1285,10 @@ func (d *doctor) toolLayer(cfg config.Config) {
 	}
 	report := pkgcfg.Inspect(opts)
 	if report.UVLinkModeOverridden {
-		d.warn("uv: host link-mode is overridden with hardlink in shared-cache containers")
+		d.info("uv: host link-mode is overridden with hardlink in shared-cache containers")
 	}
 	for _, e := range report.Errors {
-		d.fail("package configuration: %s; sessions keep the previously generated file until it is fixed", e)
+		d.warn("package configuration: %s; sessions keep the previously generated file until it is fixed", e)
 	}
 	for _, p := range report.UVSources {
 		d.ok("uv configuration source %s", p)
@@ -1306,6 +1306,50 @@ func (d *doctor) toolLayer(cfg config.Config) {
 
 // doctorHostTool finds host tools like the tool layer; tests replace it.
 var doctorHostTool = tools.HostCLI
+
+// uvLinks reports the link agent inspection. A missing, outdated or
+// unregistered agent is repaired by the next managed session. Any other
+// failure persists, and the container's uv launcher refuses to run uv without
+// a reachable link agent and listener (it does not fall back to copying).
+func (d *doctor) uvLinks(name string, err error) {
+	switch {
+	case errors.Is(err, linkagent.ErrNotRunning), errors.Is(err, linkagent.ErrOutdated), errors.Is(err, linkagent.ErrNotRegistered):
+		d.info("%s uv links: %s; the next managed session starts or replaces the link agent and registers this container", name, err)
+	case err != nil:
+		d.fail("%s uv links: %s; run agentbox upgrade if helper is outdated, then retry a managed session; restore seccomp listener support if unavailable", name, printable(err.Error()))
+	default:
+		d.ok("%s uv: link agent and container listener available", name)
+	}
+}
+
+// doctorUVStatus inspects the shared uv cache without mounting; tests replace it.
+var doctorUVStatus = uvcache.Status
+
+// toolGLIBC compares the recorded executables' GLIBC requirement with the
+// image. The tool layer keeps only the current and previous versions, so a
+// record older than that names a removed directory; the next managed session
+// refreshes the record.
+func (d *doctor) toolGLIBC(container, shown string, e tools.Entry) {
+	if strings.Contains(e.Name, "/") || strings.Contains(e.Directory, "/") || e.Name == ".." || e.Directory == ".." {
+		return
+	}
+	for _, rel := range e.Executables {
+		if strings.Contains(rel, "..") || filepath.IsAbs(rel) {
+			continue
+		}
+		p := filepath.Join(paths.ToolsDir(), e.Name, e.Directory, rel)
+		required, err := tools.GLIBCRequirement(p)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			d.info("%s %s: recorded version %s was replaced in the tool layer; refreshed at the next managed session", container, shown, printable(e.Version))
+			return
+		case err != nil:
+			d.warn("%s %s: cannot read GLIBC requirement: %s", container, shown, printable(err.Error()))
+		case required != "" && semver.Compare(required, tools.ImageGLIBC) > 0:
+			d.fail("%s %s: requires GLIBC_%s but the image provides glibc %s", container, shown, printable(required), tools.ImageGLIBC)
+		}
+	}
+}
 
 // hostTools reports each tool's host source and published version without
 // preparing or downloading anything. A tool the host lacks is optional and
@@ -1447,7 +1491,7 @@ func (d *doctor) sshBridge(c container.Info, proto int) {
 	case errors.Is(err, container.ErrReaperTooOld):
 		d.warn("%s: the reaper predates the ssh bridge; stop the container and start a session to restart it", c.Name)
 	case err != nil || st.Tunnel != "up":
-		d.warn("%s: ssh bridge tunnel down; start a session or agentbox exec to recover", c.Name)
+		d.info("%s: ssh bridge tunnel down; start a session or agentbox exec to recover", c.Name)
 	default:
 		d.ok("%s: ssh bridge up (%d session(s))", c.Name, len(st.Sessions))
 	}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -313,13 +314,13 @@ func TestDoctorProbesLoopbackProxy(t *testing.T) {
 func TestDoctorImageMissingHintsPull(t *testing.T) {
 	setupDoctor(t, "2.0.5", "", true)
 
-	// Without workspaces that need it, a missing image is a warning.
+	// Without workspaces that need it, a missing image is informational.
 	var out, errb bytes.Buffer
 	code := Run([]string{"doctor"}, &out, &errb)
 	if code != 0 {
 		t.Fatalf("doctor exit = %d, want 0:\n%s", code, out.String())
 	}
-	if !strings.Contains(out.String(), "not present; run `agentbox pull`, or it is pulled when a container is first created") || strings.Contains(out.String(), "image pull") {
+	if !regexp.MustCompile(`\[info\] \S+ not present; run `+"`agentbox pull`"+`, or it is pulled when a container is first created`).MatchString(out.String()) || strings.Contains(out.String(), "image pull") {
 		t.Fatalf("want auto-pull note:\n%s", out.String())
 	}
 
@@ -975,10 +976,10 @@ func TestDoctorOrphanGrantFile(t *testing.T) {
 
 	var out bytes.Buffer
 	if code := Run([]string{"doctor"}, &out, &out); code != 0 {
-		t.Fatalf("orphan is a warning, exit = %d:\n%s", code, out.String())
+		t.Fatalf("orphan is informational, exit = %d:\n%s", code, out.String())
 	}
-	if !strings.Contains(out.String(), "orphan grant file") {
-		t.Fatalf("want orphan warning:\n%s", out.String())
+	if !strings.Contains(out.String(), "[info] orphan grant file") {
+		t.Fatalf("want orphan note:\n%s", out.String())
 	}
 }
 

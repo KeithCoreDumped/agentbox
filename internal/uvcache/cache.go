@@ -27,11 +27,14 @@ type State struct {
 	Active bool `json:"active"`
 	// MountRetained means an unavailable view could not be safely invalidated.
 	// Callers must refuse a new managed invocation rather than use that view.
-	MountRetained bool   `json:"mount_retained,omitempty"`
-	Lower         string `json:"lower"`
-	LowerID       string `json:"lower_id"`
-	UpperBytes    int64  `json:"upper_bytes"`
-	Reason        string `json:"reason,omitempty"`
+	MountRetained bool `json:"mount_retained,omitempty"`
+	// Remount, set only by Status, means the dependencies and lower are usable
+	// and only the view is missing or stale: the next Ensure mounts it.
+	Remount    bool   `json:"-"`
+	Lower      string `json:"lower"`
+	LowerID    string `json:"lower_id"`
+	UpperBytes int64  `json:"upper_bytes"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 func MountSpec() string {

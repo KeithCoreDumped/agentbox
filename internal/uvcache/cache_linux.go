@@ -179,6 +179,7 @@ func Status(readers ...*hostinput.Reader) State {
 	if err = prerequisites(); err != nil {
 		return unavailable(s, err)
 	}
+	s.Remount = true
 	old, err := readActive()
 	if err != nil {
 		return unavailable(s, fmt.Errorf("no active mount metadata; run a managed session to prepare the cache"))
@@ -187,6 +188,7 @@ func Status(readers ...*hostinput.Reader) State {
 	if !live || old.LowerID != s.LowerID || old.Lower != s.Lower {
 		return unavailable(s, fmt.Errorf("mount inactive or host cache changed; run a managed session to remount"))
 	}
+	s.Remount = false
 	s.Active = true
 	err = filepath.WalkDir(filepath.Join(paths.UVCacheDir(), s.LowerID, "upper"), func(p string, d fs.DirEntry, e error) error {
 		if e != nil {
