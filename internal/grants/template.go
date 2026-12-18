@@ -74,6 +74,17 @@ workspace = %q
 `
 	}
 	s += `
+# SSH bridge into an agentbox workspace on another host; inside the
+# container run ssh <name>. Re-read on every connection, no grant apply.
+# host is an alias or hostname from the host ~/.ssh/config; workspace is
+# the remote registered path or ID prefix.
+# [[ssh]]
+# name = "gpu"
+# host = "gpu-host"
+# workspace = "a1b2c3"
+# agentbox = "/opt/bin/agentbox"  # optional; found automatically by default
+`
+	s += `
 # Session list changes take effect on the next exec.
 # [session]
 # env = ["!HF_*"]

@@ -370,8 +370,18 @@ func Template() (string, error) {
 # [routing.host_commands]
 # claude = ["!mcp"]
 #
+# Managed image; the default is the one this CLI was released with.
+# Move workspaces to a changed image with agentbox upgrade --all.
 # [image]
 # tag = "ghcr.io/keithcoredumped/agentbox-base:YOUR_TAG"
+# digest = "sha256:..."
+#
+# Download mirrors for the tool layer: github, claude, npm.
+# HTTP(S) base URLs without credentials, query or fragment.
+# [tools.mirrors]
+# github = "https://mirror.example/github"
+# npm = "https://mirror.example/npm"
+#
 # [logging]
 # sensitive = true
 #
@@ -389,7 +399,9 @@ func Template() (string, error) {
 # inject = "cdi"
 #
 # Optional network proxy for workspaces with network = "proxy".
-# Apply proxy changes with agentbox config apply.
+# Apply proxy changes with agentbox config apply. Other modes
+# ([proxy.standalone]), subnets and the image override are described in
+# the user configuration documentation.
 # [proxy]
 # mode = "host"
 # final = "proxy"

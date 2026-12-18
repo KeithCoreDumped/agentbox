@@ -52,3 +52,23 @@ func TestTemplateAndUnknownKey(t *testing.T) {
 		t.Fatalf("overwritten: %q, %v", data, err)
 	}
 }
+
+// The commented [[ssh]] example is a valid grant once uncommented.
+func TestTemplateSSHExample(t *testing.T) {
+	root := t.TempDir()
+	tmpl := Template(root, "linux")
+	start := strings.Index(tmpl, "# [[ssh]]\n")
+	if start < 0 {
+		t.Fatal("template lacks the [[ssh]] example")
+	}
+	block, _, _ := strings.Cut(tmpl[start:], "\n\n")
+	var body strings.Builder
+	body.WriteString("workspace = \"" + root + "\"\n")
+	for _, line := range strings.Split(block, "\n") {
+		body.WriteString(strings.TrimPrefix(line, "# ") + "\n")
+	}
+	g, err := Parse([]byte(body.String()), root)
+	if err != nil || len(g.SSH) != 1 {
+		t.Fatalf("ssh example: %#v, %v\n%s", g.SSH, err, body.String())
+	}
+}

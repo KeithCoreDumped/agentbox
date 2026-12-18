@@ -16,6 +16,20 @@ agentbox config apply    # 应用代理配置变更，见下文
 
 GPU 注入方式 `[gpu] inject`（`"toolkit"` 或 `"cdi"`）也在全局配置中设置，见 [GPU](gpu.md#注入方式全局配置-gpu-inject)。
 
+### managed 镜像 `[image]`
+
+发布版 CLI 默认使用与其版本对应的 base 镜像（见 [安装](install.md#版本号与环境)），一般无需设置。需要改用镜像站、私有仓库副本或自建镜像时：
+
+```toml
+[image]
+tag = "registry.example/agentbox-base:e2-r5"
+digest = "sha256:..."   # 可选：固定到不可变 digest
+```
+
+* 设置 `digest` 后按 digest 引用镜像，`tag` 只提供仓库名；`digest` 也可写成完整的 `仓库@sha256:...`。
+* 该镜像用于 `agentbox pull`、新建容器、`reset` 与 `upgrade`。修改后 `config edit` 会提示运行 `agentbox upgrade --all`，把已有 workspace 换到新镜像。
+* 版本按镜像的 epoch/revision label 判断，与 tag 名无关；自建镜像缺少这些 label 时视为 unversioned，没有对应的环境 manifest，升级行为见 [使用](usage.md#升级)。
+
 ## 会话列表
 
 环境变量、CLI 配置投影键和宿主命令从内置默认值开始。普通条目追加，`!` 开头的条目拒绝。在全局 `config.toml` 中可写：

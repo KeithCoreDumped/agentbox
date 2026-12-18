@@ -43,6 +43,9 @@ func TestTemplateRoundTrip(t *testing.T) {
 	if !cfg.EnvRules().Allows("HF_TOKEN") || cfg.EnvRules().Allows("CLAUDE_CODE_ENTRYPOINT") {
 		t.Fatalf("template env examples were not applied: %+v", cfg.EnvRules())
 	}
+	if cfg.Tools.Mirrors["github"] == "" || cfg.Tools.Mirrors["npm"] == "" {
+		t.Fatalf("template mirror examples were not applied: %+v", cfg.Tools.Mirrors)
+	}
 }
 
 func isolatedConfig(t *testing.T) string {

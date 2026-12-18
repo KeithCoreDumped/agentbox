@@ -3,7 +3,11 @@
 ## 先看什么
 
 1. `agentbox status [PATH]`：可用性、待处理项和下一步命令；`--details` 展开版本、挂载、HOME、GPU、CUDA Toolkit 等。
-2. `agentbox doctor`：只读检查全局环境和全部 managed workspace，诊断过程不启动容器。CLI 更新后建议手动运行一次。
+2. `agentbox doctor`：只读检查全局环境和全部 managed workspace，诊断过程不启动容器。CLI 更新后建议手动运行一次。每项结果分为四级，只有出现 `fail` 时退出码为 1：
+   * `fail`：已阻断使用，且不会自行恢复，须按提示处理。
+   * `warn`：功能降级或需要处理，但当前仍可使用。
+   * `info`：下一次 managed 会话或 `agentbox exec` 会自动修复的状态（如容器已停止、隧道未运行），或可选、仅供参考的信息。
+   * `ok`：检查通过。
 3. `agentbox logs --last`：最近一次调用；`agentbox logs <exec-id>` 查看详情；`agentbox logs -f` 跟随 GUI 等后台调用；`agentbox logs --proxy` 查看代理日志。
 
 ## 退出码
