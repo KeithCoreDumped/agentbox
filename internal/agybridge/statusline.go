@@ -20,11 +20,24 @@ func PlanStatusLine(projection map[string]any, home string) StatusLine {
 		return StatusLine{}
 	}
 	words, parsed := shellWords(command)
-	if parsed && len(words) >= 2 && filepath.Base(words[0]) == "node" &&
-		home != "" && filepath.Clean(words[1]) == filepath.Join(home, auxfiles.PowerlineScript) {
-		quoted := []string{"node"}
-		for _, word := range words[1:] {
-			quoted = append(quoted, "'"+strings.ReplaceAll(word, "'", "'\"'\"'")+"'")
+	var args []string
+	matched := true
+	switch {
+	case !parsed || home == "":
+		matched = false
+	case len(words) >= 2 && filepath.Base(words[0]) == "node" &&
+		filepath.Clean(words[1]) == filepath.Join(home, auxfiles.PowerlineScript):
+		args = words[2:]
+	case len(words) >= 1 && filepath.Clean(words[0]) == filepath.Join(home, auxfiles.PowerlineLauncher):
+		// agy-powerline 3.x launcher; it only picks a Node and execs the script.
+		args = words[1:]
+	default:
+		matched = false
+	}
+	if matched {
+		quoted := []string{"node", shellQuote(filepath.Join(home, auxfiles.PowerlineScript))}
+		for _, word := range args {
+			quoted = append(quoted, shellQuote(word))
 		}
 		return StatusLine{command: strings.Join(quoted, " ")}
 	}
@@ -51,6 +64,10 @@ func (s StatusLine) Apply(projection map[string]any, scriptReady bool) (descript
 		return "host has no statusLine setting", ""
 	}
 	return "statusLine will be projected unchanged", ""
+}
+
+func shellQuote(word string) string {
+	return "'" + strings.ReplaceAll(word, "'", "'\"'\"'") + "'"
 }
 
 // shellWords accepts shell quoting without escapes, substitutions or operators.

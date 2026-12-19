@@ -3,6 +3,11 @@ package auxfiles
 // PowerlineScript is relative to both the host and guest homes.
 const PowerlineScript = ".agy-powerline/statusline.js"
 
+// PowerlineLauncher is the host-only sh launcher agy-powerline 3.x writes on
+// macOS and Linux. It is not delivered: the statusLine is rewritten to run
+// PowerlineScript with the container's node instead.
+const PowerlineLauncher = ".agy-powerline/statusline.sh"
+
 type BuiltinFile struct {
 	Integration string
 	CLI         string // empty applies to all managed sessions

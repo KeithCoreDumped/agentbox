@@ -194,12 +194,12 @@ OAuth 结构校验：顶层为对象，`token.access_token` 与 `token.refresh_t
 
 ### 9.3 statusLine 与 agy-powerline
 
-agy-powerline 安装器把单文件脚本与配置放在 `~/.agy-powerline/`，并把宿主 `statusLine.command` 写成 `'<node 绝对路径>' '<HOME>/.agy-powerline/statusline.js'`。脚本只从自身目录读取配置，仅在自身目录等于默认位置时运行 `exec` 部件，并向同目录写缓存与日志。因此它不能放进工具层（共享只读目录会让配置读不到、`exec` 被屏蔽、缓存不可写），而是按第 3 节以内置条目复制到容器 HOME 的同一相对路径；容器 HOME 与宿主路径相同，脚本路径不变。
+agy-powerline 安装器把单文件脚本与配置放在 `~/.agy-powerline/`，并把宿主 `statusLine.command` 写成 `'<node 绝对路径>' '<HOME>/.agy-powerline/statusline.js'`（3.0 之前），或在 macOS 与 Linux 上写成 `'<HOME>/.agy-powerline/statusline.sh'`（3.0 起）。`statusline.sh` 是宿主专用的启动脚本，内含宿主 Node 路径，找不到时退回 `PATH` 中的 `node` 再执行同目录的 `statusline.js`，不投递到容器。两种形式后面都可以跟渲染参数（如 `--theme`）。脚本只从自身目录读取配置，仅在自身目录等于默认位置时运行 `exec` 部件，并向同目录写缓存与日志。因此它不能放进工具层（共享只读目录会让配置读不到、`exec` 被屏蔽、缓存不可写），而是按第 3 节以内置条目复制到容器 HOME 的同一相对路径；容器 HOME 与宿主路径相同，脚本路径不变。
 
 `statusLine` 为对象且 `command` 为字符串时：
 
 1. 以受限 shell 规则切词：只接受空格与制表符分隔、单引号，以及不含 `$`、反引号、`\` 的双引号；未加引号的换行（命令分隔）、shell 元字符、`~` 或引号不闭合视为不可解析。
-2. 可解析、至少两个词、首词 basename 为 `node`、第二个词清理后恰为 `<宿主 HOME>/.agy-powerline/statusline.js` 时为 agy-powerline 形式：本次脚本已进入快照且容器 helper 协议一致时，首词改为容器 PATH 上的 `node`，其余词逐个单引号转义后拼接；否则丢弃 `statusLine`。改写结果不依赖 shell 展开。
+2. 可解析且属于以下任一形式时为 agy-powerline 形式：首词 basename 为 `node`、第二个词清理后恰为 `<宿主 HOME>/.agy-powerline/statusline.js`；或首词清理后恰为 `<宿主 HOME>/.agy-powerline/statusline.sh`。本次脚本已进入快照且容器 helper 协议一致时，改写为容器 PATH 上的 `node` 加上单引号转义的 `<HOME>/.agy-powerline/statusline.js`，再把脚本或启动脚本之后的各词逐个单引号转义后拼接；否则丢弃 `statusLine`。改写结果不依赖 shell 展开。
 3. 其他命令按首个 token 是否含 `/`、`~`、`$` 决定丢弃或原样投影。
 
 只改写 `command`，其他字段原样保留；其他形状原样投影，由 `agy` 自行校验。判定在投影阶段做，改写在附属文件快照之后、写出 `--settings` 之前完成。丢弃记 `statusline-dropped`，不记录命令值。调用者自带 `--settings` 时 agy-powerline 文件仍照常投递。自定义 `AGY_POWERLINE_HOME` 安装位置不支持，`doctor` 告警。

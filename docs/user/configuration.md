@@ -126,7 +126,7 @@ npm = "https://mirror.example/npm"
 ### 配置投影、路由与审批
 
 * **配置投影 `[session.agy_settings]`**：从宿主 `~/.gemini/antigravity-cli/settings.json` 按白名单投影顶层键，默认 `keys = ["model", "statusLine"]`。`modelProvider`、`toolPermission`、`permissions`、`sandbox`、`hooks`、`mcp`、`plugins` 等保留键不可列入白名单。调用者自带 `--settings` 时 Agentbox 整份让位（不写入宿主投影、审批默认与 `api-key` 模式的 `modelProvider`），并记录提示 `agy-settings-skipped`。
-* **agy-powerline**：在宿主用安装器安装到默认位置 `~/.agy-powerline/`。宿主 `statusLine.command` 指向该脚本时，Agentbox 改用容器 PATH 上的 Node。下次 `agy` exec 会同步宿主配置，容器中的编辑、缓存和日志留在容器内。自定义 `AGY_POWERLINE_HOME` 安装路径不受支持。无法投递脚本或首词引用其他宿主路径时，Agentbox 丢弃该设置并记录 `statusline-dropped`。调用者自带 `--settings` 时仍照常复制文件。
+* **agy-powerline**：在宿主用安装器安装到默认位置 `~/.agy-powerline/`。宿主 `statusLine.command` 指向该脚本，或指向 agy-powerline 3.x 在 macOS 与 Linux 上写入的启动脚本 `statusline.sh` 时，Agentbox 改用容器 PATH 上的 Node 运行 `statusline.js`，命令后的渲染参数（如 `--theme`）保留。下次 `agy` exec 会同步宿主配置，容器中的编辑、缓存和日志留在容器内。自定义 `AGY_POWERLINE_HOME` 安装路径不受支持。无法投递脚本或首词引用其他宿主路径时，Agentbox 丢弃该设置并记录 `statusline-dropped`。调用者自带 `--settings` 时仍照常复制文件。
 * **宿主白名单 `routing.host_commands.agy`**：默认在宿主直接执行 `update`、`install`、`changelog`、`help`、`--help`、`-h`、`--version`。
 * **审批默认**：在 workspace 文件（`agentbox grant edit .`）所有表之前设置顶层 `permission`：
   * `permission = "full"`（默认）：写入 `toolPermission = "always-proceed"`；
