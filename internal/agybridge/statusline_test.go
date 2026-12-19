@@ -8,6 +8,7 @@ import (
 func TestStatusLine(t *testing.T) {
 	const home = "/home/alice"
 	const script = home + "/.agy-powerline/statusline.js"
+	const launcher = home + "/.agy-powerline/statusline.sh"
 	for _, tc := range []struct {
 		name, command, want string
 		ready, dropped      bool
@@ -15,6 +16,13 @@ func TestStatusLine(t *testing.T) {
 		{name: "installer", command: "'/host/bin/node' '" + script + "'", want: "node '" + script + "'", ready: true},
 		{name: "unquoted", command: "/host/bin/node " + script, want: "node '" + script + "'", ready: true},
 		{name: "quoted arguments", command: "node " + script + ` "two words" "" "O'Reilly" ';' '$HOME'`, want: "node '" + script + `' 'two words' '' 'O'"'"'Reilly' ';' '$HOME'`, ready: true},
+		{name: "launcher", command: "'" + launcher + "'", want: "node '" + script + "'", ready: true},
+		{name: "launcher unquoted", command: launcher, want: "node '" + script + "'", ready: true},
+		{name: "launcher render flags", command: "'" + launcher + "' --theme light-paper --layout=compact", want: "node '" + script + "' '--theme' 'light-paper' '--layout=compact'", ready: true},
+		{name: "launcher missing snapshot", command: "'" + launcher + "'", dropped: true},
+		{name: "launcher outside home", command: "'/other/.agy-powerline/statusline.sh'", dropped: true},
+		{name: "launcher shell operator", command: "'" + launcher + "'; hostname", dropped: true},
+		{name: "launcher environment expansion", command: `"$HOME/.agy-powerline/statusline.sh"`, dropped: true},
 		{name: "wrong executable", command: "/host/bin/nodejs " + script, dropped: true},
 		{name: "outside home", command: "/host/bin/node /other/.agy-powerline/statusline.js", dropped: true},
 		{name: "home expansion", command: "/host/bin/node ~/" + ".agy-powerline/statusline.js", dropped: true},
