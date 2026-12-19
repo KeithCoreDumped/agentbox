@@ -4,6 +4,12 @@
 
 记录从下列版本开始，此前的版本不再补记。
 
+## v2.14.0-alpha.3
+
+### 修复
+
+* 宿主 agy-powerline 升级到 3.x 后，managed `agy` 会话不显示状态栏，`agentbox doctor` 报 `statusLine dropped: command uses a host path`。agy-powerline 3.x 在 macOS 与 Linux 上把 `statusLine.command` 改为启动脚本 `'~/.agy-powerline/statusline.sh'`，Agentbox 现在也识别这种形式，改用容器内的 Node 运行 `statusline.js`，命令后的渲染参数（如 `--theme`）保留。只需升级 CLI，不需要 `agentbox upgrade`。见[配置](docs/user/configuration.md)。
+
 ## v2.14.0-alpha.2
 
 ### 新增
