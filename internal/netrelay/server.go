@@ -26,6 +26,12 @@ func Serve(ctx context.Context, rw io.ReadWriteCloser) error {
 	return Server{}.Serve(ctx, rw)
 }
 
+// HostCommand is the hidden host subcommand that serves a relay.
+const HostCommand = "__netns-relay"
+
+// GuestFlag is the agentbox-exec flag that serves a relay.
+const GuestFlag = "--netns-relay"
+
 // Main serves the relay on stdin/stdout and returns the process exit code;
 // it backs `agentbox __netns-relay` and `agentbox-exec --netns-relay`.
 func Main() int {

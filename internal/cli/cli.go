@@ -15,6 +15,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/logging"
+	"github.com/KeithCoreDumped/agentbox/internal/netrelay"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
@@ -148,6 +149,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return container.ReaperSpawn(args[1])
 		}
 		return container.RunReaper(args[1])
+	// Relay into a target network namespace, entered with nsenter by
+	// ssh-proxy on rootless Linux (internal/netrelay).
+	case netrelay.HostCommand:
+		return netrelay.Main()
 	// Run by install.sh after replacing the binary: replace an outdated link
 	// agent (re-registering running uv containers) and outdated reapers.
 	// Best-effort, always exit 0. __link-agent-refresh is the earlier name.
