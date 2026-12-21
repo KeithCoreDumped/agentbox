@@ -289,9 +289,9 @@ workspace = "a1b2c3"    # 远端 workspace：登记路径或 ID 前缀
 
 | 命令 | 作用 |
 |---|---|
-| `agentbox ssh check NAME [PATH]` | 端到端探测：远端 agentbox 路径与版本、远端 workspace 状态与 grant 校验（含 `uv`、`conda`、`gpu` 的宿主前提），失败时给出修复提示 |
-| `agentbox ssh sessions` | 列出本机的出站与入站桥会话 |
-| `agentbox ssh disconnect NAME\|ID\|--all` | 断开会话，列出被保留的脱离进程 |
+| `agentbox remote check [--path P] NAME...\|--all` | 端到端探测：远端 agentbox 路径与版本、远端 workspace 状态与 grant 校验（含 `uv`、`conda`、`gpu` 的宿主前提），失败时给出修复提示 |
+| `agentbox remote sessions` | 列出本机的出站与入站桥会话 |
+| `agentbox remote disconnect NAME\|ID\|--all` | 断开会话，列出被保留的脱离进程 |
 
 断开时远端会话收到 SIGHUP，约 2 秒后仍存活的进程视为有意脱离（如 `setsid -f cmd`），保留运行并列出 PID 与命令行。
 

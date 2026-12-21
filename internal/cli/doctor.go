@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"golang.org/x/sys/unix"
@@ -356,6 +358,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 			d.sshBridge(c, proto)
 		}
 	}
+	d.relayHelpers()
 
 	d.summary()
 	if d.failed {
@@ -888,6 +891,9 @@ func (d *doctor) workspaceGrants(cfg config.Config, imagePresent bool, hostHome 
 			}
 		}
 		g, gerr := grants.LoadWithConda(root, e.Profile, recordedPrefix)
+		if gerr == nil {
+			d.grantDirExposure(root, g, entries)
+		}
 		// A Decode failure is reported as a grant failure below.
 		if perm, src, perr := grants.LoadPermission(root, e.Profile); perr == nil {
 			d.ok("workspace %s approval default %s (%s); a starting default that --permission-mode and similar CLI flags override", root, perm, src)
@@ -1498,20 +1504,72 @@ func printable(s string) string {
 // doctorSSHStatus queries a container's reaper; tests replace it.
 var doctorSSHStatus = container.SSHStatus
 
-// sshBridge reports a running container whose grant has [[ssh]] entries
-// (docs/plans/261216-ssh-bridge.md §5.4): bridge traffic bypasses the
-// proxy network, an old helper cannot carry it, and it needs a live
-// tunnel.
+// doctorSweepRelays removes orphaned relay helpers; tests replace it.
+var doctorSweepRelays = container.SweepRelayHelpers
+
+// relayHelpers removes netns relay helpers (docs/plans/261221-remote.md
+// §3.3) whose ssh-proxy session has ended, as the reapers do.
+func (d *doctor) relayHelpers() {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	removed, err := doctorSweepRelays(ctx, false)
+	switch {
+	case err != nil:
+		d.warn("cannot check relay helper containers: %v", err)
+	case len(removed) > 0:
+		names := make([]string, len(removed))
+		for i, h := range removed {
+			names[i] = h.Name
+		}
+		d.info("removed %d orphaned relay helper container(s): %s", len(removed), strings.Join(names, ", "))
+	}
+}
+
+// grantDirExposure warns when a workspace root or grant mount covers the
+// grant directory: the container can then read every workspace's grant,
+// including [[remote]] passwords.
+func (d *doctor) grantDirExposure(root string, g grants.Grant, entries map[string]workspace.Entry) {
+	dir := paths.WorkspacesConfigDir()
+	exposed := ""
+	if workspace.Covers(root, dir) {
+		exposed = root
+	}
+	for _, m := range g.Mounts {
+		if exposed == "" && workspace.Covers(m.Path, dir) {
+			exposed = m.Path
+		}
+	}
+	if exposed == "" {
+		return
+	}
+	for r, e := range entries {
+		gs, err := grants.LoadRemote(r, e.Profile)
+		if err != nil {
+			continue
+		}
+		for _, rg := range gs {
+			if rg.Password != "" {
+				d.warn("workspace %s exposes %s, which contains ssh password(s) ([[remote]] in %s); its container can read them", root, exposed, grants.FilePath(r, e.Profile))
+				return
+			}
+		}
+	}
+	d.info("workspace %s exposes the grant directory %s to its container", root, dir)
+}
+
+// sshBridge reports a running container whose grant has [[remote]]
+// entries: bridge traffic bypasses the proxy network, an old helper cannot
+// carry it, and it needs a live tunnel.
 func (d *doctor) sshBridge(c container.Info, proto int) {
 	if c.Workspace() == "" {
 		return
 	}
-	entries, err := grants.LoadSSH(c.Workspace(), c.Profile())
+	entries, err := grants.LoadRemote(c.Workspace(), c.Profile())
 	if err != nil || len(entries) == 0 {
 		return // grant errors are reported under Workspaces
 	}
 	if c.Labels[container.LabelNetwork] == "proxy" {
-		d.info("%s: ssh bridge traffic leaves through the host ssh and bypasses network = \"proxy\"", c.Name)
+		d.info("%s: [[remote]] traffic leaves through the host (ssh or docker exec) and bypasses network = \"proxy\"", c.Name)
 	}
 	if !c.SplitRun() || proto < auxfiles.BridgeProtocol {
 		d.warn("%s: helper protocol %d predates the ssh bridge; run agentbox upgrade", c.Name, proto)
