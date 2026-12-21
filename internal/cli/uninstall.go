@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/KeithCoreDumped/agentbox/internal/buildid"
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/homes"
@@ -23,13 +24,7 @@ import (
 // Test hooks: uninstall must never delete the test binary or touch the
 // real uv cache mount.
 var (
-	selfExecutable = func() (string, error) {
-		p, err := os.Executable()
-		if err != nil {
-			return "", err
-		}
-		return filepath.EvalSymlinks(p)
-	}
+	selfExecutable = buildid.Self
 	unmountUVCache = uvcache.Unmount
 	uvCacheMounted = uvcache.Mounted
 )

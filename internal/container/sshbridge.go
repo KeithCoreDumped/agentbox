@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
+	"github.com/KeithCoreDumped/agentbox/internal/buildid"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
@@ -41,7 +42,7 @@ var (
 	// sshDiscoverRunner runs remote agentbox discovery.
 	sshDiscoverRunner sshbridge.Runner = sshbridge.ExecRunner
 	// bridgeSelf is this agentbox executable, run as the local ssh-proxy.
-	bridgeSelf = os.Executable
+	bridgeSelf = buildid.Self
 	// bridgeEnsureMaster and bridgeRenewMaster manage ssh masters.
 	bridgeEnsureMaster = sshbridge.EnsureMaster
 	bridgeRenewMaster  = sshbridge.RenewMaster

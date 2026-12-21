@@ -132,7 +132,7 @@ func Ensure(r Registration) error {
 			return err
 		}
 		if ok {
-			self, err := os.Executable()
+			self, err := buildid.Self()
 			if err != nil {
 				f.Close()
 				return err

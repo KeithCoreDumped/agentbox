@@ -66,7 +66,7 @@ type Launcher struct {
 	// process's ID.
 	Owner string
 	// Self is the host agentbox executable for MethodNsenter; default
-	// os.Executable().
+	// buildid.Self().
 	Self string
 }
 

@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"strconv"
 	"time"
+
+	"github.com/KeithCoreDumped/agentbox/internal/buildid"
 )
 
 func nsenterUsable() bool {
@@ -33,7 +35,7 @@ func (l *Launcher) startNsenter(ctx context.Context, st State, idle time.Duratio
 	}
 	self := l.Self
 	if self == "" {
-		if self, err = os.Executable(); err != nil {
+		if self, err = buildid.Self(); err != nil {
 			return nil, st, &nsenterError{err}
 		}
 	}

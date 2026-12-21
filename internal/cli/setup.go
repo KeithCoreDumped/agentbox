@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/KeithCoreDumped/agentbox/internal/buildid"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
 
@@ -17,10 +18,7 @@ func cmdSetup(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: agentbox setup")
 		return 2
 	}
-	self, err := os.Executable()
-	if err == nil {
-		self, err = filepath.EvalSymlinks(self)
-	}
+	self, err := buildid.Self()
 	if err != nil {
 		fmt.Fprintf(stderr, "Agentbox: locate own binary: %v\n", err)
 		return 1

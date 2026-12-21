@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
+	"github.com/KeithCoreDumped/agentbox/internal/buildid"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/sshbridge"
@@ -37,7 +37,7 @@ var (
 	sshWaitDetached                     = container.WaitDetached
 	sshDisconnectWait                   = 6 * time.Second
 	// remoteSelf is this agentbox, which runs local `ssh-proxy --check`.
-	remoteSelf = os.Executable
+	remoteSelf = buildid.Self
 	// remoteEnsureMaster, remoteRenewMaster and remoteMasterStatus manage
 	// and query ssh masters.
 	remoteEnsureMaster = sshbridge.EnsureMaster

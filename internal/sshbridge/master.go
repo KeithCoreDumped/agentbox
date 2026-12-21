@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/KeithCoreDumped/agentbox/internal/atomicfile"
+	"github.com/KeithCoreDumped/agentbox/internal/buildid"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 )
@@ -40,7 +41,7 @@ var sshConfigFile string
 var runSSH Runner = ExecRunner
 
 // askpassExecutable is the binary the askpass wrapper runs.
-var askpassExecutable = os.Executable
+var askpassExecutable = buildid.Self
 
 // shortSocketBase is the parent of the fallback socket directory
 // abx-<uid> used when the state directory path is too long.

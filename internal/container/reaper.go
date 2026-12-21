@@ -100,9 +100,9 @@ func reaperTarget(containerID string) (Info, error) {
 
 // spawnReaper launches the detached reaper, handing it the held
 // reaper.lock fd. A var so tests can stub out process spawning —
-// os.Executable under `go test` is the test binary.
+// buildid.Self under `go test` is the test binary.
 var spawnReaper = func(containerID string, lockFile *os.File) error {
-	self, err := os.Executable()
+	self, err := buildid.Self()
 	if err != nil {
 		return err
 	}
@@ -162,7 +162,7 @@ func startReaper(c Info, progress io.Writer) {
 // reaper.lock fd, re-execs __reaper, and exits — reparenting the real
 // reaper to init/launchd while the lock stays held end to end.
 func ReaperSpawn(containerID string) int {
-	self, err := os.Executable()
+	self, err := buildid.Self()
 	if err != nil {
 		return 1
 	}

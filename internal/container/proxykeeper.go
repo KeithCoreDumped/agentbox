@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/KeithCoreDumped/agentbox/internal/buildid"
 	"github.com/KeithCoreDumped/agentbox/internal/fslock"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/platform"
@@ -73,7 +74,7 @@ func stopProxyKeeper() error {
 // spawnProxyKeeper hands the held singleton lock to the detached spawn chain.
 // Tests replace this function to avoid executing the test binary.
 var spawnProxyKeeper = func(f *os.File) error {
-	self, e := os.Executable()
+	self, e := buildid.Self()
 	if e != nil {
 		return e
 	}
@@ -127,7 +128,7 @@ func ProxyKeeperSpawn() int {
 	}
 	f := os.NewFile(3, "keeper.lock")
 	defer f.Close()
-	self, e := os.Executable()
+	self, e := buildid.Self()
 	if e != nil {
 		return 1
 	}
