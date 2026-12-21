@@ -26,6 +26,11 @@
 
 * remote 流量不经过 `network = "proxy"` 的规则，本机目标同样如此。
 
+### 修复
+
+* 经 remote 连接 workspace 时，`ssh-proxy` 在握手前联网刷新宿主工具，下载缓慢时超过 2 分钟的握手时限，连接失败。现在只用宿主已缓存的工具。
+* 握手超时报 `did not answer the bridge handshake (not installed, a different version, or failed)`，误导为版本问题。现在报目标可能仍在启动（创建或唤醒容器），提示等待后重试；本机目标的 ssh-proxy 失败不再提示安装 agentbox。见[故障排查](docs/user/troubleshooting.md)。
+
 ## v2.14.0-alpha.3
 
 ### 修复
