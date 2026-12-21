@@ -517,7 +517,7 @@ func spawnBridge(ctx context.Context, argv []string, info BridgeSession, log io.
 		outR.Close() // unblocks the handshake read
 		<-ch
 		abort()
-		return nil, &sshbridge.Failure{Kind: sshbridge.KindIncompatible, Detail: "no handshake from ssh-proxy within " + bridgeOpenTimeout.String(), ExitCode: -1, Stderr: tail.String()}
+		return nil, &sshbridge.Failure{Kind: sshbridge.KindTimeout, Detail: "no handshake within " + bridgeOpenTimeout.String(), ExitCode: -1, Stderr: tail.String()}
 	}
 	if r.err != nil {
 		var f *sshbridge.Failure

@@ -96,6 +96,8 @@ logind 的 KillUserProcesses 可能结束隧道。下一次会话会恢复，期
 | `container … has no sftp-server`（`sftp`、默认 `scp` 退出码 127） | 在容器内安装 OpenSSH 的 sftp-server，或改用 `rsync`、`tar`、`cat` 等经命令传输 |
 | `agentbox was not found on host …` | 在远端安装 agentbox，或在条目中设置 `agentbox` |
 | `agentbox on host … did not answer the bridge handshake`，或 `remote check` 警告 `agentbox on … is …, this host runs …` | 两端安装同一版本的 agentbox |
+| `agentbox on this host failed before the bridge handshake` | 本机目标的 ssh-proxy 启动失败，原因见 `ssh-bridge.log`，再运行提示中的 `agentbox remote check` |
+| `the target … did not answer in time; it may still be starting` | 目标 workspace 正在创建或唤醒容器（含拉取镜像），2 分钟内未就绪。等待后重试；首次创建较慢时可先在目标主机上运行 `agentbox exec <路径> -- true` 完成启动 |
 | `the workspace container … is too old for the ssh bridge`，或 `this container's helper is too old` | 在提示所指的主机上运行 `agentbox upgrade`：workspace 目标需要 helper 协议 10 |
 | `the workspace … needs maintenance` 或 `is under maintenance` | 在目标主机上处理；维护被长驻会话阻塞时，用 `agentbox remote disconnect` 结束会话 |
 | `ssh bridge is not running in this container` | 开始一次会话或运行 `agentbox exec . -- true`，隧道会恢复 |

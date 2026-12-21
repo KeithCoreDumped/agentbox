@@ -297,7 +297,7 @@ func TestBridgeOpenTimeout(t *testing.T) {
 	t.Cleanup(func() { bridgeOpenTimeout = old })
 	start := time.Now()
 	_, err := b.open(context.Background(), "gpu")
-	if err == nil || !strings.Contains(err.Error(), "did not answer") || time.Since(start) > 10*time.Second {
+	if err == nil || !strings.Contains(err.Error(), "may still be starting") || time.Since(start) > 10*time.Second {
 		t.Fatalf("err %v after %v", err, time.Since(start))
 	}
 }

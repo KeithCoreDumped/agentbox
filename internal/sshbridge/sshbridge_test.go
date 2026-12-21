@@ -196,6 +196,7 @@ func TestAgentMessages(t *testing.T) {
 		{RemoteFailure(Fail(CodeConfig, "grant error")), []string{"configuration on host gpu-host is invalid", "agentbox grant check"}},
 		{RemoteFailure(Fail(CodeInternal, "docker: daemon down")), []string{"failed (docker: daemon down)", "agentbox remote check gpu"}},
 		{RemoteFailure(Fail(CodeNotRunning, "container pg is not running")), []string{"is not running", "start it"}},
+		{&Failure{Kind: KindTimeout, Detail: "no handshake within 2m0s", ExitCode: -1}, []string{"did not answer in time", "may still be starting", "wait a few minutes and retry", "agentbox remote check gpu"}},
 	}
 	for _, c := range cases {
 		msg := c.f.AgentMessage("gpu", "gpu-host")
@@ -213,6 +214,9 @@ func TestAgentMessages(t *testing.T) {
 	}
 	if msg := RemoteFailure(Fail(CodeNoWorkspace, "x")).AgentMessage("db", ""); !strings.Contains(msg, "the target on this host was not found") {
 		t.Errorf("local message: %s", msg)
+	}
+	if msg := ExitFailure(1, "").AgentMessage("db", ""); !strings.Contains(msg, "agentbox on this host failed before the bridge handshake") || strings.Contains(msg, "install") {
+		t.Errorf("local incompatible message: %s", msg)
 	}
 	// ssh stderr goes to host logs, never to the agent.
 	f := ExitFailure(255, "secret-ish host detail")

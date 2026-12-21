@@ -31,6 +31,9 @@ const (
 	// recorded in agentbox's known_hosts (KnownHostsFile). Detail names
 	// the entry to remove once the user has verified the new key.
 	KindHostKey
+	// KindTimeout: no handshake arrived within the open timeout. The
+	// target may still be starting (creating or waking its container).
+	KindTimeout
 )
 
 // Failure is a classified bridge-open failure. Error() is the host-side
@@ -57,7 +60,9 @@ func (f *Failure) Error() string {
 	case KindNotFound:
 		b.WriteString("remote agentbox not found")
 	case KindIncompatible:
-		b.WriteString("remote agentbox gave no usable handshake")
+		b.WriteString("ssh-proxy gave no usable handshake")
+	case KindTimeout:
+		b.WriteString("no handshake from ssh-proxy in time (the target may still be starting)")
 	case KindRemote:
 		b.WriteString("remote ssh-proxy refused: " + string(f.Code))
 	case KindUnauthorized:
@@ -72,7 +77,7 @@ func (f *Failure) Error() string {
 	if f.Detail != "" {
 		b.WriteString(": " + SanitizeLine(f.Detail, 300))
 	}
-	if f.ExitCode >= 0 && (f.Kind == KindConnect || f.Kind == KindNotFound || f.Kind == KindIncompatible || f.Kind == KindHostKey) {
+	if f.ExitCode >= 0 && (f.Kind == KindConnect || f.Kind == KindNotFound || f.Kind == KindIncompatible || f.Kind == KindHostKey || f.Kind == KindTimeout) {
 		fmt.Fprintf(&b, " (ssh exit %d)", f.ExitCode)
 	}
 	if s := SanitizeLine(f.Stderr, 300); s != "" {
@@ -170,7 +175,12 @@ func (f *Failure) AgentMessage(name, host string) string {
 	case KindNotFound:
 		return pre + "agentbox was not found" + onHost + "; stop and ask the user to install agentbox there or set agentbox in the [[remote]] entry, then run: " + check
 	case KindIncompatible:
+		if host == "" {
+			return pre + "agentbox on this host failed before the bridge handshake" + detail + "; stop and ask the user to run: " + check
+		}
 		return pre + "agentbox" + onHost + " did not answer the bridge handshake (not installed, a different version, or failed)" + detail + "; stop and ask the user to install this agentbox version there, then run: " + check
+	case KindTimeout:
+		return pre + "the target" + onHost + " did not answer in time; it may still be starting (creating or waking its container, pulling its image)" + detail + "; wait a few minutes and retry; if it keeps failing, stop and ask the user to run: " + check
 	case KindUnauthorized:
 		return pre + "not authorized for this workspace (no [[remote]] entry named " + name + " in the workspace grant)" + detail + "; stop and ask the user to add it with: agentbox grant edit"
 	case KindHostKey:
