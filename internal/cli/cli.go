@@ -16,6 +16,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/logging"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
+	"github.com/KeithCoreDumped/agentbox/internal/sshbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
@@ -138,6 +139,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdSSH(args[1:], stdout, stderr)
 	case "ssh-proxy":
 		return cmdSSHProxy(args[1:], stdout, stderr)
+	// Hidden: SSH_ASKPASS of an agentbox-managed ssh master
+	// (docs/plans/261221-remote.md §3.4); run by ssh, never by users.
+	case sshbridge.AskpassVerb:
+		return sshbridge.RunAskpass(args[1:], stdout, stderr)
 	// Hidden internal entrypoints spawned detached by the container
 	// provisioning path (docs/design/session-execution.md §4); never user-facing.
 	case "__reaper-spawn", "__reaper":

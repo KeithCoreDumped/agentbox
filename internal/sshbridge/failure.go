@@ -3,6 +3,7 @@ package sshbridge
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -26,6 +27,10 @@ const (
 	KindUnauthorized
 	// KindLocalHelper: the local container helper predates the bridge.
 	KindLocalHelper
+	// KindHostKey: ssh refused the host key: it differs from the one
+	// recorded in agentbox's known_hosts (KnownHostsFile). Detail names
+	// the entry to remove once the user has verified the new key.
+	KindHostKey
 )
 
 // Failure is a classified bridge-open failure. Error() is the host-side
@@ -59,13 +64,15 @@ func (f *Failure) Error() string {
 		b.WriteString("bridge name not authorized")
 	case KindLocalHelper:
 		b.WriteString("local container helper too old for the ssh bridge")
+	case KindHostKey:
+		b.WriteString("ssh host key verification failed")
 	default:
 		b.WriteString("ssh bridge failed")
 	}
 	if f.Detail != "" {
 		b.WriteString(": " + SanitizeLine(f.Detail, 300))
 	}
-	if f.ExitCode >= 0 && (f.Kind == KindConnect || f.Kind == KindNotFound || f.Kind == KindIncompatible) {
+	if f.ExitCode >= 0 && (f.Kind == KindConnect || f.Kind == KindNotFound || f.Kind == KindIncompatible || f.Kind == KindHostKey) {
 		fmt.Fprintf(&b, " (ssh exit %d)", f.ExitCode)
 	}
 	if s := SanitizeLine(f.Stderr, 300); s != "" {
@@ -93,6 +100,41 @@ func ExitFailure(exitCode int, stderrTail string) *Failure {
 		f.Kind = KindNotFound
 	default:
 		f.Kind = KindIncompatible
+	}
+	return f
+}
+
+var (
+	hostKeyChangedRE = regexp.MustCompile(`Host key for (\S+) has changed`)
+	offendingKeyRE   = regexp.MustCompile(`Offending \S+ key in (\S+):(\d+)`)
+)
+
+// SSHFailure classifies a failed ssh that did not run a remote command
+// (establishing a master, -O operations): a refused host key becomes
+// KindHostKey with the known_hosts entry to remove, a refused login
+// KindConnect with an "authentication failed" detail, anything else
+// ExitFailure.
+func SSHFailure(exitCode int, stderr string) *Failure {
+	tail := stderr
+	if len(tail) > 400 {
+		tail = tail[len(tail)-400:]
+	}
+	if exitCode == 255 && strings.Contains(stderr, "Host key verification failed.") {
+		f := &Failure{Kind: KindHostKey, ExitCode: exitCode, Stderr: tail}
+		file := KnownHostsFile()
+		if m := offendingKeyRE.FindStringSubmatch(stderr); m != nil {
+			file = m[1]
+		}
+		if m := hostKeyChangedRE.FindStringSubmatch(stderr); m != nil {
+			f.Detail = fmt.Sprintf("host key for %s changed; after confirming the new key, remove the old entry from %s: ssh-keygen -R '%s' -f %s", m[1], file, m[1], file)
+		} else {
+			f.Detail = "host key not accepted; after confirming the new key, remove the old entry from " + file
+		}
+		return f
+	}
+	f := ExitFailure(exitCode, tail)
+	if exitCode == 255 && strings.Contains(stderr, "Permission denied") {
+		f.Detail = "authentication failed"
 	}
 	return f
 }
@@ -127,6 +169,8 @@ func (f *Failure) AgentMessage(name, host string) string {
 		return pre + "agentbox on host " + host + " did not answer the bridge handshake (not installed, too old, or failed)" + detail + "; stop and ask the user to run: " + check
 	case KindUnauthorized:
 		return pre + "not authorized for this workspace (no [[ssh]] entry named " + name + " in the workspace grant)" + detail + "; stop and ask the user to add it with: agentbox grant edit"
+	case KindHostKey:
+		return pre + "the host key of " + host + " changed" + detail + "; stop and ask the user to verify the new host key and remove the old entry, then run: " + check
 	case KindLocalHelper:
 		return pre + "this container's helper is too old for the ssh bridge; stop and ask the user to run on this machine: agentbox upgrade"
 	case KindRemote:
