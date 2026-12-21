@@ -43,7 +43,7 @@ const (
 	fData      = 10 // both: bytes, at most chunk
 	fCredit    = 11 // both: u32 bytes consumed
 	fEOF       = 12 // both: half-close
-	fClose     = 13 // both: stream released
+	fClose     = 13 // both: stream released; from the host, after queued data
 	fMax       = fClose
 )
 

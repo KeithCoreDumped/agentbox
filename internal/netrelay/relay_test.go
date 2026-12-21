@@ -561,3 +561,36 @@ func TestBadGreeting(t *testing.T) {
 		t.Fatal("garbage greeting accepted")
 	}
 }
+
+// TestCloseFlushes: data written before Close reaches the target, as with
+// close(2) on a socket.
+func TestCloseFlushes(t *testing.T) {
+	s, _, _ := pair(t, -1, 0)
+	l := tcpListen(t)
+	got := make(chan int, 1)
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+		n, _ := io.Copy(io.Discard, c)
+		got <- int(n)
+		c.Close()
+	}()
+	c, err := s.Dial(context.Background(), "127.0.0.1", port(l.Addr()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Write(make([]byte, window))
+	c.Close()
+	select {
+	case n := <-got:
+		if n != window {
+			t.Fatalf("target read %d bytes, want %d", n, window)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("target not closed")
+	}
+	waitIdle(t, s)
+}

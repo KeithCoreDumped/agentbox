@@ -113,8 +113,32 @@ type server struct {
 }
 
 type item struct {
-	b   []byte
-	eof bool
+	b     []byte
+	eof   bool
+	close bool
+}
+
+// closeLinger bounds how long a stream closed by the host may take to
+// flush its queued data to a target that does not read.
+const closeLinger = 10 * time.Second
+
+// closeStream is a graceful close from the host: data queued before it is
+// still written, as with close(2) on a socket, then the connection closes.
+func (s *server) closeStream(id uint32) {
+	s.mu.Lock()
+	st := s.streams[id]
+	s.mu.Unlock()
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	st.q = append(st.q, item{close: true})
+	st.cond.Broadcast()
+	st.mu.Unlock()
+	st.c.SetWriteDeadline(time.Now().Add(closeLinger))
+	if cr, ok := st.c.(interface{ CloseRead() error }); ok {
+		cr.CloseRead()
+	}
 }
 
 type sstream struct {
@@ -267,8 +291,9 @@ func (s *server) readLoop(r *bufio.Reader) error {
 			s.mu.Unlock()
 			if cancel != nil {
 				cancel()
+			} else {
+				s.closeStream(id)
 			}
-			s.finish(id, false)
 		default:
 			return fmt.Errorf("%w: unexpected frame %d", errProtocol, k)
 		}
@@ -430,6 +455,10 @@ func (s *server) start(id uint32, st *sstream) {
 			st.q[0] = item{}
 			st.q = st.q[1:]
 			st.mu.Unlock()
+			if it.close {
+				s.finish(id, false)
+				return
+			}
 			if it.eof {
 				if cw, ok := st.c.(interface{ CloseWrite() error }); ok {
 					cw.CloseWrite()
