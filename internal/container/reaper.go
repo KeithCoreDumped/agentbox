@@ -394,7 +394,7 @@ func KillExec(nameOrID, execID string) error {
 	return nil
 }
 
-// detachedSuffix names sshd-stdio's report of processes a disconnected
+// detachedSuffix names the workspace executor's report of processes a disconnected
 // bridge session left running: exec/<exec-id>.detached.
 const detachedSuffix = ".detached"
 

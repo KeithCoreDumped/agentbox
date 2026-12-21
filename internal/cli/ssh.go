@@ -9,6 +9,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -27,6 +28,7 @@ var (
 	sshDisconnectLocal                  = container.SSHDisconnectLocal
 	sshInbound                          = container.InboundSSHSessions
 	sshKillExec                         = container.KillExec
+	sshTermPID                          = func(pid int) error { return syscall.Kill(pid, syscall.SIGTERM) }
 	sshWaitDetached                     = container.WaitDetached
 	sshCheckTimeout                     = 3 * time.Minute
 	sshDisconnectWait                   = 6 * time.Second
@@ -355,7 +357,8 @@ func (a sshDisconnectArgs) inbound(s container.InboundSession) bool {
 // are ended on the remote first (a separate ssh running the remote
 // `agentbox ssh disconnect --id`, which prints the processes left
 // running), then the local stream is closed. Inbound sessions are ended
-// with the exec kill; sshd-stdio disconnects gracefully and reports the
+// by a SIGTERM to their ssh-proxy (the exec kill when its pid is unknown
+// or gone); the workspace executor disconnects gracefully and reports the
 // detached processes in exec/<id>.detached.
 func sshDisconnect(args []string, stdout, stderr io.Writer) int {
 	sel, err := parseSSHDisconnect(args)
@@ -428,7 +431,7 @@ func sshDisconnect(args []string, stdout, stderr io.Writer) int {
 			p, f, e := sshWaitDetached(it.c, s.ExecID, sshDisconnectWait)
 			ch <- result{p, f, e}
 		}()
-		if err := sshKillExec(s.ID, s.ExecID); err != nil {
+		if err := sshEndInbound(s); err != nil {
 			fmt.Fprintf(stderr, "  cannot end the session: %v\n", err)
 			code = 1
 		}
@@ -443,6 +446,16 @@ func sshDisconnect(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return code
+}
+
+// sshEndInbound asks the ssh-proxy serving s to disconnect. The sidecar is
+// listed only while its exec lock is held, i.e. while that ssh-proxy
+// runs, so its pid is current; the in-container --kill is the fallback.
+func sshEndInbound(s container.InboundSession) error {
+	if s.PID > 1 && sshTermPID(s.PID) == nil {
+		return nil
+	}
+	return sshKillExec(s.ID, s.ExecID)
 }
 
 func orDash(s string) string {

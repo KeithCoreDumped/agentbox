@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRemoteCommand(t *testing.T) {
@@ -360,5 +361,36 @@ func TestRemoteArgsCommand(t *testing.T) {
 	}
 	if got := RemoteArgsCommand("/opt/a b", "x'y"); got != `'/opt/a b' 'x'\''y'` {
 		t.Fatalf("got %s", got)
+	}
+}
+
+func TestRemoteInboundRegistry(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	remove, err := RegisterRemoteInbound(RemoteInbound{ID: "abc123", PID: 42, Kind: "container", Target: "pg", Started: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := RemoteInboundSessions()
+	if err != nil || len(list) != 1 || list[0].PID != 42 || list[0].Target != "pg" {
+		t.Fatalf("%+v %v", list, err)
+	}
+	if _, err := RegisterRemoteInbound(RemoteInbound{ID: "../x"}); err == nil {
+		t.Fatal("bad id accepted")
+	}
+	// A record nobody holds is stale and dropped.
+	stale := filepath.Join(RemoteInboundDir(), "dead.json")
+	if err := os.WriteFile(stale, []byte(`{"id":"dead","pid":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := RemoteInboundSessions(); len(list) != 1 {
+		t.Fatalf("stale record listed: %+v", list)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatal("stale record kept")
+	}
+	remove()
+	if list, _ := RemoteInboundSessions(); len(list) != 0 {
+		t.Fatalf("after remove: %+v", list)
 	}
 }
