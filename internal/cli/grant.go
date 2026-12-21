@@ -105,8 +105,13 @@ func grantCheck(root, profile string, stdout, stderr io.Writer) int {
 	if err != nil && !errors.Is(err, container.ErrActiveMissing) {
 		fmt.Fprintf(stderr, "agentbox: warning: cannot inspect the container: %v\n", err)
 	}
-	if _, code := checkGrantFile(root, profile, c, stderr); code != 0 {
+	g, code := checkGrantFile(root, profile, c, stderr)
+	if code != 0 {
 		return code
+	}
+	if err := grants.CheckRemoteFiles(g.Remote); err != nil {
+		fmt.Fprintf(stderr, "Agentbox: grant error: %v\n", err)
+		return 95
 	}
 	fmt.Fprintf(stdout, "grant valid: %s\n", grants.FilePath(root, profile))
 	return 0
@@ -125,6 +130,7 @@ func grantShow(root, profile string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "Agentbox: %v\n", err)
 		return 1
 	default:
+		data = grants.RedactPasswords(data)
 		stdout.Write(data)
 		if len(data) > 0 && data[len(data)-1] != '\n' {
 			fmt.Fprintln(stdout)
@@ -191,8 +197,13 @@ func grantEdit(root, profile string, stdout, stderr io.Writer) int {
 	if ferr != nil && !errors.Is(ferr, container.ErrActiveMissing) {
 		fmt.Fprintf(stderr, "agentbox: warning: cannot inspect the container: %v\n", ferr)
 	}
-	if _, code := checkGrantFile(root, profile, c, stderr); code != 0 {
+	g, code := checkGrantFile(root, profile, c, stderr)
+	if code != 0 {
 		return code
+	}
+	if err := grants.CheckRemoteFiles(g.Remote); err != nil {
+		fmt.Fprintf(stderr, "Agentbox: grant error: %v\n", err)
+		return 95
 	}
 	fmt.Fprintf(stdout, "grant valid: %s\n", path)
 	fmt.Fprintln(stdout, "Session list changes apply on the next exec. Resource changes to an existing container require `agentbox grant apply`.")
@@ -308,7 +319,7 @@ func runApplyGrant(root, profile string, opts container.Options, stdout, stderr 
 		}
 		fmt.Fprintf(stdout, "grant applied%s\n", name)
 	}
-	// [[ssh]] names are runtime authorization: push them to a running
+	// [[remote]] names are runtime authorization: push them to a running
 	// container whether or not it was replaced.
 	if c, err := findContainer(root, profile); err == nil && c != nil && c.Running() {
 		syncSSH(*c, stderr)

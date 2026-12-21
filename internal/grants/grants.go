@@ -126,9 +126,9 @@ type Grant struct {
 	Network    string
 	Workspace  string
 	Permission string
-	// SSH lists the [[ssh]] bridge grants. Like Permission it is runtime
-	// authorization: never part of the digest or of Empty.
-	SSH     []SSHGrant
+	// Remote lists the [[remote]] bridge grants. Like Permission it is
+	// runtime authorization: never part of the digest or of Empty.
+	Remote  []RemoteGrant
 	Mounts  []Mount
 	Devices []Device
 	// CUDA is the explicit Toolkit directory from the cuda key; "" selects
@@ -275,8 +275,8 @@ type fileTOML struct {
 	Permission string         `toml:"permission"`
 	Mounts     []mountTOML    `toml:"mount"`
 	Devices    []deviceTOML   `toml:"device"`
-	SSH        []sshTOML      `toml:"ssh"`
-	ssh        []SSHGrant
+	Remote     []remoteTOML   `toml:"remote"`
+	remote     []RemoteGrant
 	mac        string
 	hostname   string
 }
@@ -304,6 +304,9 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 					return fileTOML{}, fmt.Errorf("%s must be a string", resource)
 				}
 			}
+		}
+		if _, exists := raw["ssh"]; exists {
+			return fileTOML{}, ErrSSHRenamed
 		}
 		if value, exists := raw["gpu"]; exists {
 			if s, ok := value.(string); ok && (s == GPUToolkit || s == GPUCDI) {
@@ -370,7 +373,7 @@ func decode(data []byte, canonical string) (fileTOML, error) {
 	if err := errors.Join(f.Lists.Validate()...); err != nil {
 		return fileTOML{}, &SessionListError{Err: err}
 	}
-	if f.ssh, err = validateSSH(f.SSH); err != nil {
+	if f.remote, err = validateRemote(f.Remote); err != nil {
 		return fileTOML{}, err
 	}
 	if f.MACAddress != nil {
@@ -406,7 +409,7 @@ func parseWithConda(data []byte, canonical, recordedPrefix string) (Grant, error
 			return Grant{}, err
 		}
 	}
-	g := Grant{ShmSize: shm, UV: f.UV, Conda: f.Conda, GPU: f.GPU, Workspace: canonical, Permission: f.Permission, Network: f.Network, SSH: f.ssh, MACAddress: f.mac, Hostname: f.hostname}
+	g := Grant{ShmSize: shm, UV: f.UV, Conda: f.Conda, GPU: f.GPU, Workspace: canonical, Permission: f.Permission, Network: f.Network, Remote: f.remote, MACAddress: f.mac, Hostname: f.hostname}
 	if f.UV && hostOS != "linux" {
 		return Grant{}, errors.New("uv = true is only supported on Linux hosts")
 	}
@@ -578,7 +581,7 @@ func isCharOrBlock(fi os.FileInfo) bool {
 // (with mode), then devices sorted by path (with the owning gid that
 // create passes to --group-add). Order in the file does not matter
 // (docs/design/grants.md §5). Permission is deliberately excluded: it applies on
-// every exec and never makes a container stale; so are the [[ssh]] entries
+// every exec and never makes a container stale; so are the [[remote]] entries
 // and mac_address (changed in place by reconnecting the network). hostname
 // is included only when set, so grants without it keep their digest.
 func Digest(g Grant) string {
