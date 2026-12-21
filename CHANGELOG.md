@@ -4,6 +4,12 @@
 
 记录从下列版本开始，此前的版本不再补记。
 
+## v2.18.0-alpha.2
+
+### 修复
+
+* macOS 上经 `claude`、`codex` 等 shim 启动 managed 会话时，后台 reaper 被当作一次新的 CLI 会话启动而未运行，会话报 `proxy tunnel unavailable: proxy reaper unavailable` 失败。原因是 agentbox 重新执行自身时使用了 shim 链接的路径，按程序名被识别为 CLI。现在 reaper、proxy keeper、`ssh-proxy` 与 askpass 一律以解析后的 agentbox 二进制路径启动。Linux 不受影响。只需升级 CLI，不需要 `agentbox upgrade`。
+
 ## v2.18.0-alpha.1
 
 ### 破坏性变更
