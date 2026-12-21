@@ -1,12 +1,12 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sort"
@@ -18,12 +18,14 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/confighint"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
+	"github.com/KeithCoreDumped/agentbox/internal/dockerexec"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/logging"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
 	"github.com/KeithCoreDumped/agentbox/internal/sshbridge"
+	"github.com/KeithCoreDumped/agentbox/internal/sshd"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
@@ -35,7 +37,7 @@ var (
 	sshProxyLock                = container.LockSession
 	sshProxyEnsure              = container.EnsureHeldRegister
 	sshProxyProtocol            = container.AppliedProtocol
-	sshProxyExec                = runSSHDStdio
+	sshProxyExec                = serveWorkspace
 	sshProxyFind                = container.Find
 	sshProxyLoginPATH           = func() string { return sshbridge.LoginPATH(os.Getenv("SHELL")) }
 )
@@ -66,9 +68,10 @@ func refuse(code sshbridge.Code, exit int, format string, a ...any) *sshProxyRef
 // cmdSSHProxy implements the internal `agentbox ssh-proxy <ws>`: the fixed
 // entry the outer ssh of an SSH bridge runs on the remote host
 // (docs/plans/261216-ssh-bridge.md §6.1). stdout carries exactly one
-// handshake line (sshbridge.WriteHandshake) and then, on success, the raw
-// byte stream of `agentbox-exec --sshd-stdio` in the workspace container.
-// Everything else (progress, notices, errors) goes to stderr.
+// handshake line (sshbridge.WriteHandshake) and then, on success, the SSH
+// server this process runs (package sshd) with sessions executed in the
+// workspace container (serveWorkspace). Everything else (progress,
+// notices, errors) goes to stderr.
 //
 // It wakes the workspace through the same entry as `agentbox exec`
 // (session lock, EnsureHeldRegister with an exec lock named "ssh"), but
@@ -89,6 +92,9 @@ func cmdSSHProxy(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(args) == 2 && args[0] == "--check" {
 		return cmdSSHProxyCheck(args[1], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "--container" {
+		return cmdSSHProxyContainer(args[1:], stdout, stderr)
 	}
 	if len(args) != 1 || args[0] == "" || strings.HasPrefix(args[0], "-") {
 		return fail("", refuse(sshbridge.CodeInternal, 2, "usage: agentbox ssh-proxy <workspace path or ID>"))
@@ -170,7 +176,8 @@ func cmdSSHProxy(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-// errHelperTooOld marks a container whose helper cannot serve --sshd-stdio.
+// errHelperTooOld marks a container whose helper lacks the session entries
+// ssh-proxy runs (sshbridge.MinHelperProtocol).
 type errHelperTooOld struct{ have int }
 
 func (e *errHelperTooOld) Error() string {
@@ -182,8 +189,8 @@ func (e *errHelperTooOld) Error() string {
 var errMigrate = errors.New("container uses an earlier run-directory layout; run `agentbox upgrade` to migrate it")
 
 // sshProxyCheckContainer runs inside the provisioning lock, before the
-// exec lock is taken: the bridge needs a current layout and a helper that
-// serves --sshd-stdio.
+// exec lock is taken: the bridge needs a current layout and a helper with
+// the session entries (sshbridge.MinHelperProtocol).
 func sshProxyCheckContainer(c container.Info) error {
 	if c.LegacyLayout() || !c.SplitRun() {
 		return errMigrate
@@ -293,6 +300,7 @@ func writeInboundSidecar(runRW, execID, root string) (func(), error) {
 		Peer:      sshbridge.PeerFromSSHConnection(os.Getenv("SSH_CONNECTION")),
 		Workspace: root,
 		Started:   time.Now().UTC(),
+		PID:       os.Getpid(),
 	})
 	if err != nil {
 		return nil, err
@@ -309,61 +317,67 @@ func writeInboundSidecar(runRW, execID, root string) (func(), error) {
 	return func() { _ = d.Remove(rel); _ = d.Close() }, nil
 }
 
-// runSSHDStdio runs `agentbox-exec --sshd-stdio` in the workspace
-// container with stdio passed through raw. No host environment is
-// forwarded: the only -e is AGENTBOX_EXEC_ID. On TERM/INT/HUP the session
-// is reverse-killed like a shim session (docs/design/session-execution.md
-// §4); a SIGKILL is covered by the reaper via the released exec lock.
-func runSSHDStdio(c container.Info, root, execID string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
-	cmd := exec.Command(sshProxyDocker, "exec", "-i", "-w", root, "-e", "AGENTBOX_EXEC_ID="+execID,
-		c.ID, container.GuestExecBin, "--sshd-stdio")
-	var errHead container.SampleWriter
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, io.MultiWriter(stderr, &errHead)
+// serveWorkspace runs the SSH server in this process on stdin/stdout
+// with the workspace executor: every session channel is a docker exec of
+// agentbox-exec in the workspace container (docs/plans/261221-remote.md
+// §3.1). TERM/INT/HUP end the connection gracefully (the executor's
+// hangup: SIGHUP, grace, detached-process report in
+// exec/<id>.detached); a SIGKILL is covered by the reaper, whose --kill
+// of the released exec lock runs the same hangup in the container.
+func serveWorkspace(c container.Info, root, execID string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	ex := &dockerexec.WS{
+		Docker:    sshProxyDocker,
+		Container: c.ID,
+		Dir:       root,
+		ExecID:    execID,
+		Helper:    container.GuestExecBin,
+		Log:       stderr,
+	}
+	return serveSSH(ex, stdin, stdout, stderr)
+}
+
+// serveSSH serves one SSH connection on stdio until it ends or a
+// termination signal arrives; it returns 128+N after signal N.
+func serveSSH(ex sshd.Executor, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigCh)
-	if err := cmd.Start(); err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return 0, &session.ProvisionError{Cause: container.ErrDockerNotFound.Error()}
-		}
-		return 0, &session.ProvisionError{Cause: "docker: " + err.Error()}
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	var killedBy atomic.Int32
-	done := make(chan struct{})
-	defer close(done)
 	go func() {
 		select {
 		case s := <-sigCh:
 			if sc, ok := s.(syscall.Signal); ok {
 				killedBy.Store(int32(sc))
 			}
-			_ = container.KillExec(c.ID, execID)
-			_ = cmd.Process.Kill()
-		case <-done:
+			cancel()
+		case <-ctx.Done():
 		}
 	}()
-	err := cmd.Wait()
-	if err == nil {
-		return 0, nil
+	err := sshd.Serve(ctx, &stdioConn{r: stdin, w: stdout}, sshd.Options{Executor: ex, Log: stderr})
+	if s := killedBy.Load(); s > 0 {
+		return 128 + int(s), nil
 	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		return 0, &session.ProvisionError{Cause: "docker: " + err.Error()}
+	if err != nil {
+		return 0, &session.ProvisionError{Cause: err.Error()}
 	}
-	code := exitErr.ExitCode()
-	if code < 0 {
-		if s := killedBy.Load(); s > 0 {
-			return 128 + int(s), nil
-		}
-		// The docker client died some other way (e.g. SIGPIPE after the
-		// outer connection closed): do not leave sshd-stdio behind.
-		_ = container.KillExec(c.ID, execID)
-		return 0, &session.ProvisionError{Cause: "docker exec terminated by signal"}
+	return 0, nil
+}
+
+// stdioConn is ssh-proxy's stdin/stdout as one stream.
+type stdioConn struct {
+	r io.Reader
+	w io.Writer
+}
+
+func (s *stdioConn) Read(p []byte) (int, error)  { return s.r.Read(p) }
+func (s *stdioConn) Write(p []byte) (int, error) { return s.w.Write(p) }
+func (s *stdioConn) Close() error {
+	if c, ok := s.w.(io.Closer); ok {
+		_ = c.Close()
 	}
-	if cause := container.DockerExitCause(code, errHead.String(), ""); cause != "" {
-		return 0, &session.ProvisionError{Cause: "docker: " + cause}
-	}
-	return code, nil
+	return nil
 }
 
 // SSHCheckID is the exec-ID token of a successful `ssh-proxy --check`

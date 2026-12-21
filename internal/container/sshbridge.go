@@ -718,7 +718,7 @@ type DetachedProcess struct {
 // file is short-lived.
 var detachedPoll = 25 * time.Millisecond
 
-// WaitDetached waits up to timeout for sshd-stdio's report
+// WaitDetached waits up to timeout for the workspace executor's report
 // exec/<execID>.detached, returns its processes and removes it. found is
 // false when no report appeared.
 func WaitDetached(c Info, execID string, timeout time.Duration) (procs []DetachedProcess, found bool, err error) {

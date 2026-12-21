@@ -35,7 +35,7 @@ import (
 // ProtocolVersion is the complete host↔agentbox-exec helper contract.
 // Increment only when helper arguments, files or output become incompatible.
 // Builds label images with this number; --aux-protocol self-reports it for CI.
-const ProtocolVersion = 9
+const ProtocolVersion = 10
 
 // ManifestVersion is unchanged by helper commands that do not alter the
 // per-session manifest format.
@@ -52,8 +52,17 @@ const CleanupProtocol = 6
 const TunnelProtocol = 9
 
 // BridgeProtocol is the first helper protocol whose tunnel serves ssh
-// bridge streams and writes the managed ssh config.
+// bridge streams and writes the managed ssh config: what the container
+// the agent connects from needs. Unchanged by RemoteProtocol, since
+// --ssh-bridge and the tunnel side did not change.
 const BridgeProtocol = 9
+
+// RemoteProtocol is the first helper protocol with the entries a host
+// ssh-proxy runs in a workspace it serves (--sshd-session, --sshd-hangup,
+// --sshd-signal, --sftp-server; the in-container --sshd-stdio server is
+// gone): what the workspace an agent connects to needs
+// (docs/plans/261221-remote.md §3.1).
+const RemoteProtocol = 10
 
 // MinRunnableProtocol is the oldest helper protocol that may still run
 // sessions while an upgrade is pending. Protocol 6-8 helpers lack only a

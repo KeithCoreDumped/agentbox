@@ -17,9 +17,11 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
 )
 
-// MinHelperProtocol is the oldest container helper protocol whose
-// agentbox-exec serves --sshd-stdio.
-const MinHelperProtocol = auxfiles.BridgeProtocol
+// MinHelperProtocol is the oldest helper protocol of a target workspace
+// container that ssh-proxy serves: its agentbox-exec must have the
+// session entries the host-side server runs (auxfiles.RemoteProtocol).
+// Older containers are refused with a hint to run `agentbox upgrade`.
+const MinHelperProtocol = auxfiles.RemoteProtocol
 
 // ProxyVerb is the remote management verb the outer ssh runs.
 const ProxyVerb = "ssh-proxy"

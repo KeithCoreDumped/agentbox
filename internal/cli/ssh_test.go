@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -376,5 +377,33 @@ func TestDoctorSSHBridge(t *testing.T) {
 	d.sshBridge(container.Info{Name: "ws", Labels: map[string]string{container.LabelWorkspace: root}}, 9)
 	if out.Len() != 0 {
 		t.Fatalf("output without [[ssh]]: %s", out.String())
+	}
+}
+
+// An inbound session with a recorded ssh-proxy pid is ended by SIGTERM to
+// that process; the in-container kill is only the fallback.
+func TestSSHEndInboundPrefersProxyPID(t *testing.T) {
+	calls := sshStubs(t, nil, nil, nil)
+	oTerm := sshTermPID
+	t.Cleanup(func() { sshTermPID = oTerm })
+	var termed []int
+	sshTermPID = func(pid int) error {
+		termed = append(termed, pid)
+		if pid == 4242 {
+			return nil
+		}
+		return syscall.ESRCH
+	}
+	if err := sshEndInbound(container.InboundSession{ExecID: "e1", ID: "cid", Inbound: sshbridge.Inbound{PID: 4242}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 0 || len(termed) != 1 {
+		t.Fatalf("calls %v termed %v", *calls, termed)
+	}
+	if err := sshEndInbound(container.InboundSession{ExecID: "e2", ID: "cid", Inbound: sshbridge.Inbound{PID: 999}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 1 || (*calls)[0] != "kill cid e2" {
+		t.Fatalf("fallback calls %v", *calls)
 	}
 }

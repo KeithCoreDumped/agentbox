@@ -42,7 +42,7 @@ type Event struct {
 	Time                  string         `json:"time"`
 	Event                 string         `json:"event"` // "session" | "passthrough" | ...
 	CLI                   string         `json:"cli"`
-	Mode                  string         `json:"mode,omitempty"` // "host" | "managed"; empty for pre-routing rejects
+	Mode                  string         `json:"mode,omitempty"` // "host" | "managed" | "container" (ssh-proxy --container); empty for pre-routing rejects
 	Reason                string         `json:"reason"`
 	Cwd                   string         `json:"cwd,omitempty"`
 	Workspace             string         `json:"workspace,omitempty"`

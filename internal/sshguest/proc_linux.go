@@ -1,16 +1,14 @@
 //go:build linux
 
-package sshd
+package sshguest
 
 import (
 	"bytes"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 )
 
@@ -65,13 +63,12 @@ func allStats() map[int]procStat {
 }
 
 // liveDescendants lists non-zombie processes whose parent chain reaches
-// root (root itself and pids in exclude are not listed, but the walk
-// passes through them).
-func liveDescendants(root int, exclude map[int]bool) []procStat {
+// root (root itself is not listed).
+func liveDescendants(root int) []procStat {
 	stats := allStats()
 	var out []procStat
 	for pid, st := range stats {
-		if pid == root || exclude[pid] || st.state == 'Z' || st.state == 'X' {
+		if pid == root || st.state == 'Z' || st.state == 'X' {
 			continue
 		}
 		cur := st.ppid
@@ -91,6 +88,12 @@ func liveDescendants(root int, exclude map[int]bool) []procStat {
 	return out
 }
 
+// alive reports whether pid exists and is not a zombie.
+func alive(pid int) bool {
+	st, ok := readStat(pid)
+	return ok && st.state != 'Z' && st.state != 'X'
+}
+
 // cmdline renders /proc/<pid>/cmdline space-separated, falling back to
 // "[comm]" for kernel threads or processes mid-exec.
 func cmdline(pid int) string {
@@ -108,27 +111,22 @@ func cmdline(pid int) string {
 	return "[" + strings.TrimSpace(string(c)) + "]"
 }
 
-// reaper owns every wait in a subreaper process: it reaps all children
-// (orphans included) and hands statuses of registered pids to waiters.
-type reaper struct {
-	mu      sync.Mutex
-	waiters map[int]chan syscall.WaitStatus
-}
-
-func startReaper() *reaper {
-	r := &reaper{waiters: map[int]chan syscall.WaitStatus{}}
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGCHLD)
-	go func() {
-		for {
-			r.reapAll()
-			<-sig
+// isSessionHelper reports whether pid is a live session helper, so a
+// stale pid file never makes us signal an unrelated process.
+func isSessionHelper(pid int) bool {
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "cmdline"))
+	if err != nil || !alive(pid) {
+		return false
+	}
+	for _, a := range bytes.Split(b, []byte{0}) {
+		if string(a) == SessionFlag {
+			return true
 		}
-	}()
-	return r
+	}
+	return false
 }
 
-func (r *reaper) reapAll() {
+func reapZombies() {
 	for {
 		var ws syscall.WaitStatus
 		pid, err := syscall.Wait4(-1, &ws, syscall.WNOHANG, nil)
@@ -138,27 +136,7 @@ func (r *reaper) reapAll() {
 		if err != nil || pid <= 0 {
 			return
 		}
-		r.mu.Lock()
-		if ch, ok := r.waiters[pid]; ok {
-			delete(r.waiters, pid)
-			ch <- ws
-		}
-		r.mu.Unlock()
 	}
-}
-
-// start runs startFn with the reaper locked and registers the returned
-// pid before any status can be delivered.
-func (r *reaper) start(startFn func() (*os.Process, error)) (*os.Process, <-chan syscall.WaitStatus, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	p, err := startFn()
-	if err != nil {
-		return nil, nil, err
-	}
-	ch := make(chan syscall.WaitStatus, 1)
-	r.waiters[p.Pid] = ch
-	return p, ch, nil
 }
 
 var signalNames = map[syscall.Signal]string{

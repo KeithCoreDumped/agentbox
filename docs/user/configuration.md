@@ -268,7 +268,7 @@ NO_PROXY 按白名单转发；SOCKS 仅支持 TCP。程序不读取代理变量�
 
 ## SSH 桥
 
-`[[ssh]]` 让容器内的 agent 用原生 OpenSSH（`ssh`、`scp`、`sftp`、`rsync`、`git`、`-L`/`-R`/`-A`）进入另一台主机上的 agentbox workspace 容器。连接由宿主的 ssh 发出，宿主的 SSH 身份不进入容器；只能到达远端 workspace 容器，不能到达远端宿主 shell。
+`[[ssh]]` 让容器内的 agent 用原生 OpenSSH（`ssh`、`scp`、`sftp`、`rsync`、`git`、`-L`/`-R`）进入另一台主机上的 agentbox workspace 容器。连接由宿主的 ssh 发出，宿主的 SSH 身份不进入容器；只能到达远端 workspace 容器，不能到达远端宿主 shell。
 
 在 workspace grant 中添加（`agentbox grant edit .`）：
 
@@ -283,7 +283,7 @@ workspace = "a1b2c3"    # 远端 workspace：登记路径或 ID 前缀
 * `[[ssh]]` 每次打开连接时重新读取，修改后无需 `grant apply`，也不换容器。
 * 容器内 `/etc/ssh/ssh_config.d/agentbox.conf` 列出已授权的名字，可直接 `ssh gpu`、`scp f gpu:`、`rsync -a dir gpu:`。会话开始、`agentbox exec` 与 `grant apply` 时刷新；容器内 `~/.ssh/config` 中的同名设置优先。
 * 远端命令与 sftp 都从远端 workspace 根目录开始，相对路径落在该目录。远端容器停止时自动启动；需要 `upgrade`、迁移或正在维护时拒绝，并提示应由谁处理。
-* 前提：本机能以 `ssh -o BatchMode=yes <host> true` 免交互登录（密钥或 agent），且已接受远端 host key；远端安装 agentbox（默认依次查找非登录 `PATH`、`~/.local/bin/agentbox`、登录与交互 shell 的 `PATH`，找不到时设置 `agentbox`）。两端容器都需要 helper 协议 9，旧容器执行 `agentbox upgrade`。
+* 前提：本机能以 `ssh -o BatchMode=yes <host> true` 免交互登录（密钥或 agent），且已接受远端 host key；远端安装 agentbox（默认依次查找非登录 `PATH`、`~/.local/bin/agentbox`、登录与交互 shell 的 `PATH`，找不到时设置 `agentbox`）。本机容器需要 helper 协议 9，远端 workspace 容器需要 10，旧容器执行 `agentbox upgrade`。
 * 远端 ssh-proxy 由 sshd 以非登录 shell 启动，启动时会读取远端登录 shell（`$SHELL -lc`，5 秒超时）的 `PATH`，排在 sshd 给出的 `PATH` 之前。查找宿主 uv 等工具时，看到的目录与远端终端会话一致。只写在交互 shell 配置里的目录（如 `~/.bashrc` 中非交互即返回的判断之后）不会被读到，应改写到 `~/.profile` 等登录配置中。
 * 含 `[[ssh]]` 的 workspace 在容器运行期间常驻一个宿主 reaper 与隧道进程。
 
