@@ -4,6 +4,28 @@
 
 记录从下列版本开始，此前的版本不再补记。
 
+## v2.14.0-alpha.4
+
+### 破坏性变更
+
+* SSH 桥改名为 remote，不保留兼容：grant 中的 `[[ssh]]` 改为 `[[remote]]`，键 `workspace` 改为 `target`；命令 `agentbox ssh check|sessions|disconnect` 改为 `agentbox remote check|sessions|disconnect`。仍含 `[[ssh]]` 的 grant 报配置错误（退出码 95），提示改名。迁移：`agentbox grant edit` 把 `[[ssh]]` 改为 `[[remote]]`、`workspace` 改为 `target`。原 `workspace` 的 ID 前缀写法不再接受，`target` 须写 workspace 路径、`agentbox list` 显示的 12 位 ID 或完整 ID。
+* helper 协议升为 10。作为 remote 目标的 workspace（本机或远端）需要协议 10，旧容器报 `too old for the ssh bridge`。迁移：在作为目标的各 workspace 运行 `agentbox upgrade`；只发起连接的一侧仍只需协议 9。
+* 移除容器内的 SSH 服务端（`agentbox-exec --sshd-stdio`）、agent 转发（`-A`）与 X11 转发。SSH 服务改由目标所在宿主的 `ssh-proxy` 提供，经 `docker exec` 进入目标容器。
+* 会话中的程序被信号 N 杀死时，`ssh` 的退出码为 128+N，不再收到 exit-signal；远端主机 shell 目标下为 255，与连接错误无法区分。
+
+### 新增
+
+* `[[remote]]` 可访问三类目标：本机或远端的 agentbox workspace、本机或远端的任意 Docker 容器（新键 `user` 指定容器内用户），以及远端主机 shell（有 `host`、省略 `target`）。省略 `host` 表示本机，本机目标不经过 ssh。`target` 依次解析为 workspace 路径、workspace ID、容器名或至少 12 位的容器 ID。见[配置](docs/user/configuration.md#remote-访问)。
+* `host` 支持 `user@host[:port]` 与 IPv6 写法，由 agentbox 拆分后交给 ssh。
+* 认证：新键 `password`（明文，宿主 OpenSSH 8.4 或更新）与 `identity`（私钥路径），二者互斥。agentbox 自动建立并复用到每个主机的 ssh 主连接，在自己的 known_hosts（`~/.local/state/agentbox/ssh/known_hosts`）中首次连接自动接受 host key，key 变化时拒绝并给出删除旧条目的命令。不再要求宿主预先免交互登录并接受 host key（不写 `password`、`identity` 的条目仍须能免交互登录）。`grant show` 隐藏密码。
+* 非 workspace 容器的端口转发：`--network host` 时宿主直接拨号或监听，其他情况按需启动中继（Linux rootless Docker 上经 `nsenter`，否则为共享目标网络的 helper 容器），目标重启后自动重建。`agentbox doctor` 报告无主的 helper 容器。
+* `agentbox remote check` 新增 `--all-workspaces`、`-v`，可一次检查多个条目，按条目列出通路、结果、能力（shell、sftp、转发方式）与警告；对特权容器、挂载 Docker socket 或宿主目录的容器以及主机 shell 给出警告。`agentbox remote sessions` 同时列出 ssh 主连接。
+* `agentbox doctor` 在 workspace 根目录或 grant 挂载覆盖 grant 目录、且有 `[[remote]]` 密码时警告容器能读到密码。
+
+### 变更
+
+* remote 流量不经过 `network = "proxy"` 的规则，本机目标同样如此。
+
 ## v2.14.0-alpha.3
 
 ### 修复
