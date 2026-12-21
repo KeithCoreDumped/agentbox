@@ -28,14 +28,29 @@ func newMaster(fd int) *os.File {
 // its input; reads end with io.EOF once the program and everything that
 // inherited the slave are gone.
 func StartPTY(cmd *exec.Cmd, p PTY) (*Master, error) {
+	return startPTY(cmd, p, true)
+}
+
+// StartPTYCooked is StartPTY with the slave left in the default
+// (cooked) line discipline, for a program that copies the terminal's
+// modes to the far end and switches it to raw mode itself: ssh -tt sends
+// the modes it finds as its pty-req, so a raw slave would give the
+// remote terminal no echo, no ICRNL and no signals.
+func StartPTYCooked(cmd *exec.Cmd, p PTY) (*Master, error) {
+	return startPTY(cmd, p, false)
+}
+
+func startPTY(cmd *exec.Cmd, p PTY, raw bool) (*Master, error) {
 	m, s, err := openPTY()
 	if err != nil {
 		return nil, err
 	}
 	defer s.Close()
-	if _, err := term.MakeRaw(int(s.Fd())); err != nil {
-		_ = m.Close()
-		return nil, err
+	if raw {
+		if _, err := term.MakeRaw(int(s.Fd())); err != nil {
+			_ = m.Close()
+			return nil, err
+		}
 	}
 	_ = unix.IoctlSetWinsize(int(s.Fd()), unix.TIOCSWINSZ, winsize(p.Cols, p.Rows, p.Width, p.Height))
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = s, s, s

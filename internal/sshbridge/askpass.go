@@ -51,9 +51,9 @@ const (
 // RunAskpass is `agentbox __ssh-askpass PROMPT`: it prints the password
 // of the master being established and exits 0, or exits 1 without output
 // for any prompt it does not answer. The askpass server answers once per
-// ssh process (identified by this process's parent), so a wrong password
-// is submitted at most once even when the server offers both password
-// and keyboard-interactive.
+// ssh process (identified by this process's parent); together with one
+// authentication method per ssh (EnsureMaster) a wrong password is
+// submitted once.
 func RunAskpass(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 1 || !AskpassAnswers(args[0], os.Getenv("SSH_ASKPASS_PROMPT")) {
 		fmt.Fprintln(stderr, "agentbox: ssh askpass: not answering this prompt (agentbox only answers the password prompt once)")

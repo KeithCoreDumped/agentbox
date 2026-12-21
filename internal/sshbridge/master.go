@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -180,7 +182,10 @@ func OuterArgvVia(d Dest, socket, remoteCmd string) []string {
 // off the master; -O forward adds forwardings later. -N with
 // ControlPersist returns once authenticated, leaving the master in the
 // background (it does not hold the caller's stdio).
-func masterArgv(d Dest, a Auth, socket string) []string {
+//
+// method is the single PreferredAuthentications method of a password
+// master (authPassword or authKbdInteractive); other masters ignore it.
+func masterArgv(d Dest, a Auth, socket, method string) []string {
 	argv := append(sshBase(),
 		"-o", "ControlMaster=yes",
 		"-o", "ControlPath="+sshPath(socket, true),
@@ -198,13 +203,17 @@ func masterArgv(d Dest, a Auth, socket string) []string {
 	)
 	switch {
 	case a.Password != "":
-		// Not BatchMode: askpass must run. One prompt per method, and
-		// askpass answers only once per ssh, so a wrong password is
-		// submitted once even when both methods are offered.
+		// Not BatchMode: askpass must run. One method per ssh: with both
+		// enabled, ssh still sends an empty keyboard-interactive answer
+		// after askpass declines the second prompt, and PAM logs a
+		// second failure for one wrong password.
+		if method == "" {
+			method = authPassword
+		}
 		argv = append(argv,
 			"-o", "BatchMode=no",
 			"-o", "NumberOfPasswordPrompts=1",
-			"-o", "PreferredAuthentications=password,keyboard-interactive",
+			"-o", "PreferredAuthentications="+method,
 		)
 	case a.Identity != "":
 		argv = append(argv,
@@ -299,6 +308,11 @@ func masterAlive(ctx context.Context, d Dest, socket string) bool {
 // establishing a new master. Failures are *Failure (SSHFailure) or
 // context/local errors.
 //
+// A password master enables one method per ssh: password first; when
+// that is refused and the server lists keyboard-interactive but not
+// password among the methods that can continue, one keyboard-interactive
+// attempt follows. A wrong password thus reaches the server once.
+//
 // `-O check` cannot see a remote that went away while the local master
 // still runs: when a use through ExecArgv fails with ssh's 255 and no
 // output, call RenewMaster once and retry.
@@ -345,15 +359,49 @@ func ensureMaster(ctx context.Context, d Dest, a Auth, renew bool, since time.Ti
 	if err := os.Remove(sock); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	if err := startMaster(ctx, d, a, sock); err != nil {
+	err = startMaster(ctx, d, a, sock, authPassword)
+	if a.Password != "" && retryKbdInteractive(err) {
+		// The server does not offer the password method: nothing was
+		// submitted, so one keyboard-interactive attempt follows.
+		if rerr := os.Remove(sock); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			return "", rerr
+		}
+		err = startMaster(ctx, d, a, sock, authKbdInteractive)
+	}
+	if err != nil {
 		return "", err
 	}
 	return sock, nil
 }
 
-func startMaster(ctx context.Context, d Dest, a Auth, sock string) error {
+// Methods a password master tries, one per ssh.
+const (
+	authPassword       = "password"
+	authKbdInteractive = "keyboard-interactive"
+)
+
+// deniedMethodsRE captures the methods ssh lists when it gives up:
+// "user@host: Permission denied (publickey,keyboard-interactive)."
+var deniedMethodsRE = regexp.MustCompile(`Permission denied \(([^)]*)\)`)
+
+// retryKbdInteractive reports whether a password-method attempt failed
+// because the server offers keyboard-interactive but not password.
+func retryKbdInteractive(err error) bool {
+	var f *Failure
+	if !errors.As(err, &f) || f.ExitCode != 255 {
+		return false
+	}
+	m := deniedMethodsRE.FindAllStringSubmatch(f.Stderr, -1)
+	if m == nil {
+		return false
+	}
+	methods := strings.Split(m[len(m)-1][1], ",")
+	return !slices.Contains(methods, authPassword) && slices.Contains(methods, authKbdInteractive)
+}
+
+func startMaster(ctx context.Context, d Dest, a Auth, sock, method string) error {
 	_ = EnsureKnownHosts() // unwritable: the master still works, nothing is recorded
-	argv := masterArgv(d, a, sock)
+	argv := masterArgv(d, a, sock, method)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	// No controlling terminal and stdin /dev/null: ssh must use askpass
 	// (or fail in BatchMode), never prompt on a tty, and the master must

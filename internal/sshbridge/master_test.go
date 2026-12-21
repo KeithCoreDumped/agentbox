@@ -174,10 +174,10 @@ func TestArgv(t *testing.T) {
 	}{
 		{Auth{}, []string{"BatchMode=yes"}, []string{"-i", "NumberOfPasswordPrompts=1"}, nil},
 		{Auth{Identity: "/k/id x"}, []string{"BatchMode=yes", "-i", "/k/id x", "IdentitiesOnly=yes"}, []string{"NumberOfPasswordPrompts=1"}, nil},
-		{Auth{Password: "Zq9xSecret"}, []string{"BatchMode=no", "NumberOfPasswordPrompts=1", "PreferredAuthentications=password,keyboard-interactive"},
+		{Auth{Password: "Zq9xSecret"}, []string{"BatchMode=no", "NumberOfPasswordPrompts=1", "PreferredAuthentications=password"},
 			[]string{"BatchMode=yes", "-i", "Zq9xSecret"}, nil},
 	} {
-		got := masterArgv(d, tc.a, "/s/k")
+		got := masterArgv(d, tc.a, "/s/k", "")
 		if got[0] != "ssh" || got[1] != "-F" || got[2] != "/cfg" {
 			t.Errorf("%s: no -F: %q", tc.a.Method(), got)
 		}
@@ -196,9 +196,37 @@ func TestArgv(t *testing.T) {
 		}
 	}
 
+	if got := masterArgv(d, Auth{Password: "x"}, "/s/k", authKbdInteractive); !contains(got, "PreferredAuthentications=keyboard-interactive") || contains(got, "PreferredAuthentications=password") {
+		t.Errorf("keyboard-interactive attempt: %q", got)
+	}
+	if got := masterArgv(d, Auth{}, "/s/k", authKbdInteractive); contains(got, "PreferredAuthentications=keyboard-interactive") {
+		t.Errorf("method applied to a non-password master: %q", got)
+	}
+
 	t.Setenv("XDG_STATE_HOME", "/st ate")
-	if got := masterArgv(d, Auth{}, "/s/a b"); !contains(got, `ControlPath="/s/a b"`) || !contains(got, `UserKnownHostsFile="/st ate/agentbox/ssh/known_hosts"`) {
+	if got := masterArgv(d, Auth{}, "/s/a b", ""); !contains(got, `ControlPath="/s/a b"`) || !contains(got, `UserKnownHostsFile="/st ate/agentbox/ssh/known_hosts"`) {
 		t.Fatalf("paths with spaces not quoted: %q", got)
+	}
+}
+
+func TestRetryKbdInteractive(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{SSHFailure(255, "alice@h: Permission denied (publickey,keyboard-interactive)."), true},
+		{SSHFailure(255, "alice@h: Permission denied (keyboard-interactive)."), true},
+		{SSHFailure(255, "alice@h: Permission denied (publickey,password,keyboard-interactive)."), false},
+		{SSHFailure(255, "alice@h: Permission denied (publickey,password)."), false},
+		{SSHFailure(255, "alice@h: Permission denied (publickey)."), false},
+		{SSHFailure(255, "Connection refused"), false},
+		{SSHFailure(1, "Permission denied (keyboard-interactive)."), false},
+		{errors.New("Permission denied (keyboard-interactive)."), false},
+		{nil, false},
+	} {
+		if got := retryKbdInteractive(tc.err); got != tc.want {
+			t.Errorf("retryKbdInteractive(%v) = %v, want %v", tc.err, got, tc.want)
+		}
 	}
 }
 
