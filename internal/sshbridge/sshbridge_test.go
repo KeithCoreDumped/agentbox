@@ -12,23 +12,24 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
-func TestRemoteCommand(t *testing.T) {
-	cases := []struct{ ab, ws, want string }{
-		{"/opt/bin/agentbox", "a1b2c3", `'/opt/bin/agentbox' ssh-proxy 'a1b2c3'`},
-		{"~/.local/bin/agentbox", "/home/a/src/p", `"$HOME"/'.local/bin/agentbox' ssh-proxy '/home/a/src/p'`},
-		{"/x/it's", "~/w", `'/x/it'\''s' ssh-proxy '~/w'`},
+func TestProxyCommand(t *testing.T) {
+	cases := []struct{ ab, target, user, want string }{
+		{"/opt/bin/agentbox", "a1b2c3", "", `'/opt/bin/agentbox' 'ssh-proxy' '--target' 'a1b2c3'`},
+		{"~/.local/bin/agentbox", "/home/a/src/p", "", `"$HOME"/'.local/bin/agentbox' 'ssh-proxy' '--target' '/home/a/src/p'`},
+		{"/x/it's", "~/w", "pg:pg", `'/x/it'\''s' 'ssh-proxy' '--target' '~/w' '--user' 'pg:pg'`},
 	}
 	for _, c := range cases {
-		if got := RemoteCommand(c.ab, c.ws); got != c.want {
-			t.Errorf("RemoteCommand(%q, %q) = %s, want %s", c.ab, c.ws, got, c.want)
+		if got := ProxyCommand(c.ab, c.target, c.user); got != c.want {
+			t.Errorf("ProxyCommand(%q, %q, %q) = %s, want %s", c.ab, c.target, c.user, got, c.want)
 		}
 	}
 }
 
 // The quoted command, run by a real sh, yields exactly the intended argv.
-func TestRemoteCommandShellRoundTrip(t *testing.T) {
+func TestProxyCommandShellRoundTrip(t *testing.T) {
 	sh, err := exec.LookPath("sh")
 	if err != nil {
 		t.Skip("no sh")
@@ -43,26 +44,26 @@ func TestRemoteCommandShellRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{ab, "~/bin/agentbox"} {
-		cmd := exec.Command(sh, "-c", RemoteCommand(path, "/w/a b'$(id)"))
+		cmd := exec.Command(sh, "-c", ProxyCommand(path, "/w/a b'$(id)", "u"))
 		cmd.Env = append(os.Environ(), "HOME="+home)
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
-		want := ab + "\nssh-proxy\n/w/a b'$(id)\n"
+		want := ab + "\nssh-proxy\n--target\n/w/a b'$(id)\n--user\nu\n"
 		if string(out) != want {
 			t.Errorf("%s: got %q, want %q", path, out, want)
 		}
 	}
 }
 
-func TestOuterArgv(t *testing.T) {
-	argv := OuterArgv("gpu-host", "cmd")
+func TestOuterArgvVia(t *testing.T) {
+	argv := OuterArgvVia(Dest{User: "u", Host: "gpu-host", Port: "2222"}, "/s/cm", "cmd")
 	if argv[0] != "ssh" || argv[len(argv)-3] != "--" || argv[len(argv)-2] != "gpu-host" || argv[len(argv)-1] != "cmd" {
 		t.Fatalf("argv = %q", argv)
 	}
 	joined := strings.Join(argv, " ")
-	for _, want := range []string{"BatchMode=yes", "ClearAllForwardings=yes", "ForwardAgent=no", "ForwardX11=no", " -T "} {
+	for _, want := range []string{"-S /s/cm", "ControlMaster=no", "ProxyCommand=/usr/bin/false", "BatchMode=yes", "ClearAllForwardings=yes", "ForwardAgent=no", "ForwardX11=no", " -T ", "-l u", "-p 2222"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("argv lacks %q: %s", want, joined)
 		}
@@ -180,20 +181,22 @@ func TestAgentMessages(t *testing.T) {
 		want []string
 	}{
 		{ExitFailure(255, "Permission denied (publickey)."), []string{
-			"agentbox: ssh gpu: cannot reach host gpu-host (ssh authentication or connection failed); stop and ask the user to run: agentbox ssh check gpu"}},
-		{ExitFailure(127, "sh: agentbox: not found"), []string{"agentbox was not found on host gpu-host", "stop and ask the user", "agentbox ssh check gpu"}},
+			"agentbox: ssh gpu: cannot reach host gpu-host (ssh authentication or connection failed); stop and ask the user to run: agentbox remote check gpu"}},
+		{ExitFailure(127, "sh: agentbox: not found"), []string{"agentbox was not found on host gpu-host", "stop and ask the user", "agentbox remote check gpu"}},
 		{ExitFailure(126, ""), []string{"agentbox was not found on host gpu-host"}},
 		{ExitFailure(1, ""), []string{"did not answer the bridge handshake", "stop and ask the user"}},
 		{AsFailure(&HandshakeError{Line: "x", Reason: "bad"}), []string{"did not answer the bridge handshake"}},
 		{&Failure{Kind: KindUnauthorized, ExitCode: -1}, []string{"not authorized", "stop and ask the user", "agentbox grant edit"}},
 		{&Failure{Kind: KindLocalHelper, ExitCode: -1}, []string{"helper is too old", "stop and ask the user", "agentbox upgrade"}},
-		{RemoteFailure(Fail(CodeNoWorkspace, "no managed workspace with ID a1b2c3")), []string{"was not found (no managed workspace with ID a1b2c3)", "stop and ask the user to fix workspace"}},
+		{RemoteFailure(Fail(CodeNoWorkspace, "no managed workspace with ID a1b2c3")), []string{"was not found (no managed workspace with ID a1b2c3)", "stop and ask the user to fix target"}},
 		{RemoteFailure(Fail(CodeUnmanaged, "/srv/p is not managed")), []string{"is not managed by agentbox", "agentbox manage on gpu-host"}},
 		{RemoteFailure(Fail(CodeUpgrade, "unfinished upgrade operation; run `agentbox upgrade` to resume it")), []string{"needs maintenance", "run `agentbox upgrade` to resume it", "stop and ask the user"}},
-		{RemoteFailure(Fail(CodeMaintenance, "workspace maintenance is in progress")), []string{"under maintenance", "retry in a few minutes", "agentbox ssh disconnect"}},
+		{RemoteFailure(Fail(CodeMaintenance, "workspace maintenance is in progress")), []string{"under maintenance", "retry in a few minutes", "agentbox remote disconnect"}},
 		{RemoteFailure(Fail(CodeHelper, "container helper protocol 8, the bridge needs 9")), []string{"too old for the ssh bridge", "agentbox upgrade"}},
 		{RemoteFailure(Fail(CodeConfig, "grant error")), []string{"configuration on host gpu-host is invalid", "agentbox grant check"}},
-		{RemoteFailure(Fail(CodeInternal, "docker: daemon down")), []string{"failed (docker: daemon down)", "agentbox ssh check gpu"}},
+		{RemoteFailure(Fail(CodeInternal, "docker: daemon down")), []string{"failed (docker: daemon down)", "agentbox remote check gpu"}},
+		{RemoteFailure(Fail(CodeNotRunning, "container pg is not running")), []string{"is not running", "start it"}},
+		{&Failure{Kind: KindTimeout, Detail: "no handshake within 2m0s", ExitCode: -1}, []string{"did not answer in time", "may still be starting", "wait a few minutes and retry", "agentbox remote check gpu"}},
 	}
 	for _, c := range cases {
 		msg := c.f.AgentMessage("gpu", "gpu-host")
@@ -208,6 +211,12 @@ func TestAgentMessages(t *testing.T) {
 		if c.f.Error() == "" {
 			t.Error("empty Error()")
 		}
+	}
+	if msg := RemoteFailure(Fail(CodeNoWorkspace, "x")).AgentMessage("db", ""); !strings.Contains(msg, "the target on this host was not found") {
+		t.Errorf("local message: %s", msg)
+	}
+	if msg := ExitFailure(1, "").AgentMessage("db", ""); !strings.Contains(msg, "agentbox on this host failed before the bridge handshake") || strings.Contains(msg, "install") {
+		t.Errorf("local incompatible message: %s", msg)
 	}
 	// ssh stderr goes to host logs, never to the agent.
 	f := ExitFailure(255, "secret-ish host detail")
@@ -239,12 +248,12 @@ func TestDiscoverCacheAndForget(t *testing.T) {
 	calls := 0
 	run := func(_ context.Context, argv []string, stdin []byte) (Result, error) {
 		calls++
-		if !reflect.DeepEqual(argv, ProbeArgv("gpu-host")) || string(stdin) != probeScript {
+		if !reflect.DeepEqual(argv, []string{"probe"}) || string(stdin) != probeScript {
 			t.Errorf("argv %q", argv)
 		}
 		return Result{Stdout: []byte("hi from bashrc\n" + probeBegin + "\npath=/home/a/.local/bin/agentbox\nvia=default\nversion=agentbox v9\n" + probeEnd + "\n")}, nil
 	}
-	r, err := Discover(context.Background(), "gpu-host", run)
+	r, err := Discover(context.Background(), "gpu-host", []string{"probe"}, run)
 	if err != nil || r.Path != "/home/a/.local/bin/agentbox" || r.Host != "gpu-host" {
 		t.Fatalf("%#v %v", r, err)
 	}
@@ -254,10 +263,10 @@ func TestDiscoverCacheAndForget(t *testing.T) {
 	if fi, err := os.Stat(CacheFile()); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("cache file: %v %v", fi, err)
 	}
-	if p, err := ResolvePath(context.Background(), "gpu-host", "", run); err != nil || p != r.Path || calls != 1 {
+	if p, err := ResolvePath(context.Background(), "gpu-host", "", []string{"probe"}, run); err != nil || p != r.Path || calls != 1 {
 		t.Fatalf("resolve from cache: %q %v calls=%d", p, err, calls)
 	}
-	if p, _ := ResolvePath(context.Background(), "gpu-host", "/explicit", run); p != "/explicit" {
+	if p, _ := ResolvePath(context.Background(), "gpu-host", "/explicit", []string{"probe"}, run); p != "/explicit" {
 		t.Fatal("explicit ignored")
 	}
 	if err := Forget("gpu-host"); err != nil {
@@ -269,7 +278,7 @@ func TestDiscoverCacheAndForget(t *testing.T) {
 	if err := Forget("never"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ResolvePath(context.Background(), "gpu-host", "", run); err != nil || calls != 2 {
+	if _, err := ResolvePath(context.Background(), "gpu-host", "", []string{"probe"}, run); err != nil || calls != 2 {
 		t.Fatalf("rediscover: %v calls=%d", err, calls)
 	}
 }
@@ -289,7 +298,7 @@ func TestDiscoverFailures(t *testing.T) {
 		{Result{ExitCode: 1, Stdout: []byte("fish: unknown command sh\n")}, KindIncompatible},
 	}
 	for i, c := range cases {
-		_, err := Discover(context.Background(), "h", ret(c.res))
+		_, err := Discover(context.Background(), "h", []string{"probe"}, ret(c.res))
 		var f *Failure
 		if !errors.As(err, &f) || f.Kind != c.kind {
 			t.Errorf("case %d: %v", i, err)
@@ -360,5 +369,36 @@ func TestRemoteArgsCommand(t *testing.T) {
 	}
 	if got := RemoteArgsCommand("/opt/a b", "x'y"); got != `'/opt/a b' 'x'\''y'` {
 		t.Fatalf("got %s", got)
+	}
+}
+
+func TestRemoteInboundRegistry(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	remove, err := RegisterRemoteInbound(RemoteInbound{ID: "abc123", PID: 42, Kind: "container", Target: "pg", Started: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := RemoteInboundSessions()
+	if err != nil || len(list) != 1 || list[0].PID != 42 || list[0].Target != "pg" {
+		t.Fatalf("%+v %v", list, err)
+	}
+	if _, err := RegisterRemoteInbound(RemoteInbound{ID: "../x"}); err == nil {
+		t.Fatal("bad id accepted")
+	}
+	// A record nobody holds is stale and dropped.
+	stale := filepath.Join(RemoteInboundDir(), "dead.json")
+	if err := os.WriteFile(stale, []byte(`{"id":"dead","pid":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := RemoteInboundSessions(); len(list) != 1 {
+		t.Fatalf("stale record listed: %+v", list)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatal("stale record kept")
+	}
+	remove()
+	if list, _ := RemoteInboundSessions(); len(list) != 0 {
+		t.Fatalf("after remove: %+v", list)
 	}
 }

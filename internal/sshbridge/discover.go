@@ -54,7 +54,7 @@ echo ` + probeEnd + `
 main </dev/null
 `
 
-// ProbeScript returns the discovery script (for `ssh check` output and tests).
+// ProbeScript returns the discovery script (for tests).
 func ProbeScript() string { return probeScript }
 
 // Remote is a discovered remote agentbox.
@@ -97,8 +97,9 @@ func ExecRunner(ctx context.Context, argv []string, stdin []byte) (Result, error
 	return res, nil
 }
 
-// ProbeArgv is the outer ssh argv for discovery on host.
-func ProbeArgv(host string) []string { return OuterArgv(host, "sh -s") }
+// ProbeCommand is the remote command of the discovery ssh; the probe
+// script follows on its stdin.
+const ProbeCommand = "sh -s"
 
 // ParseProbe extracts the result between the sentinels. found is false
 // when the probe ran but found no agentbox. ok is false when no complete
@@ -127,11 +128,12 @@ func ParseProbe(out []byte) (r Remote, found, ok bool) {
 	return Remote{}, false, false
 }
 
-// Discover probes host for agentbox in one ssh call, caches a found path
+// Discover probes a host for agentbox in one ssh call (argv, normally
+// OuterArgvVia(d, socket, ProbeCommand)), caches a found path under host
 // and returns it. Failures are *Failure: KindConnect (ssh exit 255),
 // KindNotFound (probe found nothing), KindIncompatible (no sentinel block).
-func Discover(ctx context.Context, host string, run Runner) (Remote, error) {
-	res, err := run(ctx, ProbeArgv(host), []byte(probeScript))
+func Discover(ctx context.Context, host string, argv []string, run Runner) (Remote, error) {
+	res, err := run(ctx, argv, []byte(probeScript))
 	if err != nil {
 		return Remote{}, fmt.Errorf("ssh %s: %w", host, err)
 	}
@@ -147,7 +149,7 @@ func Discover(ctx context.Context, host string, run Runner) (Remote, error) {
 		return Remote{}, &Failure{Kind: KindNotFound, Detail: "probed PATH, ~/.local/bin, login and interactive shells", ExitCode: -1}
 	}
 	if !ValidRemotePath(r.Path) {
-		return Remote{}, &Failure{Kind: KindNotFound, Detail: "found " + SanitizeLine(r.Path, 200) + ", whose characters the bridge does not pass to a remote shell; set agentbox in the [[ssh]] grant", ExitCode: -1}
+		return Remote{}, &Failure{Kind: KindNotFound, Detail: "found " + SanitizeLine(r.Path, 200) + ", whose characters the bridge does not pass to a remote shell; set agentbox in the [[remote]] entry", ExitCode: -1}
 	}
 	r.Host = host
 	r.Checked = now()
@@ -159,16 +161,16 @@ func Discover(ctx context.Context, host string, run Runner) (Remote, error) {
 
 // ResolvePath returns the remote agentbox to run on host: explicit when
 // the grant sets it, otherwise the cached path, otherwise a fresh
-// discovery. Callers that fail to open a bridge with a cached path should
-// Forget(host) and retry once (plan §5.2).
-func ResolvePath(ctx context.Context, host, explicit string, run Runner) (string, error) {
+// discovery through argv (see Discover). Callers that fail to open a
+// bridge with a cached path should Forget(host) and retry once.
+func ResolvePath(ctx context.Context, host, explicit string, argv []string, run Runner) (string, error) {
 	if explicit != "" {
 		return explicit, nil
 	}
 	if r, ok := Cached(host); ok {
 		return r.Path, nil
 	}
-	r, err := Discover(ctx, host, run)
+	r, err := Discover(ctx, host, argv, run)
 	if r.Path != "" {
 		return r.Path, nil // a cache write failure still yields the path
 	}
@@ -188,7 +190,7 @@ var now = time.Now
 var remotePathRE = regexp.MustCompile(`^/[A-Za-z0-9._/~+@:=-]*$`)
 
 // ValidRemotePath reports whether a discovered path is absolute and uses
-// only the character set grants allow for agentbox (grants.SSHGrant).
+// only the character set grants allow for agentbox (grants.RemoteGrant).
 func ValidRemotePath(p string) bool { return len(p) <= 1024 && remotePathRE.MatchString(p) }
 
 // CacheFile is the per-host discovery cache: StateDir()/ssh-remote-paths.json.

@@ -63,6 +63,7 @@ func TestSSHProxyArgumentAndResolutionErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	unmanaged, _ := workspace.Canonicalize(t.TempDir())
+	inspectStub(t)
 	cases := []struct {
 		args []string
 		code sshbridge.Code
@@ -72,12 +73,12 @@ func TestSSHProxyArgumentAndResolutionErrors(t *testing.T) {
 		{nil, sshbridge.CodeInternal, 2, "usage"},
 		{[]string{"a", "b"}, sshbridge.CodeInternal, 2, "usage"},
 		{[]string{"--help"}, sshbridge.CodeInternal, 2, "usage"},
-		{[]string{"ffff0000"}, sshbridge.CodeNoWorkspace, 1, "no managed workspace with ID ffff0000"},
-		{[]string{"abc"}, sshbridge.CodeNoWorkspace, 1, "neither an absolute path nor a workspace ID"},
-		{[]string{"my-proj"}, sshbridge.CodeNoWorkspace, 1, "neither an absolute path nor a workspace ID"},
-		{[]string{"/nonexistent/agentbox-ssh"}, sshbridge.CodeNoWorkspace, 1, "no directory"},
-		{[]string{sub}, sshbridge.CodeNoWorkspace, 1, "is inside managed workspace " + root},
-		{[]string{unmanaged}, sshbridge.CodeUnmanaged, 1, "is not a managed workspace"},
+		{[]string{"ffff0000"}, sshbridge.CodeInternal, 2, "usage"},
+		{[]string{"--target", "ffff0000"}, sshbridge.CodeNoWorkspace, 1, "no workspace or container ffff0000"},
+		{[]string{"--target", "my-proj"}, sshbridge.CodeNoWorkspace, 1, "no workspace or container my-proj"},
+		{[]string{"--target", "/nonexistent/agentbox-ssh"}, sshbridge.CodeNoWorkspace, 1, "no directory"},
+		{[]string{"--target", sub}, sshbridge.CodeNoWorkspace, 1, "is inside managed workspace " + root},
+		{[]string{"--target", unmanaged}, sshbridge.CodeUnmanaged, 1, "is not a managed workspace"},
 	}
 	for _, c := range cases {
 		code, h, rest, stderr := runProxy(t, c.args...)
@@ -94,11 +95,22 @@ func TestResolveSSHWorkspace(t *testing.T) {
 	sshProxyEnv(t)
 	root := manageDir(t)
 	id := workspace.ID(root, workspace.DefaultProfile)
-	for _, arg := range []string{root, id, id[:6], strings.ToUpper(id[:12])} {
+	for _, arg := range []string{root, root + "/"} {
 		got, _, ref := resolveSSHWorkspace(arg)
 		if ref != nil || got != root {
 			t.Errorf("%q: %q %v", arg, got, ref)
 		}
+	}
+	// IDs are resolved by resolveProxyTarget, exactly as listed or in full.
+	inspectStub(t)
+	for _, arg := range []string{id, id[:12], strings.ToUpper(id[:12])} {
+		got, ref := resolveProxyTarget(arg)
+		if ref != nil || !got.ws || got.root != root {
+			t.Errorf("%q: %+v %v", arg, got, ref)
+		}
+	}
+	if _, ref := resolveProxyTarget(id[:6]); ref == nil {
+		t.Error("6-digit ID prefix accepted")
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -121,7 +133,7 @@ func TestSSHProxyRefusesMaintenanceAndConfig(t *testing.T) {
 	orig := sshProxyLock
 	t.Cleanup(func() { sshProxyLock = orig })
 	sshProxyLock = func(string) (func() error, error) { return nil, container.ErrMaintenance }
-	code, h, _, _ := runProxy(t, root)
+	code, h, _, _ := runProxy(t, "--target", root)
 	if code != 92 || h.Code != sshbridge.CodeMaintenance {
 		t.Fatalf("maintenance: %d %#v", code, h)
 	}
@@ -132,7 +144,7 @@ func TestSSHProxyRefusesMaintenanceAndConfig(t *testing.T) {
 	if err := os.WriteFile(path, []byte("workspace = \"/elsewhere\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, h, _, _ = runProxy(t, root)
+	code, h, _, _ = runProxy(t, "--target", root)
 	if code != 95 || h.Code != sshbridge.CodeConfig || !strings.Contains(h.Message, "grant check") {
 		t.Fatalf("grant error: %d %#v", code, h)
 	}
@@ -228,7 +240,7 @@ func TestSSHProxySuccess(t *testing.T) {
 		io.WriteString(stdout, "SSH-2.0-raw\r\n")
 		return 0, nil
 	}
-	code, h, rest, stderr := runProxy(t, root)
+	code, h, rest, stderr := runProxy(t, "--target", root)
 	if code != 0 || !h.OK || h.ExecID != execID || rest != "SSH-2.0-raw\r\n" {
 		t.Fatalf("exit %d handshake %#v rest %q stderr %q", code, h, rest, stderr)
 	}
@@ -246,7 +258,7 @@ func TestSSHProxySuccess(t *testing.T) {
 		t.Error("exec ran for an old helper")
 		return 0, nil
 	}
-	code, h, rest, _ = runProxy(t, root)
+	code, h, rest, _ = runProxy(t, "--target", root)
 	if code != 92 || h.Code != sshbridge.CodeHelper || rest != "" {
 		t.Fatalf("old helper: %d %#v %q", code, h, rest)
 	}
@@ -278,13 +290,13 @@ func TestSSHProxyCheckValidatesHostPrerequisites(t *testing.T) {
 	sshProxyLock = func(string) (func() error, error) { return func() error { return nil }, nil }
 	sshProxyFind = func(string) (*container.Info, error) { return nil, nil }
 	writeTestGrant(t, root, fmt.Sprintf("workspace = %q\nuv = true\n", root))
-	code, h, _, _ := runProxy(t, "--check", root)
+	code, h, _, _ := runProxy(t, "--check", "--target", root)
 	if code != 95 || h.OK || h.Code != sshbridge.CodeConfig || !strings.Contains(h.Message, "requires uv on the host PATH") || !strings.Contains(h.Message, "grant check") {
 		t.Fatalf("missing uv: %d %#v", code, h)
 	}
 	restoreUV()
 	restoreUV = grants.SetHostUVForTest("/opt/uv/bin/uv")
-	if code, h, _, _ := runProxy(t, "--check", root); code != 0 || !h.OK {
+	if code, h, _, _ := runProxy(t, "--check", "--target", root); code != 0 || !h.OK {
 		t.Fatalf("host uv present: %d %#v", code, h)
 	}
 }
@@ -306,11 +318,11 @@ func TestSSHProxyAdoptsLoginPATH(t *testing.T) {
 	sshProxyFind = func(string) (*container.Info, error) { return nil, nil }
 	writeTestGrant(t, root, fmt.Sprintf("workspace = %q\nuv = true\n", root))
 	sshProxyLoginPATH = func() string { return "" }
-	if code, h, _, _ := runProxy(t, "--check", root); code != 95 || !strings.Contains(h.Message, "requires uv on the host PATH") {
+	if code, h, _, _ := runProxy(t, "--check", "--target", root); code != 95 || !strings.Contains(h.Message, "requires uv on the host PATH") {
 		t.Fatalf("non-login PATH only: %d %#v", code, h)
 	}
 	sshProxyLoginPATH = func() string { return loginBin + ":/usr/bin" }
-	if code, h, _, _ := runProxy(t, "--check", root); code != 0 || !h.OK {
+	if code, h, _, _ := runProxy(t, "--check", "--target", root); code != 0 || !h.OK {
 		t.Fatalf("login PATH: %d %#v", code, h)
 	}
 	if got, want := os.Getenv("PATH"), loginBin+":/usr/bin:/bin"; got != want {
@@ -319,7 +331,7 @@ func TestSSHProxyAdoptsLoginPATH(t *testing.T) {
 	// The connecting path adopts it before waking the workspace too.
 	t.Setenv("PATH", "/usr/bin:/bin")
 	sshProxyLock = func(string) (func() error, error) { return nil, container.ErrMaintenance }
-	if code, h, _, _ := runProxy(t, root); code != 92 || h.Code != sshbridge.CodeMaintenance {
+	if code, h, _, _ := runProxy(t, "--target", root); code != 92 || h.Code != sshbridge.CodeMaintenance {
 		t.Fatalf("connect: %d %#v", code, h)
 	}
 	if got := os.Getenv("PATH"); !strings.HasPrefix(got, loginBin+":") {

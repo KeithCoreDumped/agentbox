@@ -15,7 +15,9 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/container"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/logging"
+	"github.com/KeithCoreDumped/agentbox/internal/netrelay"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
+	"github.com/KeithCoreDumped/agentbox/internal/sshbridge"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
@@ -25,8 +27,8 @@ var version = "dev"
 
 var refreshExecRuntime = container.RefreshRuntime
 
-// syncSSH pushes the workspace's [[ssh]] names to the container through
-// its reaper (docs/plans/261216-ssh-bridge.md §5.1); best-effort.
+// syncSSH pushes the workspace's [[remote]] names to the container
+// through its reaper; best-effort.
 var syncSSH = container.SyncSSH
 
 const usage = `agentbox — workspace-aware CLI-to-container runtime for coding agents
@@ -59,9 +61,9 @@ Configuration:
   agentbox logs [--last|-f|--proxy|ID]   execution logs
 
 SSH bridge:
-  agentbox ssh check NAME [PATH]         probe the workspace's [[ssh]] entry NAME end to end
-  agentbox ssh sessions                  list outbound and inbound ssh bridge sessions
-  agentbox ssh disconnect NAME|ID|--all  end bridge sessions and list processes they left running
+  agentbox remote check NAME...|--all    check the workspace's [[remote]] entries end to end
+  agentbox remote sessions               list outbound and inbound remote sessions and ssh masters
+  agentbox remote disconnect NAME|ID|--all  end remote sessions and list processes they left running
 
 Host:
   agentbox setup                         link shims to this binary and write the config template
@@ -132,12 +134,20 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdGrant(args[1:], stdout, stderr)
 	case "logs":
 		return cmdLogs(args[1:], stdout, stderr)
-	// Internal: the fixed remote entry of an SSH bridge, run by the outer
-	// ssh of another host (docs/plans/261216-ssh-bridge.md §6.1); not in help.
+	case "remote":
+		return cmdRemote(args[1:], stdout, stderr)
 	case "ssh":
-		return cmdSSH(args[1:], stdout, stderr)
+		fmt.Fprintln(stderr, "Agentbox: `agentbox ssh` was renamed to `agentbox remote` (check, sessions, disconnect)")
+		return 2
+	// Internal: the fixed entry of a remote bridge, run by the reaper or
+	// the outer ssh of another host (docs/plans/261221-remote.md §3); not
+	// in help.
 	case "ssh-proxy":
 		return cmdSSHProxy(args[1:], stdout, stderr)
+	// Hidden: SSH_ASKPASS of an agentbox-managed ssh master
+	// (docs/plans/261221-remote.md §3.4); run by ssh, never by users.
+	case sshbridge.AskpassVerb:
+		return sshbridge.RunAskpass(args[1:], stdout, stderr)
 	// Hidden internal entrypoints spawned detached by the container
 	// provisioning path (docs/design/session-execution.md §4); never user-facing.
 	case "__reaper-spawn", "__reaper":
@@ -148,6 +158,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return container.ReaperSpawn(args[1])
 		}
 		return container.RunReaper(args[1])
+	// Relay into a target network namespace, entered with nsenter by
+	// ssh-proxy on rootless Linux (internal/netrelay).
+	case netrelay.HostCommand:
+		return netrelay.Main()
 	// Run by install.sh after replacing the binary: replace an outdated link
 	// agent (re-registering running uv containers) and outdated reapers.
 	// Best-effort, always exit 0. __link-agent-refresh is the earlier name.

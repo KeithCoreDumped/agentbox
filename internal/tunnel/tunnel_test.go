@@ -245,9 +245,9 @@ func TestBridgeRefusals(t *testing.T) {
 	refuse(strings.Repeat("a", 64), "invalid ssh name")
 	refuse(strings.Repeat("a", 300), "invalid ssh name")
 	host.SetBridgeOpener(func(ctx context.Context, name string) (Endpoint, error) {
-		return nil, errors.New("not authorized:\n ask the user to run: agentbox ssh check " + name)
+		return nil, errors.New("not authorized:\n ask the user to run: agentbox remote check " + name)
 	})
-	refuse("gpu", "not authorized: ask the user to run: agentbox ssh check gpu")
+	refuse("gpu", "not authorized: ask the user to run: agentbox remote check gpu")
 	if n := host.BridgeStreams(); n != 0 {
 		t.Fatalf("streams after refusals: %d", n)
 	}

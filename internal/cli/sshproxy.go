@@ -1,15 +1,15 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"sort"
+
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -18,12 +18,15 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/confighint"
 	"github.com/KeithCoreDumped/agentbox/internal/container"
+	"github.com/KeithCoreDumped/agentbox/internal/dockerexec"
 	"github.com/KeithCoreDumped/agentbox/internal/grants"
 	"github.com/KeithCoreDumped/agentbox/internal/logging"
+	"github.com/KeithCoreDumped/agentbox/internal/netrelay"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/rundir"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
 	"github.com/KeithCoreDumped/agentbox/internal/sshbridge"
+	"github.com/KeithCoreDumped/agentbox/internal/sshd"
 	"github.com/KeithCoreDumped/agentbox/internal/tools"
 	"github.com/KeithCoreDumped/agentbox/internal/workspace"
 )
@@ -34,8 +37,9 @@ var (
 	sshProxyDocker              = "docker"
 	sshProxyLock                = container.LockSession
 	sshProxyEnsure              = container.EnsureHeldRegister
+	sshProxyRefresh             = container.RefreshRuntimeOffline
 	sshProxyProtocol            = container.AppliedProtocol
-	sshProxyExec                = runSSHDStdio
+	sshProxyExec                = serveWorkspace
 	sshProxyFind                = container.Find
 	sshProxyLoginPATH           = func() string { return sshbridge.LoginPATH(os.Getenv("SHELL")) }
 )
@@ -63,17 +67,133 @@ func refuse(code sshbridge.Code, exit int, format string, a ...any) *sshProxyRef
 	return &sshProxyRefusal{code: code, msg: fmt.Sprintf(format, a...), exit: exit}
 }
 
-// cmdSSHProxy implements the internal `agentbox ssh-proxy <ws>`: the fixed
-// entry the outer ssh of an SSH bridge runs on the remote host
-// (docs/plans/261216-ssh-bridge.md §6.1). stdout carries exactly one
-// handshake line (sshbridge.WriteHandshake) and then, on success, the raw
-// byte stream of `agentbox-exec --sshd-stdio` in the workspace container.
-// Everything else (progress, notices, errors) goes to stderr.
+const sshProxyUsage = "usage: agentbox ssh-proxy [--check] --target <workspace path, workspace ID, container name or ID> [--user USER]"
+
+// proxyArgs is the parsed ssh-proxy command line.
+type proxyArgs struct {
+	check  bool
+	host   bool // --host: the host shell of a [[remote]] entry (local only)
+	target string
+	user   string
+	// workspace, profile and name select the [[remote]] entry for --host;
+	// the process re-reads it, so no secret is on the command line.
+	workspace, profile, name string
+}
+
+// parseProxyArgs accepts
 //
-// It wakes the workspace through the same entry as `agentbox exec`
-// (session lock, EnsureHeldRegister with an exec lock named "ssh"), but
-// refuses instead of performing maintenance: see sshProxyEnsureError.
+//	ssh-proxy [--check] --target T [--user U]
+//	ssh-proxy --host --workspace ROOT [--profile P] --name NAME
+//
+// with options in any order. Values are validated with the grant rules.
+func parseProxyArgs(args []string) (proxyArgs, bool) {
+	var a proxyArgs
+	seen := map[string]bool{}
+	for i := 0; i < len(args); i++ {
+		flag := args[i]
+		if seen[flag] {
+			return a, false
+		}
+		seen[flag] = true
+		switch flag {
+		case "--check":
+			a.check = true
+			continue
+		case "--host":
+			a.host = true
+			continue
+		case "--target", "--user", "--workspace", "--profile", "--name":
+		default:
+			return a, false
+		}
+		if i+1 >= len(args) {
+			return a, false
+		}
+		v := args[i+1]
+		i++
+		switch flag {
+		case "--target":
+			if grants.ValidTarget(v) != nil {
+				return a, false
+			}
+			a.target = v
+		case "--user":
+			if grants.ValidUser(v) != nil {
+				return a, false
+			}
+			a.user = v
+		case "--workspace":
+			if !filepath.IsAbs(v) {
+				return a, false
+			}
+			a.workspace = v
+		case "--profile":
+			if v == "" || strings.HasPrefix(v, "-") {
+				return a, false
+			}
+			a.profile = v
+		case "--name":
+			if v == "" || strings.HasPrefix(v, "-") {
+				return a, false
+			}
+			a.name = v
+		}
+	}
+	if a.host {
+		return a, !a.check && a.target == "" && a.user == "" && a.workspace != "" && a.name != ""
+	}
+	return a, a.target != "" && a.workspace == "" && a.profile == "" && a.name == ""
+}
+
+// cmdSSHProxy implements the internal `agentbox ssh-proxy`: the fixed
+// entry a bridge runs on the target's host, locally from the reaper or
+// through the outer ssh (docs/plans/261221-remote.md §3). stdout carries
+// exactly one handshake line (sshbridge.WriteHandshake) and then, on
+// success, the SSH server this process runs (package sshd). Everything
+// else (progress, notices, errors) goes to stderr.
+//
+// --target is resolved by resolveProxyTarget: a workspace is woken
+// through the same entry as `agentbox exec` (session lock,
+// EnsureHeldRegister with an exec lock named "ssh"), refusing instead of
+// performing maintenance (sshProxyEnsureError); any other container is
+// served with the generic executor (cmdSSHProxyContainer).
 func cmdSSHProxy(args []string, stdout, stderr io.Writer) int {
+	a, ok := parseProxyArgs(args)
+	if !ok {
+		fmt.Fprintf(stderr, "agentbox: ssh-proxy: %s\n", sshProxyUsage)
+		_ = sshbridge.WriteHandshake(stdout, sshbridge.Fail(sshbridge.CodeInternal, sshProxyUsage))
+		return 2
+	}
+	switch {
+	case a.host:
+		return cmdSSHProxyHost(a, stdout, stderr)
+	case a.check:
+		return cmdSSHProxyCheck(a, stdout, stderr)
+	}
+	adoptLoginPATH()
+	t, ref := resolveProxyTarget(a.target)
+	if ref == nil && t.ws && a.user != "" {
+		ref = refuse(sshbridge.CodeConfig, 95, "user applies only to non-workspace containers; %s is a workspace, remove user from the [[remote]] entry", a.target)
+	}
+	if ref != nil {
+		execID := session.NewExecID()
+		cat := "agentbox"
+		if ref.exit == 95 {
+			cat = "config"
+		}
+		_ = logging.Append(logging.Event{Event: "reject", CLI: "ssh", Mode: "remote", Reason: "ssh-proxy", Container: a.target, ExecID: execID, Error: ref.Error(), ErrorCategory: &cat})
+		fmt.Fprintf(stderr, "agentbox: ssh-proxy: %s\n", ref.msg)
+		_ = sshbridge.WriteHandshake(stdout, sshbridge.Fail(ref.code, ref.msg))
+		return ref.exit
+	}
+	if !t.ws {
+		return cmdSSHProxyContainer(t.c, a.user, stdout, stderr)
+	}
+	return proxyWorkspace(t.root, t.entry, stdout, stderr)
+}
+
+// proxyWorkspace serves the managed workspace root.
+func proxyWorkspace(root string, entry workspace.Entry, stdout, stderr io.Writer) int {
 	execID := session.NewExecID()
 	fail := func(root string, r *sshProxyRefusal) int {
 		cat := "agentbox"
@@ -86,17 +206,6 @@ func cmdSSHProxy(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agentbox: ssh-proxy: %s\n", r.msg)
 		_ = sshbridge.WriteHandshake(stdout, sshbridge.Fail(r.code, r.msg))
 		return r.exit
-	}
-	if len(args) == 2 && args[0] == "--check" {
-		return cmdSSHProxyCheck(args[1], stdout, stderr)
-	}
-	if len(args) != 1 || args[0] == "" || strings.HasPrefix(args[0], "-") {
-		return fail("", refuse(sshbridge.CodeInternal, 2, "usage: agentbox ssh-proxy <workspace path or ID>"))
-	}
-	adoptLoginPATH()
-	root, entry, ref := resolveSSHWorkspace(args[0])
-	if ref != nil {
-		return fail("", ref)
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -131,7 +240,7 @@ func cmdSSHProxy(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(root, sshProxyEnsureError(err))
 	}
-	if _, report, err := refreshExecRuntime(*c, input); err != nil {
+	if _, report, err := sshProxyRefresh(*c, input); err != nil {
 		if errors.Is(err, tools.ErrInterrupted) {
 			return fail(root, refuse(sshbridge.CodeInternal, 130, "tool download interrupted"))
 		}
@@ -170,7 +279,8 @@ func cmdSSHProxy(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-// errHelperTooOld marks a container whose helper cannot serve --sshd-stdio.
+// errHelperTooOld marks a container whose helper lacks the session entries
+// ssh-proxy runs (sshbridge.MinHelperProtocol).
 type errHelperTooOld struct{ have int }
 
 func (e *errHelperTooOld) Error() string {
@@ -182,8 +292,8 @@ func (e *errHelperTooOld) Error() string {
 var errMigrate = errors.New("container uses an earlier run-directory layout; run `agentbox upgrade` to migrate it")
 
 // sshProxyCheckContainer runs inside the provisioning lock, before the
-// exec lock is taken: the bridge needs a current layout and a helper that
-// serves --sshd-stdio.
+// exec lock is taken: the bridge needs a current layout and a helper with
+// the session entries (sshbridge.MinHelperProtocol).
 func sshProxyCheckContainer(c container.Info) error {
 	if c.LegacyLayout() || !c.SplitRun() {
 		return errMigrate
@@ -233,10 +343,8 @@ func sshProxyEnsureError(err error) *sshProxyRefusal {
 	return refuse(sshbridge.CodeInternal, 92, "failed to start the workspace container: %s", msg)
 }
 
-// resolveSSHWorkspace maps the ssh-proxy argument to a managed workspace:
-// an absolute (or ~/) path naming a registered root, or a unique prefix
-// (at least 4 hex digits) of a registered workspace ID as shown by
-// `agentbox list`. Docker is not consulted.
+// resolveSSHWorkspace maps a workspace path target (absolute or "~/")
+// to a managed workspace root. Docker is not consulted.
 func resolveSSHWorkspace(arg string) (string, workspace.Entry, *sshProxyRefusal) {
 	entries, err := workspace.Entries()
 	if err != nil {
@@ -249,41 +357,24 @@ func resolveSSHWorkspace(arg string) (string, workspace.Entry, *sshProxyRefusal)
 		}
 		arg = filepath.Join(home, rest)
 	}
-	if filepath.IsAbs(arg) {
-		canonical, err := workspace.Canonicalize(arg)
-		if err != nil {
-			return "", workspace.Entry{}, refuse(sshbridge.CodeNoWorkspace, 1, "no directory %s on this host", arg)
-		}
-		if e, ok := entries[canonical]; ok {
-			return canonical, e, nil
-		}
-		roots := make([]string, 0, len(entries))
-		for r := range entries {
-			roots = append(roots, r)
-		}
-		if root := workspace.MatchManagedRoot(canonical, roots); root != "" {
-			return "", workspace.Entry{}, refuse(sshbridge.CodeNoWorkspace, 1, "%s is inside managed workspace %s; name the workspace root", canonical, root)
-		}
-		return "", workspace.Entry{}, refuse(sshbridge.CodeUnmanaged, 1, "%s is not a managed workspace; run `agentbox manage %s`", canonical, canonical)
+	if !filepath.IsAbs(arg) {
+		return "", workspace.Entry{}, refuse(sshbridge.CodeNoWorkspace, 1, "%q is not an absolute path", arg)
 	}
-	prefix := strings.ToLower(arg)
-	if len(prefix) < 4 || len(prefix) > 64 || strings.Trim(prefix, "0123456789abcdef") != "" {
-		return "", workspace.Entry{}, refuse(sshbridge.CodeNoWorkspace, 1, "%q is neither an absolute path nor a workspace ID (at least 4 hex digits, see `agentbox list`)", arg)
+	canonical, err := workspace.Canonicalize(arg)
+	if err != nil {
+		return "", workspace.Entry{}, refuse(sshbridge.CodeNoWorkspace, 1, "no directory %s on this host", arg)
 	}
-	var matches []string
-	for root, e := range entries {
-		if strings.HasPrefix(workspace.ID(root, e.Profile), prefix) {
-			matches = append(matches, root)
-		}
+	if e, ok := entries[canonical]; ok {
+		return canonical, e, nil
 	}
-	sort.Strings(matches)
-	switch len(matches) {
-	case 0:
-		return "", workspace.Entry{}, refuse(sshbridge.CodeNoWorkspace, 1, "no managed workspace with ID %s (see `agentbox list`)", prefix)
-	case 1:
-		return matches[0], entries[matches[0]], nil
+	roots := make([]string, 0, len(entries))
+	for r := range entries {
+		roots = append(roots, r)
 	}
-	return "", workspace.Entry{}, refuse(sshbridge.CodeNoWorkspace, 1, "workspace ID %s is ambiguous (%s); use a longer ID", prefix, strings.Join(matches, ", "))
+	if root := workspace.MatchManagedRoot(canonical, roots); root != "" {
+		return "", workspace.Entry{}, refuse(sshbridge.CodeNoWorkspace, 1, "%s is inside managed workspace %s; name the workspace root", canonical, root)
+	}
+	return "", workspace.Entry{}, refuse(sshbridge.CodeUnmanaged, 1, "%s is not a managed workspace; run `agentbox manage %s`", canonical, canonical)
 }
 
 // writeInboundSidecar records the inbound session at exec/<id>.ssh.json
@@ -293,6 +384,7 @@ func writeInboundSidecar(runRW, execID, root string) (func(), error) {
 		Peer:      sshbridge.PeerFromSSHConnection(os.Getenv("SSH_CONNECTION")),
 		Workspace: root,
 		Started:   time.Now().UTC(),
+		PID:       os.Getpid(),
 	})
 	if err != nil {
 		return nil, err
@@ -309,86 +401,107 @@ func writeInboundSidecar(runRW, execID, root string) (func(), error) {
 	return func() { _ = d.Remove(rel); _ = d.Close() }, nil
 }
 
-// runSSHDStdio runs `agentbox-exec --sshd-stdio` in the workspace
-// container with stdio passed through raw. No host environment is
-// forwarded: the only -e is AGENTBOX_EXEC_ID. On TERM/INT/HUP the session
-// is reverse-killed like a shim session (docs/design/session-execution.md
-// §4); a SIGKILL is covered by the reaper via the released exec lock.
-func runSSHDStdio(c container.Info, root, execID string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
-	cmd := exec.Command(sshProxyDocker, "exec", "-i", "-w", root, "-e", "AGENTBOX_EXEC_ID="+execID,
-		c.ID, container.GuestExecBin, "--sshd-stdio")
-	var errHead container.SampleWriter
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, io.MultiWriter(stderr, &errHead)
+// serveWorkspace runs the SSH server in this process on stdin/stdout
+// with the workspace executor: every session channel is a docker exec of
+// agentbox-exec in the workspace container (docs/plans/261221-remote.md
+// §3.1), and port forwarding runs agentbox-exec --netns-relay there.
+// TERM/INT/HUP end the connection gracefully (the executor's hangup:
+// SIGHUP, grace, detached-process report in exec/<id>.detached); a
+// SIGKILL is covered by the reaper, whose --kill of the released exec
+// lock runs the same hangup in the container.
+func serveWorkspace(c container.Info, root, execID string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	ex := &dockerexec.WS{
+		Docker:    sshProxyDocker,
+		Container: c.ID,
+		Dir:       root,
+		ExecID:    execID,
+		Helper:    container.GuestExecBin,
+		Log:       stderr,
+	}
+	var fwd sshd.Forwarder
+	if l, err := netrelay.Select(context.Background(), c.ID, true, ""); err != nil {
+		fmt.Fprintf(stderr, "agentbox: ssh-proxy: port forwarding unavailable: %v\n", err)
+	} else {
+		client := netrelay.NewClient(l)
+		defer client.Close()
+		fwd = client
+	}
+	return serveSSH(ex, fwd, stdin, stdout, stderr)
+}
+
+// serveSSH serves one SSH connection on stdio until it ends or a
+// termination signal arrives; it returns 128+N after signal N. fwd may
+// be nil (forwarding refused).
+func serveSSH(ex sshd.Executor, fwd sshd.Forwarder, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigCh)
-	if err := cmd.Start(); err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return 0, &session.ProvisionError{Cause: container.ErrDockerNotFound.Error()}
-		}
-		return 0, &session.ProvisionError{Cause: "docker: " + err.Error()}
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	var killedBy atomic.Int32
-	done := make(chan struct{})
-	defer close(done)
 	go func() {
 		select {
 		case s := <-sigCh:
 			if sc, ok := s.(syscall.Signal); ok {
 				killedBy.Store(int32(sc))
 			}
-			_ = container.KillExec(c.ID, execID)
-			_ = cmd.Process.Kill()
-		case <-done:
+			cancel()
+		case <-ctx.Done():
 		}
 	}()
-	err := cmd.Wait()
-	if err == nil {
-		return 0, nil
+	err := sshd.Serve(ctx, &stdioConn{r: stdin, w: stdout}, sshd.Options{Executor: ex, Forwarder: fwd, Log: stderr})
+	if s := killedBy.Load(); s > 0 {
+		return 128 + int(s), nil
 	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		return 0, &session.ProvisionError{Cause: "docker: " + err.Error()}
+	if err != nil {
+		return 0, &session.ProvisionError{Cause: err.Error()}
 	}
-	code := exitErr.ExitCode()
-	if code < 0 {
-		if s := killedBy.Load(); s > 0 {
-			return 128 + int(s), nil
-		}
-		// The docker client died some other way (e.g. SIGPIPE after the
-		// outer connection closed): do not leave sshd-stdio behind.
-		_ = container.KillExec(c.ID, execID)
-		return 0, &session.ProvisionError{Cause: "docker exec terminated by signal"}
+	return 0, nil
+}
+
+// stdioConn is ssh-proxy's stdin/stdout as one stream.
+type stdioConn struct {
+	r io.Reader
+	w io.Writer
+}
+
+func (s *stdioConn) Read(p []byte) (int, error)  { return s.r.Read(p) }
+func (s *stdioConn) Write(p []byte) (int, error) { return s.w.Write(p) }
+func (s *stdioConn) Close() error {
+	if c, ok := s.w.(io.Closer); ok {
+		_ = c.Close()
 	}
-	if cause := container.DockerExitCause(code, errHead.String(), ""); cause != "" {
-		return 0, &session.ProvisionError{Cause: "docker: " + cause}
-	}
-	return code, nil
+	return nil
 }
 
 // SSHCheckID is the exec-ID token of a successful `ssh-proxy --check`
 // handshake; no session is started.
 const SSHCheckID = "check"
 
-// cmdSSHProxyCheck implements `agentbox ssh-proxy --check <ws>`, run by
-// `agentbox ssh check` on the remote host. It resolves the workspace and
-// reports whether ssh-proxy would accept it, without creating, starting
-// or registering anything: one handshake line (ok with the token
-// "check", or the refusal ssh-proxy would send), then on success
-// key=value lines (workspace, container, helper, version).
-func cmdSSHProxyCheck(arg string, stdout, stderr io.Writer) int {
+// cmdSSHProxyCheck implements `agentbox ssh-proxy --check --target T
+// [--user U]`, run by `agentbox remote check` on the target's host. It
+// resolves the target and reports whether ssh-proxy would accept it,
+// without creating, starting or registering anything: one handshake line
+// (ok with the token "check", or the refusal ssh-proxy would send), then
+// on success key=value lines: kind, workspace or container, state,
+// helper, shell, sftp, forward, warning (repeated) and version.
+func cmdSSHProxyCheck(a proxyArgs, stdout, stderr io.Writer) int {
 	fail := func(r *sshProxyRefusal) int {
 		_ = sshbridge.WriteHandshake(stdout, sshbridge.Fail(r.code, r.msg))
 		return r.exit
 	}
-	if arg == "" || strings.HasPrefix(arg, "-") {
-		return fail(refuse(sshbridge.CodeInternal, 2, "usage: agentbox ssh-proxy --check <workspace path or ID>"))
-	}
 	adoptLoginPATH()
-	root, entry, ref := resolveSSHWorkspace(arg)
+	t, ref := resolveProxyTarget(a.target)
 	if ref != nil {
 		return fail(ref)
 	}
+	if !t.ws {
+		return checkContainerTarget(t.c, a.user, stdout, stderr)
+	}
+	if a.user != "" {
+		return fail(refuse(sshbridge.CodeConfig, 95, "user applies only to non-workspace containers; %s is a workspace, remove user from the [[remote]] entry", a.target))
+	}
+	root, entry := t.root, t.entry
 	if _, err := config.Load(); err != nil {
 		return fail(refuse(sshbridge.CodeConfig, 95, "config error: %v; run `%s`", err, confighint.Command(err)))
 	}
@@ -429,10 +542,10 @@ func cmdSSHProxyCheck(arg string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agentbox: ssh-proxy: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "workspace=%s\ncontainer=%s\n", root, state)
+	fmt.Fprintf(stdout, "kind=workspace\nworkspace=%s\nstate=%s\n", root, state)
 	if helper != "" {
 		fmt.Fprintf(stdout, "helper=%s\n", helper)
 	}
-	fmt.Fprintf(stdout, "version=%s\n", version)
+	fmt.Fprintf(stdout, "shell=yes\nsftp=built-in\nforward=exec\nversion=%s\n", version)
 	return 0
 }

@@ -25,7 +25,9 @@ import (
 	"unsafe"
 
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
+	"github.com/KeithCoreDumped/agentbox/internal/netrelay"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
+	"github.com/KeithCoreDumped/agentbox/internal/sshguest"
 	"github.com/KeithCoreDumped/agentbox/internal/tunnel"
 )
 
@@ -78,6 +80,8 @@ func main() {
 	switch {
 	case len(args) == 1 && strings.HasPrefix(args[0], "--tmp-"):
 		os.Exit(tmpMain(args[0]))
+	case len(args) == 1 && args[0] == netrelay.GuestFlag:
+		os.Exit(netrelay.Main())
 	case len(args) == 1 && args[0] == "--fs-digest":
 		os.Exit(fsDigest(os.Stdin, os.Stdout))
 	case len(args) == 1 && args[0] == "--uv-check":
@@ -87,10 +91,14 @@ func main() {
 		os.Exit(0)
 	case len(args) == 2 && args[0] == "--ssh-bridge":
 		os.Exit(sshBridge(args[1]))
-	case len(args) == 1 && args[0] == "--sshd-stdio":
-		os.Exit(sshdStdio())
-	case len(args) >= 3 && args[0] == "--sshd-session":
+	case len(args) >= 2 && args[0] == sshguest.SessionFlag:
 		os.Exit(sshdSession(args[1:]))
+	case len(args) >= 2 && args[0] == sshguest.HangupFlag:
+		os.Exit(sshdHangup(args[1], args[2:]))
+	case len(args) == 3 && args[0] == sshguest.SignalFlag:
+		os.Exit(sshdSignal(args[1], args[2]))
+	case len(args) == 1 && args[0] == sshguest.SFTPFlag:
+		os.Exit(sftpServer())
 	case len(args) == 2 && args[0] == "--kill":
 		os.Exit(killSession(args[1]))
 	case len(args) >= 3 && args[0] == "--cleanup-residual":
@@ -102,7 +110,7 @@ func main() {
 	case len(args) >= 1 && args[0] == "--":
 		os.Exit(runWrapped(args[1:]))
 	default:
-		fmt.Fprintln(os.Stderr, "agentbox-exec: usage: agentbox-exec -- CMD [ARGS...] | agentbox-exec --kill EXEC-ID | agentbox-exec --sshd-stdio | agentbox-exec --cleanup-residual CLI PATH... | agentbox-exec --aux-protocol | agentbox-exec --ssh-bridge NAME | agentbox-exec --ensure-user UID GID | agentbox-exec --home-ensure ROOT ID WORKSPACE PROFILE LAYOUT")
+		fmt.Fprintln(os.Stderr, "agentbox-exec: usage: agentbox-exec -- CMD [ARGS...] | agentbox-exec --kill EXEC-ID | agentbox-exec --cleanup-residual CLI PATH... | agentbox-exec --aux-protocol | agentbox-exec --ssh-bridge NAME | agentbox-exec --ensure-user UID GID | agentbox-exec --home-ensure ROOT ID WORKSPACE PROFILE LAYOUT")
 		os.Exit(90)
 	}
 }
@@ -283,6 +291,11 @@ func killSession(execID string) int {
 	if !validExecID(execID) {
 		fmt.Fprintf(os.Stderr, "agentbox-exec: invalid exec-id %q\n", execID)
 		return 90
+	}
+	// An ssh-proxy connection runs no wrapper of its own: its session
+	// helpers are hung up (SIGHUP, grace, detached report) instead.
+	if sshdSessions(execID) {
+		return sshdHangup(execID, nil)
 	}
 	pidPath := filepath.Join(pidDir, execID+".pid")
 

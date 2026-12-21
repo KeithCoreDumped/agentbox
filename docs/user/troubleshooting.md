@@ -79,14 +79,31 @@ logind 的 KillUserProcesses 可能结束隧道。下一次会话会恢复，期
 隧道的全部连接共用一条 `docker exec` 标准输入输出，吞吐低于宿主直连；
 大流量下载变慢属于该限制。
 
-## SSH 桥
+## remote 访问
 
-容器内 `ssh <name>` 失败时，stderr 是一行带处理人的提示；需要用户处理的事项会让 agent 停止重试。在宿主运行 `agentbox ssh check <name>` 查看详细原因：
+容器内 `ssh <name>` 失败时，stderr 是一行以 `agentbox: ssh <name>:` 开头、带处理人的提示；需要用户处理的事项会让 agent 停止重试。在宿主运行 `agentbox remote check <name>`（`-v` 显示详细信息）查看原因与修复提示：
 
-* `ssh authentication or connection failed`：在宿主运行 `ssh <host> true`，确认免交互登录且已接受 host key（桥以 `BatchMode=yes` 运行，不会提示）。
-* 找不到远端 agentbox 或版本不兼容：在远端安装或升级 agentbox，或在 `[[ssh]]` 中设置 `agentbox`。
-* 远端 workspace 需要 upgrade 或正在维护：在远端处理；维护被长驻桥会话阻塞时，可用 `agentbox ssh disconnect` 结束会话。
-* `ssh bridge is not running in this container`：开始一次会话或运行 `agentbox exec . -- true`，隧道会恢复。
-* 名字不在 grant 中：连接返回 not authorized；容器内名单可能短暂过期，下一次会话或 `grant apply` 后刷新。
+| 提示 | 处理 |
+|---|---|
+| `not authorized for this workspace (no [[remote]] entry named …)` | 用 `agentbox grant edit` 添加该条目。刚删除或改名的条目，容器内名单可能短暂过期，下一次会话或 `grant apply` 后刷新 |
+| `cannot reach host … (ssh authentication or connection failed)`，`remote check` 中为 `ssh authentication or connection failed: authentication failed` | 未写 `password`、`identity` 的条目须能在宿主以 `ssh <host> true` 免交互登录；否则检查条目中的 `host`、`password` 或 `identity`。只应答一次密码提示，验证码等交互认证改用 `~/.ssh/config` 中带密钥的别名 |
+| `password login needs OpenSSH 8.4 or later on this host` | 升级宿主 OpenSSH，或改用 `identity` |
+| `identity … is protected by a passphrase` 或 `has permissions …` | 换用无口令的私钥；按提示 `chmod 600` |
+| `the host key of … changed` | 确认新 host key 可信后，运行提示中的 `ssh-keygen -R '<host>' -f <known_hosts>` 删除旧条目，再重试。该文件是 agentbox 自己的 known_hosts，见 [认证与 host key](configuration.md#认证与-host-key) |
+| `the target … was not found`：`no workspace or container … on this host` | 修正 `target`，在目标主机上用 `agentbox list`、`docker ps -a` 确认。容器 ID 至少写 12 位（`is a short container ID prefix`）；workspace 容器尚未创建时改写为 workspace 路径 |
+| `the target container … is not running` | 在目标主机上启动该容器；非 workspace 容器不会自动启动 |
+| `container … has no /bin/sh`（退出码 127） | 该容器（distroless、scratch 等）不受支持 |
+| `container … has no sftp-server`（`sftp`、默认 `scp` 退出码 127） | 在容器内安装 OpenSSH 的 sftp-server，或改用 `rsync`、`tar`、`cat` 等经命令传输 |
+| `agentbox was not found on host …` | 在远端安装 agentbox，或在条目中设置 `agentbox` |
+| `agentbox on host … did not answer the bridge handshake`，或 `remote check` 警告 `agentbox on … is …, this host runs …` | 两端安装同一版本的 agentbox |
+| `agentbox on this host failed before the bridge handshake` | 本机目标的 ssh-proxy 启动失败，原因见 `ssh-bridge.log`，再运行提示中的 `agentbox remote check` |
+| `the target … did not answer in time; it may still be starting` | 目标 workspace 正在创建或唤醒容器（含拉取镜像），2 分钟内未就绪。等待后重试；首次创建较慢时可先在目标主机上运行 `agentbox exec <路径> -- true` 完成启动 |
+| `the workspace container … is too old for the ssh bridge`，或 `this container's helper is too old` | 在提示所指的主机上运行 `agentbox upgrade`：workspace 目标需要 helper 协议 10 |
+| `the workspace … needs maintenance` 或 `is under maintenance` | 在目标主机上处理；维护被长驻会话阻塞时，用 `agentbox remote disconnect` 结束会话 |
+| `ssh bridge is not running in this container` | 开始一次会话或运行 `agentbox exec . -- true`，隧道会恢复 |
 
-宿主侧 ssh 的 stderr 记录在该容器 run 目录的 `ssh-bridge.log`（1 MiB 轮转）。
+端口转发：目标无法转发时，`-L` 报 `administratively prohibited: agentbox: port forwarding is not available for this target`；中继启动或拨号失败时报 `connect failed:` 加原因。`-R` 失败时客户端只报 `remote port forwarding failed`，原因记录在 `ssh-bridge.log`。`remote check` 的能力列显示转发方式，`forward: unavailable` 表示该目标无法转发。
+
+`agentbox doctor` 报 `orphaned relay helper container(s)` 时，按提示用 `docker rm -f` 删除；含 `[[remote]]` 的运行中容器，其宿主 reaper 也会定期清理这类 helper。
+
+宿主侧 ssh 与 ssh-proxy 的 stderr 记录在发起连接的容器 run 目录的 `ssh-bridge.log`（1 MiB 轮转）。

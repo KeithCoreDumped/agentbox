@@ -221,7 +221,7 @@ func (s *forwardService) bridgeStreams() int {
 }
 
 // active keeps the reaper alive: proxy registrations, a grant with usable
-// [[ssh]] entries, or live bridge streams.
+// [[remote]] entries, or live bridge streams.
 func (s *forwardService) active() bool {
 	s.mu.Lock()
 	n, h := len(s.entries), s.host

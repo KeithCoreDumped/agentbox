@@ -16,7 +16,7 @@
 | `agentbox upgrade [PATH\|--all] [--yes]` | 换到新镜像、环境 revision 或 helper |
 | `agentbox reset [PATH] [--yes]` | 以新容器替换当前容器，放弃可写层 |
 | `agentbox config path\|show\|edit\|check\|apply` | 全局配置，见 [配置](configuration.md) |
-| `agentbox ssh check\|sessions\|disconnect` | SSH 桥，见 [配置](configuration.md#ssh-桥) |
+| `agentbox remote check\|sessions\|disconnect` | 容器内 `ssh <name>` 访问 workspace、容器或主机 shell，见 [配置](configuration.md#remote-访问) |
 | `agentbox proxy status\|stop` | workspace 网络代理，见 [配置](configuration.md#workspace-网络代理) |
 | `agentbox logs [--last\|-f\|--proxy\|ID]` | 执行日志 |
 | `agentbox setup` | 建立 shim 链接并写入配置模板 |

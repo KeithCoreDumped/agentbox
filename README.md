@@ -40,7 +40,7 @@ agentbox status       # 查看状态与下一步命令
 |---|---|
 | [安装](docs/user/install.md) | 代理、离线安装、`--version`、`--bin-dir`、版本号与环境 epoch/revision |
 | [使用](docs/user/usage.md) | manage、grant、status、list、upgrade、reset、unmanage、export/import、uninstall、logs |
-| [配置](docs/user/configuration.md) | config 命令、`[image]`、`[tools.mirrors]`、工具层、`agy`、statusline、MAC 地址与 hostname、workspace 网络代理、SSH 桥 |
+| [配置](docs/user/configuration.md) | config 命令、`[image]`、`[tools.mirrors]`、工具层、`agy`、statusline、MAC 地址与 hostname、workspace 网络代理、remote 访问 |
 | [Python](docs/user/python.md) | uv/pip 镜像源、uv 共享缓存、宿主托管 Python、conda |
 | [GPU](docs/user/gpu.md) | rootless Docker、NVIDIA GPU、CUDA Toolkit、`shm_size` |
 | [故障排查](docs/user/troubleshooting.md) | doctor、logs、退出码、常见恢复 |

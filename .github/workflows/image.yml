@@ -22,20 +22,34 @@ on:
       #     ./cmd/agentbox-exec ./internal/auxfiles/protocol \
       #     ./internal/release/gentools ./internal/release/genmanifest; done \
       #     | grep agentbox/internal | sort -u
+      - internal/agybridge/envrules/**
       - internal/atomicfile/**
       - internal/auxfiles/**
+      - internal/buildid/**
+      - internal/claudebridge/envrules/**
+      - internal/codexbridge/envrules/**
+      - internal/config/**
       - internal/envver/**
+      - internal/fsbaseline/**
       - internal/fslock/**
       - internal/grants/**
+      - internal/grokbridge/envrules/**
       - internal/homes/**
+      - internal/hostinput/**
       - internal/linkagent/**
       - internal/mountspec/**
+      - internal/netrelay/**
       - internal/overlay/**
       - internal/paths/**
       - internal/pkgcfg/**
       - internal/platform/**
+      - internal/proxy/**
       - internal/release/**
-      - internal/sshd/**
+      - internal/reserved/**
+      - internal/rundir/**
+      - internal/session/envrules/**
+      - internal/sshbridge/**
+      - internal/sshguest/**
       - internal/tools/**
       - internal/tunnel/**
       - internal/uvcache/**

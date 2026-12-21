@@ -1,53 +1,42 @@
-//go:build linux
-
 package sshd
 
 import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
-	"os"
-	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 )
 
-const defaultGrace = 2 * time.Second
-
 type server struct {
-	opts   Options
-	conn   *ssh.ServerConn
-	reaper *reaper
+	opts Options
+	ctx  context.Context
+	conn *ssh.ServerConn
 
 	mu       sync.Mutex
 	sessions map[*session]struct{}
 	forwards map[string]net.Listener
 	closing  bool
+	wg       sync.WaitGroup // session goroutines
+	connGone chan struct{}  // closed when the transport has ended
 }
 
-// Serve runs one SSH connection over rw until the peer disconnects or
-// ctx is cancelled, then performs the disconnect sequence: SIGHUP every
-// running session's process group, wait up to Options.Grace, and report
-// survivors as detached (log line plus the .detached file). It returns
-// after that; survivors are left running.
+// Serve runs one SSH connection over rw until the peer disconnects or ctx
+// is cancelled, then hands the programs still running to
+// Executor.Disconnect and returns once that is done.
 func Serve(ctx context.Context, rw io.ReadWriteCloser, opts Options) error {
-	if opts.Env == nil {
-		opts.Env = os.Environ()
+	if opts.Executor == nil {
+		return errors.New("sshd: no executor")
 	}
 	if opts.Log == nil {
 		opts.Log = io.Discard
-	}
-	if opts.Grace <= 0 {
-		opts.Grace = defaultGrace
 	}
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -60,13 +49,14 @@ func Serve(ctx context.Context, rw io.ReadWriteCloser, opts Options) error {
 	cfg := &ssh.ServerConfig{NoClientAuth: true, ServerVersion: "SSH-2.0-agentbox"}
 	cfg.AddHostKey(signer)
 
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	s := &server{
 		opts:     opts,
+		ctx:      sctx,
 		sessions: map[*session]struct{}{},
 		forwards: map[string]net.Listener{},
-	}
-	if opts.Reap {
-		s.reaper = startReaper()
+		connGone: make(chan struct{}),
 	}
 
 	nc, ok := rw.(net.Conn)
@@ -83,6 +73,7 @@ func Serve(ctx context.Context, rw io.ReadWriteCloser, opts Options) error {
 		s.mu.Lock()
 		s.conn = sconn
 		s.mu.Unlock()
+		go func() { _ = sconn.Wait(); close(s.connGone) }()
 		s.dispatch(chans, reqs)
 		connDone <- nil
 	}()
@@ -91,9 +82,10 @@ func Serve(ctx context.Context, rw io.ReadWriteCloser, opts Options) error {
 	select {
 	case result = <-connDone:
 	case <-ctx.Done():
-		s.logf("sshd: terminating on signal, disconnecting")
+		s.logf("sshd: terminating on request, disconnecting")
 	}
 	_ = nc.Close()
+	cancel()
 	s.disconnect()
 	return result
 }
@@ -173,6 +165,8 @@ func (s *server) handleGlobal(req *ssh.Request) {
 	}
 }
 
+// addSession registers a starting session; false once the connection is
+// being torn down.
 func (s *server) addSession(ss *session) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -180,23 +174,30 @@ func (s *server) addSession(ss *session) bool {
 		return false
 	}
 	s.sessions[ss] = struct{}{}
+	s.wg.Add(1)
 	return true
 }
 
 func (s *server) removeSession(ss *session) {
 	s.mu.Lock()
-	delete(s.sessions, ss)
+	if _, ok := s.sessions[ss]; ok {
+		delete(s.sessions, ss)
+		s.wg.Done()
+	}
 	s.mu.Unlock()
 }
 
-// disconnect implements plan §6.3: SIGHUP each session group, wait for
-// the grace period, list what survived as detached, leave it running.
+// disconnect closes the forwards, hands the running programs to the
+// executor, and waits (bounded) for the session goroutines to finish
+// sending their exit status into the now-closed connection.
 func (s *server) disconnect() {
 	s.mu.Lock()
 	s.closing = true
-	var running []*session
+	var running []Process
 	for ss := range s.sessions {
-		running = append(running, ss)
+		if p := ss.process(); p != nil {
+			running = append(running, p)
+		}
 	}
 	for k, l := range s.forwards {
 		_ = l.Close()
@@ -204,111 +205,15 @@ func (s *server) disconnect() {
 	}
 	s.mu.Unlock()
 
-	hung := map[int]bool{}
-	helpers := map[int]bool{}
-	for _, ss := range running {
-		if pg := ss.hangup(); pg > 0 {
-			hung[pg] = true
-		}
-		if pid := ss.helperPID(); pid > 0 {
-			helpers[pid] = true
-		}
-	}
-	self := os.Getpid()
-	if len(running) > 0 {
-		deadline := time.Now().Add(s.opts.Grace)
-		for time.Now().Before(deadline) && !s.settled(running, hung, helpers) {
-			time.Sleep(50 * time.Millisecond)
-		}
-	}
-	alive := map[int]bool{}
-	for pid := range helpers {
-		if st, ok := readStat(pid); ok && st.state != 'Z' {
-			alive[pid] = true
-		}
-	}
-	var detached []DetachedProcess
-	for _, p := range liveDescendants(self, alive) {
-		cmd := cmdline(p.pid)
-		detached = append(detached, DetachedProcess{PID: p.pid, Cmd: cmd})
-		s.logf("agentbox: detached process left running after disconnect: pid %d %s", p.pid, cmd)
-	}
-	s.writeDetached(detached)
-}
+	s.opts.Executor.Disconnect(running)
 
-// settled reports whether every session helper has exited and no
-// process of a hung-up group remains.
-func (s *server) settled(running []*session, hung, helpers map[int]bool) bool {
-	for _, ss := range running {
-		if !ss.helperExited() {
-			return false
-		}
+	done := make(chan struct{})
+	go func() { s.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		s.logf("sshd: sessions still draining after disconnect")
 	}
-	for _, st := range allStats() {
-		if hung[st.pgid] && st.state != 'Z' && !helpers[st.pid] {
-			return false
-		}
-	}
-	return true
-}
-
-func (s *server) writeDetached(list []DetachedProcess) {
-	if s.opts.ExecID == "" || s.opts.DetachedDir == "" || !validExecID(s.opts.ExecID) {
-		return
-	}
-	if list == nil {
-		list = []DetachedProcess{}
-	}
-	b, _ := json.Marshal(list)
-	path := filepath.Join(s.opts.DetachedDir, s.opts.ExecID+".detached")
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
-		s.logf("sshd: cannot write detached list: %v", err)
-		return
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		s.logf("sshd: cannot write detached list: %v", err)
-	}
-}
-
-// validExecID mirrors agentbox-exec's guard: the id must never escape
-// the exec dir.
-func validExecID(id string) bool {
-	if id == "" || len(id) > 128 || strings.Contains(id, "..") {
-		return false
-	}
-	for _, r := range id {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-// startHelper starts a session helper process, through the reaper when
-// the server owns all waits.
-func (s *server) startHelper(argv []string, attr *os.ProcAttr) (*os.Process, <-chan syscall.WaitStatus, error) {
-	startFn := func() (*os.Process, error) { return os.StartProcess(argv[0], argv, attr) }
-	if s.reaper != nil {
-		return s.reaper.start(startFn)
-	}
-	p, err := startFn()
-	if err != nil {
-		return nil, nil, err
-	}
-	ch := make(chan syscall.WaitStatus, 1)
-	go func() {
-		st, err := p.Wait()
-		if err != nil {
-			ch <- syscall.WaitStatus(0xff << 8) // exit 255
-			return
-		}
-		ch <- st.Sys().(syscall.WaitStatus)
-	}()
-	return p, ch, nil
 }
 
 // proxy copies both directions with half-close, then closes both ends.
@@ -348,6 +253,44 @@ func (rwConn) SetDeadline(time.Time) error      { return nil }
 func (rwConn) SetReadDeadline(time.Time) error  { return nil }
 func (rwConn) SetWriteDeadline(time.Time) error { return nil }
 
-func hostPort(host string, port uint32) string {
-	return net.JoinHostPort(host, strconv.FormatUint(uint64(port), 10))
+// addrHostPort splits a listener or connection address into host and
+// port; non-TCP addresses yield ("127.0.0.1", 0) unless their string
+// form is host:port.
+func addrHostPort(a net.Addr) (string, uint32) {
+	if a == nil {
+		return "127.0.0.1", 0
+	}
+	if t, ok := a.(*net.TCPAddr); ok {
+		return t.IP.String(), uint32(t.Port)
+	}
+	h, p, err := net.SplitHostPort(a.String())
+	if err != nil {
+		return "127.0.0.1", 0
+	}
+	n, err := strconv.ParseUint(p, 10, 16)
+	if err != nil {
+		return h, 0
+	}
+	return h, uint32(n)
+}
+
+// transportGone reports whether the connection is being torn down. A
+// channel's request stream also ends when the transport does; give the
+// transport a moment to report its end so a dying connection is left to
+// Disconnect instead of hanging up each session on its own.
+func (s *server) transportGone() bool {
+	s.mu.Lock()
+	closing := s.closing
+	s.mu.Unlock()
+	if closing {
+		return true
+	}
+	select {
+	case <-s.connGone:
+		return true
+	case <-s.ctx.Done():
+		return true
+	case <-time.After(100 * time.Millisecond):
+		return false
+	}
 }

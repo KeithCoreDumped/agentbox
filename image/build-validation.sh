@@ -48,8 +48,8 @@ if [ "$base_os" != linux ] || { [ "$base_epoch" != "$repo_epoch" ] && [ "$base_e
 fi
 case "$base_arch" in amd64|arm64) ;; *) echo "unsupported base architecture: $base_arch" >&2; exit 2 ;; esac
 helper_protocol=$(go run ./internal/auxfiles/protocol)
-if [ "$helper_protocol" != 5 ]; then
-  echo "expected formal helper protocol 5, got $helper_protocol; integrate uv interpreter install delegation first" >&2
+if [ "$helper_protocol" -lt 5 ]; then
+  echo "expected helper protocol 5 or newer, got $helper_protocol; integrate uv interpreter install delegation first" >&2
   exit 2
 fi
 source_commit=$(git rev-parse HEAD)

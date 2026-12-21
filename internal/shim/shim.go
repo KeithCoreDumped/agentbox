@@ -59,7 +59,7 @@ const (
 
 var refreshManagedRuntime = container.RefreshRuntime
 
-// syncSSH pushes the workspace's [[ssh]] names to the container through
+// syncSSH pushes the workspace's [[remote]] names to the container through
 // its reaper (docs/plans/261216-ssh-bridge.md §5.1); best-effort.
 var syncSSH = container.SyncSSH
 

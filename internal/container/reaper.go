@@ -344,7 +344,7 @@ func reapExec(containerID string, rw *rundir.Dir, execID string) {
 	if entries, err := rw.ReadDir(paths.GuestExecDirName); err == nil {
 		for _, e := range entries {
 			// The detached-process report outlives the session so
-			// `agentbox ssh disconnect` can read it; sweepDetached
+			// `agentbox remote disconnect` can read it; sweepDetached
 			// removes it later.
 			if strings.HasPrefix(e.Name(), execID+".") && e.Name() != execID+detachedSuffix {
 				_ = rw.Remove(dir + e.Name())
@@ -394,7 +394,7 @@ func KillExec(nameOrID, execID string) error {
 	return nil
 }
 
-// detachedSuffix names sshd-stdio's report of processes a disconnected
+// detachedSuffix names the workspace executor's report of processes a disconnected
 // bridge session left running: exec/<exec-id>.detached.
 const detachedSuffix = ".detached"
 
