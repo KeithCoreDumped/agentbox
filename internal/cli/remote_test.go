@@ -609,13 +609,18 @@ func TestDoctorGrantDirExposure(t *testing.T) {
 func TestDoctorRelayHelpers(t *testing.T) {
 	orig := doctorSweepRelays
 	t.Cleanup(func() { doctorSweepRelays = orig })
-	doctorSweepRelays = func(context.Context, bool) ([]netrelay.Helper, error) {
+	var gotDryRun bool
+	doctorSweepRelays = func(_ context.Context, dryRun bool) ([]netrelay.Helper, error) {
+		gotDryRun = dryRun
 		return []netrelay.Helper{{Name: "agentbox-relay-1"}}, nil
 	}
 	var out bytes.Buffer
 	d := &doctor{out: &out}
 	d.relayHelpers()
-	if !strings.Contains(out.String(), "removed 1 orphaned relay helper container(s): agentbox-relay-1") {
+	if !gotDryRun {
+		t.Fatal("doctor must not remove relay helpers")
+	}
+	if !strings.Contains(out.String(), "1 orphaned relay helper container(s): agentbox-relay-1") {
 		t.Fatalf("output: %s", out.String())
 	}
 }

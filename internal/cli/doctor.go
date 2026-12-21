@@ -1504,24 +1504,25 @@ func printable(s string) string {
 // doctorSSHStatus queries a container's reaper; tests replace it.
 var doctorSSHStatus = container.SSHStatus
 
-// doctorSweepRelays removes orphaned relay helpers; tests replace it.
+// doctorSweepRelays lists orphaned relay helpers; tests replace it.
 var doctorSweepRelays = container.SweepRelayHelpers
 
-// relayHelpers removes netns relay helpers (docs/plans/261221-remote.md
-// §3.3) whose ssh-proxy session has ended, as the reapers do.
+// relayHelpers reports netns relay helpers (docs/plans/261221-remote.md
+// §3.3) whose ssh-proxy session has ended. doctor is read-only: the
+// reapers remove them.
 func (d *doctor) relayHelpers() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	removed, err := doctorSweepRelays(ctx, false)
+	orphans, err := doctorSweepRelays(ctx, true)
 	switch {
 	case err != nil:
 		d.warn("cannot check relay helper containers: %v", err)
-	case len(removed) > 0:
-		names := make([]string, len(removed))
-		for i, h := range removed {
+	case len(orphans) > 0:
+		names := make([]string, len(orphans))
+		for i, h := range orphans {
 			names[i] = h.Name
 		}
-		d.info("removed %d orphaned relay helper container(s): %s", len(removed), strings.Join(names, ", "))
+		d.warn("%d orphaned relay helper container(s): %s; remove with: docker rm -f %s", len(orphans), strings.Join(names, ", "), strings.Join(names, " "))
 	}
 }
 
