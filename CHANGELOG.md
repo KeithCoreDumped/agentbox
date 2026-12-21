@@ -26,7 +26,7 @@
 
 ### 修复
 
-* 远端 grant 设置 `uv = true` 且 uv 只在登录 shell 的 `PATH` 中（如 `~/.local/bin`）时，SSH 桥连接报 `uv = true requires uv on the host PATH`。远端 ssh-proxy 由 sshd 以非登录 shell 启动，现在会读取远端登录 shell 的 `PATH` 并排在前面，查找宿主工具时与远端终端会话一致。远端须升级到本版本。见 [SSH 桥](docs/user/configuration.md#ssh-桥)。
+* 远端 grant 设置 `uv = true` 且 uv 只在登录 shell 的 `PATH` 中（如 `~/.local/bin`）时，SSH 桥连接报 `uv = true requires uv on the host PATH`。远端 ssh-proxy 由 sshd 以非登录 shell 启动，现在会读取远端登录 shell 的 `PATH` 并排在前面，查找宿主工具时与远端终端会话一致。远端须升级到本版本。见 [SSH 桥](docs/user/configuration.md#remote-访问)。
 * containerd image store 下，替换容器后更早的快照镜像不会被删除，占用的磁盘空间持续增长。
 * shim 目录以带引号的 `~/...` 写入 `PATH` 时不会展开，shim 不生效；`doctor` 现在报 `fail`，并给出改用 `$HOME` 或去掉引号的修法。
 
@@ -38,7 +38,7 @@
 
 ### 新增
 
-* SSH 桥：在 workspace grant 中添加 `[[ssh]]`（`name`、`host`、`workspace`，可选 `agentbox`），容器内的 agent 即可用原生 `ssh`、`scp`、`sftp`、`rsync`、`git` 及 `-L`/`-R`/`-A` 进入另一台主机上的 agentbox workspace 容器。连接由宿主 ssh 发出，宿主 SSH 身份不进入容器，只能到达远端 workspace 容器而非远端宿主 shell；远端容器停止时自动启动，需要升级或正在维护时拒绝。`[[ssh]]` 每次连接时重新读取，无需 `grant apply`。远端须安装 v2.14.0-alpha.1 或更高版本的 agentbox，本机须能免交互 ssh 登录远端并已接受其 host key。桥流量不经过 `network = "proxy"` 的规则。配置与安全说明见 [SSH 桥](docs/user/configuration.md#ssh-桥)。
+* SSH 桥：在 workspace grant 中添加 `[[ssh]]`（`name`、`host`、`workspace`，可选 `agentbox`），容器内的 agent 即可用原生 `ssh`、`scp`、`sftp`、`rsync`、`git` 及 `-L`/`-R`/`-A` 进入另一台主机上的 agentbox workspace 容器。连接由宿主 ssh 发出，宿主 SSH 身份不进入容器，只能到达远端 workspace 容器而非远端宿主 shell；远端容器停止时自动启动，需要升级或正在维护时拒绝。`[[ssh]]` 每次连接时重新读取，无需 `grant apply`。远端须安装 v2.14.0-alpha.1 或更高版本的 agentbox，本机须能免交互 ssh 登录远端并已接受其 host key。桥流量不经过 `network = "proxy"` 的规则。配置与安全说明见 [SSH 桥](docs/user/configuration.md#remote-访问)。
 * `agentbox ssh check NAME [PATH]` 端到端探测远端 agentbox 与 workspace；`agentbox ssh sessions` 列出出站与入站桥会话；`agentbox ssh disconnect NAME|ID|--all` 断开会话并列出被保留的脱离进程。`agentbox doctor` 报告桥状态。
 
 ### 变更

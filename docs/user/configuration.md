@@ -266,39 +266,128 @@ hostname = "lic-host"
 NO_PROXY 按白名单转发；SOCKS 仅支持 TCP。程序不读取代理变量时仍可直连。
 `network = "proxy"` 不转发这些变量，继续使用它自己的强制代理配置。
 
-## SSH 桥
+## remote 访问
 
-`[[ssh]]` 让容器内的 agent 用原生 OpenSSH（`ssh`、`scp`、`sftp`、`rsync`、`git`、`-L`/`-R`）进入另一台主机上的 agentbox workspace 容器。连接由宿主的 ssh 发出，宿主的 SSH 身份不进入容器；只能到达远端 workspace 容器，不能到达远端宿主 shell。
+`[[remote]]` 让容器内的 agent 用原生 OpenSSH（`ssh`、`scp`、`sftp`、`rsync`、`git`、`-L`/`-R`）访问 grant 授权的目标：
 
-在 workspace grant 中添加（`agentbox grant edit .`）：
+* 本机或另一台主机上的 agentbox workspace；
+* 本机或另一台主机上的任意 Docker 容器，不必是 agentbox workspace；
+* 主机 shell：另一台主机，或 `host = "localhost"` 时经本机 sshd 登录的本机。
+
+容器只发送条目名字，目标、ssh 参数和认证信息都由宿主按 grant 生成；宿主的 SSH 身份与密码不进入容器。本机目标不经过 ssh，由本机 agentbox 直接以 `docker exec` 进入；远端目标经宿主 ssh 到达对方，对方的 agentbox 以同样方式进入（远端主机 shell 只需对方的 sshd）。
+
+### 配置
+
+在 workspace grant 中添加（`agentbox grant edit .`），每个目标一个条目：
 
 ```toml
-[[ssh]]
-name      = "gpu"       # 容器内 ssh gpu
-host      = "gpu-host"  # 宿主 ~/.ssh/config 中的 alias 或主机名
-workspace = "a1b2c3"    # 远端 workspace：登记路径或 ID 前缀
-# agentbox = "/opt/bin/agentbox"   # 远端 agentbox 路径，默认自动查找
+[[remote]]
+name   = "gpu"                 # 容器内 ssh gpu
+host   = "gpu-host"            # ~/.ssh/config 的 Host 名或主机名
+target = "~/src/train"         # 远端 workspace 路径
+
+[[remote]]
+name   = "db"
+target = "pg-dev"              # 本机容器 pg-dev（省略 host 表示本机）
+user   = "postgres"
+
+[[remote]]
+name     = "lab"
+host     = "alice@10.0.0.5:2222"
+password = "..."               # 明文，见下文风险说明
+
+[[remote]]
+name     = "lab-ci"
+host     = "alice@10.0.0.5:2222"
+target   = "ci-runner"         # 远端容器
+password = "..."               # 同一 host 的条目认证须一致
 ```
 
-* `[[ssh]]` 每次打开连接时重新读取，修改后无需 `grant apply`，也不换容器。
+| 键 | 说明 |
+|---|---|
+| `name` | 必填。容器内 `ssh <name>` 使用的名字：1–63 个 `a-z`、`0-9`、`.`、`-`，以字母或数字开头；同一 grant 内不可重复 |
+| `host` | 可选，省略表示本机。可写 `~/.ssh/config` 中的 Host 名或主机名，原样交给 ssh；也可写 `user@host`、`host:port`、`user@host:port`、`[v6]:port` 或裸 IPv6 地址，由 agentbox 拆成 `-l`、`-p` 传给 ssh（OpenSSH 本身不解析 `user@host:port`）。不得以 `-` 开头，不得含空白、控制字符或非 ASCII 字符。访问本机 shell 写 `host = "localhost"`，此时经本机 sshd 登录 |
+| `target` | 可选。workspace 路径、workspace ID、容器名或容器 ID，解析顺序见下文。有 `host` 时省略表示该主机的 shell；`host` 与 `target` 不能都省略 |
+| `user` | 可选，只用于非 workspace 容器，作为 `docker exec -u`，格式 `user[:group]`（名字或数字），默认取容器配置的 `USER`。workspace 目标写 `user` 会被拒绝；主机 shell 的登录用户写在 `host` 中（`user@host`） |
+| `password` | 可选，明文密码，须与 `host` 一起使用，与 `identity` 互斥。不得含换行或 NUL |
+| `identity` | 可选，私钥路径（绝对路径或 `~/` 开头），须与 `host` 一起使用。以 `-i <key> -o IdentitiesOnly=yes` 免交互登录；`grant check` 检查文件存在、是普通文件且其他用户不可访问 |
+| `agentbox` | 可选，只用于远端 workspace 或远端容器（`host` 与 `target` 都有）：远端 agentbox 的绝对路径或 `~/` 路径。默认依次查找远端非登录 `PATH`、`~/.local/bin/agentbox`、登录与交互 shell 的 `PATH` |
+
+`target` 在目标所在主机上按以下顺序解析：
+
+1. 以 `/` 或 `~/` 开头：workspace 路径，须是该主机上已 `manage` 的 workspace；
+2. 与 `agentbox list` 显示的 workspace ID（12 位十六进制）或完整 ID 相同：该 workspace；
+3. 否则作为 Docker 容器名或容器 ID；容器 ID 至少写 12 位。带 agentbox workspace 标签的容器按其 workspace 处理；
+4. 都找不到时报错。名字形如 workspace 容器名但容器尚未创建时，提示改写为 workspace 路径。
+
+其他约定：
+
+* `target`、`user`、`identity`、`agentbox` 只接受字母、数字与少量符号，会在远端 shell 中加引号使用。
+* 同一 `host`（含用户与端口，主机名不区分大小写）的多个条目须使用相同的 `password` 或 `identity`。
+* `[[remote]]` 每次打开连接时重新读取，修改后无需 `grant apply`，也不换容器。
 * 容器内 `/etc/ssh/ssh_config.d/agentbox.conf` 列出已授权的名字，可直接 `ssh gpu`、`scp f gpu:`、`rsync -a dir gpu:`。会话开始、`agentbox exec` 与 `grant apply` 时刷新；容器内 `~/.ssh/config` 中的同名设置优先。
-* 远端命令与 sftp 都从远端 workspace 根目录开始，相对路径落在该目录。远端容器停止时自动启动；需要 `upgrade`、迁移或正在维护时拒绝，并提示应由谁处理。
-* 前提：本机能以 `ssh -o BatchMode=yes <host> true` 免交互登录（密钥或 agent），且已接受远端 host key；远端安装 agentbox（默认依次查找非登录 `PATH`、`~/.local/bin/agentbox`、登录与交互 shell 的 `PATH`，找不到时设置 `agentbox`）。本机容器需要 helper 协议 9，远端 workspace 容器需要 10，旧容器执行 `agentbox upgrade`。
+* workspace 目标的命令与 sftp 从 workspace 根目录开始。workspace 容器停止时自动启动；需要 `upgrade`、迁移或正在维护时拒绝，并提示应由谁处理。非 workspace 容器未运行时报错，不会自动启动。
+* `grant show` 把密码显示为 `<hidden>`；密码不写入命令行、环境变量、日志和 `remote check` 输出。
+* 含 `[[remote]]` 的 workspace 在容器运行期间常驻一个宿主 reaper 与隧道进程。
+
+### 认证与 host key
+
+有 `host` 的条目由 agentbox 自动建立并复用到该主机的 ssh 主连接（ControlMaster），每个 host 与认证方式一条，空闲 10 分钟后关闭；远端断开后下次使用时自动重建。认证方式：
+
+* 不写 `password` 与 `identity`：使用宿主 `~/.ssh/config`、默认密钥与 ssh-agent，以 `BatchMode=yes` 运行，不会提示。须能在宿主以 `ssh <host> true` 免交互登录。
+* `identity`：只用该私钥。带口令的私钥无法使用，`remote check` 会指出。
+* `password`：宿主 OpenSSH 须为 8.4 或更新。agentbox 只应答一次密码提示（`password` 或 PAM `keyboard-interactive` 的密码提示），不自动重试；验证码、私钥口令等其他提示一律拒绝，连接立即失败。密码以明文存放在 grant 文件中，任何能读取该文件的进程都能取得它；能用密钥时优先用密钥。
+
+需要验证码、硬件密钥确认等交互认证的主机无法直接配置。可在宿主 `~/.ssh/config` 中为它写一个带免交互密钥的 Host 别名，在 `host` 中引用该别名。跳板机（`ProxyJump`）、端口、加密算法等复杂设置同样写进 `~/.ssh/config`，grant 不重复这些项。
+
+host key 由 agentbox 自己的 known_hosts 管理，位于 `~/.local/state/agentbox/ssh/known_hosts`（设置了 `XDG_STATE_HOME` 时在 `$XDG_STATE_HOME/agentbox/ssh/known_hosts`），不读写 `~/.ssh/known_hosts` 与系统 known_hosts：
+
+* 首次连接自动接受并记录对方的 host key，不提示，也不与 `~/.ssh/known_hosts` 比对。对首次连接的网络路径有疑虑时，先核对再启用条目。
+* 之后 key 变化时连接失败，提示中给出删除旧条目的命令（`ssh-keygen -R '<host>' -f <known_hosts>`）。先确认新 key 可信，再删除并重试。
+* 该文件不可写时只警告，不记录 host key。
+
+### 能力差异
+
+| 能力 | workspace | 其他容器 | 远端主机 shell |
+|---|---|---|---|
+| 命令、交互 shell、PTY | 支持 | 支持，须有 `/bin/sh`；shell 取 `/etc/passwd` 中的登录 shell，缺省 `/bin/sh` | 支持；容器内 ssh 设置的环境变量不传递 |
+| sftp、默认 `scp` | 内置 sftp | 容器内有 `sftp-server` 时可用，否则报错；可改用 `rsync`、`tar`、`cat` 经命令传输 | 远端 sshd 的 sftp 子系统 |
+| `-L`/`-R` | 在 workspace 内中继 | `--network host` 时宿主直接拨号或监听；否则按需启动中继；`-L` 到容器回环地址且该端口已发布到宿主时，直接连宿主端口 | 经主连接（`-W`、`-O forward`） |
+| 断开 | SIGHUP，约 2 秒后仍存活的进程视为有意脱离（如 `setsid -f cmd`），保留运行并报告 PID 与命令行 | SIGHUP，约 2 秒后 SIGKILL 同一会话的进程；不报告脱离进程，用 `setsid` 主动脱离的进程不会被清理 | 按 OpenSSH 客户端断开处理，没有 PTY 的远端命令可能继续运行 |
+| 被信号杀死的退出码 | 128+N | 128+N | 255，与连接错误无法区分 |
+
+agent 转发（`-A`）与 X11 转发不支持。
+
+### 端口转发与 helper
+
+* 中继在第一次 `-L`/`-R` 请求时才启动，没有转发连接和监听约 20–30 秒后退出，下次请求时再启动。
+* 其他容器：Linux rootless Docker 上，宿主有 `nsenter` 时由宿主 agentbox 进入目标的网络命名空间；其余情况（rootful Docker、Docker Desktop、OrbStack，或 nsenter 不可用）启动一个与目标共享网络的 helper 容器（`docker run --rm --network container:<目标>`，标签 `agentbox.relay`），镜像为当前配置的 base 镜像。首次使用可能需要拉取镜像或等待容器创建，较慢。
+* `-R` 的通配地址（省略、`*`、`0.0.0.0`、`::`、`localhost`）只监听 `127.0.0.1`，与 OpenSSH `GatewayPorts=no` 相同。
+* 目标重启后旧中继失效，已建立的转发连接断开，下次请求时重建。
+* 连接结束时 helper 随之退出并删除。异常残留的 helper 由含 `[[remote]]` 的运行中容器的宿主 reaper 定期清理，`agentbox doctor` 报告无主 helper 并给出 `docker rm -f` 命令。
+* 无法启动中继时，转发请求被拒绝（`port forwarding is not available for this target`），命令与 shell 不受影响。
+
+### 前提与版本
+
+* 本机容器（发起 `ssh <name>` 的一侧）需要 helper 协议 9 或更新；workspace 目标需要 helper 协议 10。旧容器执行 `agentbox upgrade`。
+* 远端 workspace 与远端容器需要对方安装同一版本的 agentbox，`remote check` 在版本不同时警告。远端主机 shell 不需要对方安装 agentbox。
 * 远端 ssh-proxy 由 sshd 以非登录 shell 启动，启动时会读取远端登录 shell（`$SHELL -lc`，5 秒超时）的 `PATH`，排在 sshd 给出的 `PATH` 之前。查找宿主 uv 等工具时，看到的目录与远端终端会话一致。只写在交互 shell 配置里的目录（如 `~/.bashrc` 中非交互即返回的判断之后）不会被读到，应改写到 `~/.profile` 等登录配置中。
-* 含 `[[ssh]]` 的 workspace 在容器运行期间常驻一个宿主 reaper 与隧道进程。
+
+### 命令
 
 | 命令 | 作用 |
 |---|---|
-| `agentbox remote check [--path P] NAME...\|--all` | 端到端探测：远端 agentbox 路径与版本、远端 workspace 状态与 grant 校验（含 `uv`、`conda`、`gpu` 的宿主前提），失败时给出修复提示 |
-| `agentbox remote sessions` | 列出本机的出站与入站桥会话 |
-| `agentbox remote disconnect NAME\|ID\|--all` | 断开会话，列出被保留的脱离进程 |
+| `agentbox remote check [-v] [--path P] NAME...\|--all` | 检查当前（或 `--path` 指定的）workspace 中指定或全部条目 |
+| `agentbox remote check [-v] --all-workspaces` | 检查所有 managed workspace 的全部条目 |
+| `agentbox remote sessions` | 列出本机的出站、入站会话与 ssh 主连接 |
+| `agentbox remote disconnect NAME\|ID\|--all` | 断开会话，列出 workspace 目标中被保留的脱离进程 |
+| `agentbox remote disconnect --id ID` | 断开 ID 完全匹配的会话 |
 
-断开时远端会话收到 SIGHUP，约 2 秒后仍存活的进程视为有意脱离（如 `setsid -f cmd`），保留运行并列出 PID 与命令行。
+`remote check` 每行一个条目，列出 workspace、名字、通路、结果（`ok`、`warn`、`FAIL`）、能力（shell、sftp、转发方式）和说明，`-v` 显示详细信息。它会建立 ssh 主连接并在目标主机上检查目标，但不唤醒 workspace、不启动容器。同一主机与认证只认证一次，最多 4 个条目并行。有条目失败时退出码为 1，只有警告时为 0。
 
-安全说明：
+### 安全提示
 
-* 桥流量经宿主 ssh 出站，不经过 `network = "proxy"` 的规则；`doctor` 对这类 workspace 给出提示。
-* agent 进入远端 workspace 后拥有该 workspace 的全部 grant；远端 workspace 中可写的文件可能被远端宿主上的 CLI 执行，与本地相同。
-* 可选加固：远端为桥使用专用密钥，并在 `authorized_keys` 中把它限制为只能运行 ssh-proxy，例如
-  `command="/home/u/.local/bin/agentbox ssh-proxy a1b2c3",no-pty,no-agent-forwarding,no-X11-forwarding,no-port-forwarding ssh-ed25519 AAAA...`，
-  并在本机 `~/.ssh/config` 中为该 host 指定 `IdentityFile`。这种配置下远端只会运行 ssh-proxy：`ssh check` 的远端检查与 `ssh disconnect` 的远端优雅断开不可用，断开时只关闭本地连接，远端会话按外层连接断开处理。
+* 目标为 `--privileged`、共享宿主 PID 或网络命名空间、挂载 `docker.sock` 或宿主目录的容器，以及主机 shell，相当于给 agent 宿主级权限。`remote check` 对这些情况给出警告（`warn`），连接不受阻止。
+* remote 流量经宿主 ssh 或 `docker exec` 发出，不经过 `network = "proxy"` 的规则；`doctor` 对这类 workspace 给出提示。
+* agent 进入 workspace 后拥有该 workspace 的全部 grant；workspace 中可写的文件可能被该主机上的 CLI 执行，与本地相同。
+* grant 文件位于 `~/.config/agentbox/workspaces/`。workspace 根目录或 grant 挂载覆盖该目录时，容器能读到其中所有 grant，包括 `password`；`doctor` 对此给出警告。
