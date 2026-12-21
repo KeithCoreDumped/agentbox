@@ -21,7 +21,7 @@ import (
 	"github.com/KeithCoreDumped/agentbox/internal/tunnel"
 )
 
-// TestFakeSSHProcess is the outer ssh stand-in run by sshCommand in
+// TestFakeSSHProcess is the bridge process stand-in run by bridgeCommand in
 // these tests; FAKE_SSH_MODE picks its behaviour.
 func TestFakeSSHProcess(t *testing.T) {
 	if os.Getenv("AGENTBOX_FAKE_SSH") != "1" {
@@ -59,7 +59,7 @@ func (f *fakeSSH) calls() [][]string {
 	return append([][]string(nil), f.argvs...)
 }
 
-// installFakeSSH routes sshCommand to TestFakeSSHProcess; call i uses
+// installFakeSSH routes bridgeCommand to TestFakeSSHProcess; call i uses
 // modes[i] (the last mode repeats).
 func installFakeSSH(t *testing.T, modes ...string) *fakeSSH {
 	t.Helper()
@@ -68,8 +68,8 @@ func installFakeSSH(t *testing.T, modes ...string) *fakeSSH {
 		t.Fatal(err)
 	}
 	f := &fakeSSH{modes: modes}
-	old := sshCommand
-	sshCommand = func(argv []string) *exec.Cmd {
+	old := bridgeCommand
+	bridgeCommand = func(argv []string) *exec.Cmd {
 		f.mu.Lock()
 		mode := f.modes[min(len(f.argvs), len(f.modes)-1)]
 		f.argvs = append(f.argvs, argv)
@@ -78,7 +78,7 @@ func installFakeSSH(t *testing.T, modes ...string) *fakeSSH {
 		cmd.Env = append(os.Environ(), "AGENTBOX_FAKE_SSH=1", "FAKE_SSH_MODE="+mode)
 		return cmd
 	}
-	t.Cleanup(func() { sshCommand = old })
+	t.Cleanup(func() { bridgeCommand = old })
 	return f
 }
 
@@ -119,7 +119,41 @@ func writeSSHGrant(t *testing.T, root, body string) string {
 	return path
 }
 
-const gpuGrant = "[[ssh]]\nname = \"gpu\"\nhost = \"gpu-host\"\nworkspace = \"a1b2c3\"\n"
+const gpuGrant = "[[remote]]\nname = \"gpu\"\nhost = \"gpu-host\"\ntarget = \"a1b2c3\"\n"
+
+// fakeMasters stubs the ssh master: EnsureMaster returns /sock/<n> or
+// ensureErr, RenewMaster counts renewals.
+type fakeMasters struct {
+	mu                sync.Mutex
+	ensured, renewed  int
+	ensureErr, renErr error
+}
+
+func installFakeMasters(t *testing.T) *fakeMasters {
+	t.Helper()
+	m := &fakeMasters{}
+	oldE, oldR := bridgeEnsureMaster, bridgeRenewMaster
+	bridgeEnsureMaster = func(ctx context.Context, d sshbridge.Dest, a sshbridge.Auth) (string, error) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.ensured++
+		if m.ensureErr != nil {
+			return "", m.ensureErr
+		}
+		return "/sock/master", nil
+	}
+	bridgeRenewMaster = func(ctx context.Context, d sshbridge.Dest, a sshbridge.Auth, since time.Time) (string, error) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.renewed++
+		if m.renErr != nil {
+			return "", m.renErr
+		}
+		return "/sock/renewed", nil
+	}
+	t.Cleanup(func() { bridgeEnsureMaster, bridgeRenewMaster = oldE, oldR })
+	return m
+}
 
 // bridgeFixture isolates config and state and returns a bridge for a
 // workspace whose grant has body.
@@ -130,6 +164,10 @@ func bridgeFixture(t *testing.T, body string) (*sshBridge, string) {
 	root := t.TempDir()
 	writeSSHGrant(t, root, body)
 	setHelperProtocol(t, 9)
+	installFakeMasters(t)
+	oldSelf := bridgeSelf
+	bridgeSelf = func() (string, error) { return "/usr/local/bin/agentbox", nil }
+	t.Cleanup(func() { bridgeSelf = oldSelf })
 	b := newSSHBridge(Info{ID: "cid", Name: "c", Labels: map[string]string{LabelWorkspace: root, LabelProfile: "default"}})
 	b.log = &tailBuffer{}
 	return b, root
@@ -143,8 +181,11 @@ func TestBridgeOpenEcho(t *testing.T) {
 		t.Fatal(err)
 	}
 	argv := f.calls()[0]
-	if got := argv[len(argv)-3:]; got[0] != "--" || got[1] != "gpu-host" || got[2] != "'/opt/agentbox' ssh-proxy 'a1b2c3'" {
+	if got := argv[len(argv)-3:]; got[0] != "--" || got[1] != "gpu-host" || got[2] != "'/opt/agentbox' 'ssh-proxy' '--target' 'a1b2c3'" {
 		t.Fatalf("argv tail %q", got)
+	}
+	if !strings.Contains(strings.Join(argv, " "), "-S /sock/master -o ControlMaster=no") {
+		t.Fatalf("argv does not use the master: %q", argv)
 	}
 	_, sessions, _, _ := b.snapshot()
 	if len(sessions) != 1 || sessions[0].RemoteExecID != "remote42" || sessions[0].Name != "gpu" || sessions[0].RemoteAgentbox != "/opt/agentbox" || sessions[0].PID == 0 {
@@ -173,7 +214,7 @@ func TestBridgeOpenFailures(t *testing.T) {
 		{"unauthorized", "ok", "nope", 9, []string{"agentbox: ssh nope: not authorized", "agentbox grant edit"}},
 		{"old helper", "ok", "gpu", 8, []string{"helper is too old", "agentbox upgrade"}},
 		{"remote refusal", "err", "gpu", 9, []string{"under maintenance", "agentbox upgrade is running"}},
-		{"connect", "255", "gpu", 9, []string{"cannot reach host gpu-host", "ask the user to run: agentbox ssh check gpu"}},
+		{"connect", "255", "gpu", 9, []string{"cannot reach host gpu-host", "ask the user to run: agentbox remote check gpu"}},
 		{"not found", "127", "gpu", 9, []string{"agentbox was not found on host gpu-host"}},
 	}
 	for _, tc := range cases {
@@ -211,7 +252,7 @@ func TestBridgeOpenFailures(t *testing.T) {
 func TestBridgeOpenRetriesStaleCachedPath(t *testing.T) {
 	b, _ := bridgeFixture(t, gpuGrant)
 	// Seed the cache with a path that no longer works.
-	if _, err := sshbridge.Discover(context.Background(), "gpu-host", func(context.Context, []string, []byte) (sshbridge.Result, error) {
+	if _, err := sshbridge.Discover(context.Background(), "gpu-host", []string{"probe"}, func(context.Context, []string, []byte) (sshbridge.Result, error) {
 		return sshbridge.Result{Stdout: probeOutput("/old/agentbox")}, nil
 	}); err != nil {
 		t.Fatal(err)
@@ -261,7 +302,76 @@ func TestBridgeOpenTimeout(t *testing.T) {
 	}
 }
 
-// TestSSHGrantKeepsReaperActive covers the idle rule: a usable [[ssh]]
+// The three routes: no host runs this agentbox's ssh-proxy --target
+// without ssh or a master; host without target runs ssh-proxy --host
+// naming the entry (never its password) after the master is up.
+func TestBridgeRoutes(t *testing.T) {
+	body := "[[remote]]\nname = \"db\"\ntarget = \"pg-dev\"\nuser = \"postgres\"\n" +
+		"[[remote]]\nname = \"box\"\nhost = \"alice@h:2222\"\npassword = \"pw-secret\"\n"
+	b, root := bridgeFixture(t, body)
+	m := installFakeMasters(t)
+	f := installFakeSSH(t, "ok")
+	probes := stubDiscovery(t, "/x")
+	ep, err := b.open(context.Background(), "db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep.Close()
+	want := []string{"/usr/local/bin/agentbox", "ssh-proxy", "--target", "pg-dev", "--user", "postgres"}
+	if got := f.calls()[0]; strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("local argv %q", got)
+	}
+	if m.ensured != 0 || *probes != 0 {
+		t.Fatalf("local route used ssh: masters %d probes %d", m.ensured, *probes)
+	}
+	ep, err = b.open(context.Background(), "box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, sessions, _, _ := b.snapshot()
+	if len(sessions) != 1 || sessions[0].Route != grants.RouteHostShell || sessions[0].Host != "alice@h:2222" {
+		t.Fatalf("sessions %+v", sessions)
+	}
+	ep.Close()
+	want = []string{"/usr/local/bin/agentbox", "ssh-proxy", "--host", "--workspace", root, "--profile", "default", "--name", "box"}
+	if got := f.calls()[1]; strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("host-shell argv %q", got)
+	}
+	if m.ensured != 1 {
+		t.Fatalf("host shell without a master: %d", m.ensured)
+	}
+	for _, c := range f.calls() {
+		if strings.Contains(strings.Join(c, " "), "pw-secret") {
+			t.Fatal("password on argv")
+		}
+	}
+	// A master that cannot be established (host key) fails the open
+	// before any process starts.
+	m.ensureErr = sshbridge.SSHFailure(255, "@@@ WARNING\nHost key for h has changed and you have requested strict checking.\nHost key verification failed.\n")
+	_, err = b.open(context.Background(), "box")
+	if err == nil || !strings.Contains(err.Error(), "host key of alice@h:2222 changed") || len(f.calls()) != 2 {
+		t.Fatalf("host key: %v (calls %d)", err, len(f.calls()))
+	}
+}
+
+// An ssh through the master that fails with 255 before the handshake
+// renews the master once and retries.
+func TestBridgeRenewsLostMaster(t *testing.T) {
+	b, _ := bridgeFixture(t, gpuGrant+"agentbox = \"/opt/agentbox\"\n")
+	m := installFakeMasters(t)
+	f := installFakeSSH(t, "255", "ok")
+	ep, err := b.open(context.Background(), "gpu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep.Close()
+	calls := f.calls()
+	if m.renewed != 1 || len(calls) != 2 || !strings.Contains(strings.Join(calls[1], " "), "-S /sock/renewed") {
+		t.Fatalf("renewed %d, calls %q", m.renewed, calls)
+	}
+}
+
+// TestSSHGrantKeepsReaperActive covers the idle rule: a usable [[remote]]
 // grant keeps the reaper (and its tunnel) alive; no grant or an old
 // helper keeps today's behaviour.
 func TestSSHGrantKeepsReaperActive(t *testing.T) {
@@ -280,7 +390,7 @@ func TestSSHGrantKeepsReaperActive(t *testing.T) {
 	os.Chtimes(path, future, future)
 	b.refresh(false)
 	if s.active() || s.status() != "none" {
-		t.Fatal("still active after [[ssh]] was removed")
+		t.Fatal("still active after [[remote]] was removed")
 	}
 	writeSSHGrant(t, root, gpuGrant)
 	b.refresh(true)
@@ -564,7 +674,7 @@ func TestSyncSSHSkipsWithoutGrantOrReaper(t *testing.T) {
 	if _, err := os.Stat(c.RunDir()); !os.IsNotExist(err) {
 		t.Fatal("SyncSSH created the run directory without a grant or reaper")
 	}
-	// With [[ssh]] and an old helper it warns and starts nothing.
+	// With [[remote]] and an old helper it warns and starts nothing.
 	writeSSHGrant(t, root, gpuGrant)
 	setHelperProtocol(t, 8)
 	SyncSSH(c, &out)

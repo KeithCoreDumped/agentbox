@@ -108,7 +108,7 @@ func (w *WS) Start(_ context.Context, req sshd.Request) (sshd.Process, error) {
 
 // Disconnect implements sshd.Executor: one --sshd-hangup for every
 // session of the connection, which also writes the merged report (even
-// with nothing running, so `agentbox ssh disconnect` finds one).
+// with nothing running, so `agentbox remote disconnect` finds one).
 func (w *WS) Disconnect(running []sshd.Process) {
 	out, err := control(w.docker(), "exec", w.Container, w.Helper, sshguest.HangupFlag, w.ExecID)
 	if err != nil {

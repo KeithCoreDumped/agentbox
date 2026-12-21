@@ -1,6 +1,8 @@
 package sshbridge
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net"
@@ -20,7 +22,7 @@ import (
 // exit.
 const InboundSuffix = ".ssh.json"
 
-// Inbound is the sidecar content, read by `agentbox ssh sessions` on the
+// Inbound is the sidecar content, read by `agentbox remote sessions` on the
 // remote host to list inbound bridge sessions.
 type Inbound struct {
 	// Peer is the outer SSH client's "ip:port" from $SSH_CONNECTION, ""
@@ -55,7 +57,7 @@ func PeerFromSSHConnection(v string) string {
 type RemoteInbound struct {
 	ID      string    `json:"id"`
 	PID     int       `json:"pid"`
-	Kind    string    `json:"kind"` // "container"
+	Kind    string    `json:"kind"` // "container" or "host"
 	Target  string    `json:"target"`
 	Peer    string    `json:"peer,omitempty"`
 	Started time.Time `json:"started"`
@@ -139,4 +141,25 @@ func RemoteInboundSessions() ([]RemoteInbound, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Started.Before(out[j].Started) })
 	return out, nil
+}
+
+// RelayOwner is the netrelay helper owner label for ssh-proxy session id:
+// the id plus a tag of this user's state directory, so a reaper only ever
+// removes helpers of its own state (another user, or a test with its own
+// state directory, may share the Docker daemon).
+func RelayOwner(id string) string { return id + "." + stateTag() }
+
+// ParseRelayOwner returns the session ID of a RelayOwner label of this
+// state directory; ok is false for any other owner.
+func ParseRelayOwner(owner string) (id string, ok bool) {
+	id, tag, found := strings.Cut(owner, ".")
+	if !found || tag != stateTag() || !validToken(id) {
+		return "", false
+	}
+	return id, true
+}
+
+func stateTag() string {
+	sum := sha256.Sum256([]byte(paths.StateDir()))
+	return hex.EncodeToString(sum[:4])
 }

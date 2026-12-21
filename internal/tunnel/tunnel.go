@@ -674,7 +674,7 @@ func (m *mux) openBridge(id uint32, name string, opener BridgeOpener) {
 	go m.pump(id, s)
 }
 
-// validName is the [[ssh]] name rule: lowercase letters, digits, '-', '.'.
+// validName is the [[remote]] name rule: lowercase letters, digits, '-', '.'.
 func validName(n string) bool {
 	if len(n) == 0 || len(n) > 63 {
 		return false

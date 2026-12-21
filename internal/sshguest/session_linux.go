@@ -401,7 +401,7 @@ func HasSessions(dir, execID string) bool {
 // SIGHUP to the named session helpers (all of EXEC-ID's without SIDs)
 // and waits for them to finish their hangup sequence. Without SIDs it
 // then merges every <sid>.detached of EXEC-ID into <EXEC-ID>.detached
-// (written even when empty: `agentbox ssh disconnect` waits for it) and
+// (written even when empty: `agentbox remote disconnect` waits for it) and
 // prints one line per detached process.
 func HangupMain(cfg Config, execID string, sids []string, out io.Writer) int {
 	errw := cfg.stderr()

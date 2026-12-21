@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -270,4 +271,56 @@ func validSignal(name string) bool {
 		return true
 	}
 	return false
+}
+
+// probeScript reports the sftp-server sessions would run, then a marker.
+const probeScript = `for p in ` + sftpServerPaths + ` "$(command -v sftp-server 2>/dev/null)"; do
+  if [ -n "$p" ] && [ -x "$p" ]; then echo "sftp=$p"; break; fi
+done
+echo ` + probeMarker
+const probeMarker = "agentbox:probe-ok"
+
+// ProbeResult is what Probe found in the container.
+type ProbeResult struct {
+	// SFTPServer is the sftp-server path sessions would run, "" for none.
+	SFTPServer string
+}
+
+// Probe checks, without starting a session, that the container runs
+// /bin/sh as g.User and finds the sftp-server an sftp session would run.
+// Errors are *StartError with the message a session would show.
+func (g *Generic) Probe(ctx context.Context) (ProbeResult, error) {
+	args := []string{"exec"}
+	if g.User != "" {
+		args = append(args, "-u", g.User)
+	}
+	args = append(args, g.Container, "sh", "-c", probeScript)
+	cmd := exec.CommandContext(ctx, g.docker(), args...)
+	var out, errb strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	err := cmd.Run()
+	var r ProbeResult
+	ok := false
+	for _, line := range strings.Split(out.String(), "\n") {
+		line = strings.TrimSpace(line)
+		if v, found := strings.CutPrefix(line, "sftp="); found {
+			r.SFTPServer = v
+		}
+		ok = ok || line == probeMarker
+	}
+	if ok {
+		return r, nil
+	}
+	if ctx.Err() != nil {
+		return r, ctx.Err()
+	}
+	code := 1
+	if ee, isExit := err.(*exec.ExitError); isExit {
+		code = ee.ExitCode()
+	}
+	name := g.Name
+	if name == "" {
+		name = g.Container
+	}
+	return r, startFailure(name, "", errb.String(), code)
 }

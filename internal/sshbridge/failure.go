@@ -34,7 +34,7 @@ const (
 )
 
 // Failure is a classified bridge-open failure. Error() is the host-side
-// description (logs, `ssh check`); AgentMessage is the line the
+// description (logs, `remote check`); AgentMessage is the line the
 // container's ssh client prints.
 type Failure struct {
 	Kind Kind
@@ -150,25 +150,29 @@ func AsFailure(err error) *Failure {
 }
 
 // AgentMessage is the single stable line shown to the agent inside the
-// local container for a bridge named name to host. Every line names who
-// must act; when the user must act it tells the agent to stop retrying
-// and ask the user, giving the exact command.
+// local container for a bridge named name to host ("" is this host).
+// Every line names who must act; when the user must act it tells the
+// agent to stop retrying and ask the user, giving the exact command.
 func (f *Failure) AgentMessage(name, host string) string {
 	pre := "agentbox: ssh " + name + ": "
-	check := "agentbox ssh check " + name
+	check := "agentbox remote check " + name
 	detail := ""
 	if d := SanitizeLine(f.Detail, 300); d != "" {
 		detail = " (" + d + ")"
 	}
+	onHost, there := " on host "+host, " on "+host
+	if host == "" {
+		onHost, there = " on this host", " on this host"
+	}
 	switch f.Kind {
 	case KindConnect:
-		return pre + "cannot reach host " + host + " (ssh authentication or connection failed); stop and ask the user to run: " + check
+		return pre + "cannot reach host " + host + " (ssh authentication or connection failed)" + detail + "; stop and ask the user to run: " + check
 	case KindNotFound:
-		return pre + "agentbox was not found on host " + host + "; stop and ask the user to install agentbox there or set agentbox in the [[ssh]] grant, then run: " + check
+		return pre + "agentbox was not found" + onHost + "; stop and ask the user to install agentbox there or set agentbox in the [[remote]] entry, then run: " + check
 	case KindIncompatible:
-		return pre + "agentbox on host " + host + " did not answer the bridge handshake (not installed, too old, or failed)" + detail + "; stop and ask the user to run: " + check
+		return pre + "agentbox" + onHost + " did not answer the bridge handshake (not installed, a different version, or failed)" + detail + "; stop and ask the user to install this agentbox version there, then run: " + check
 	case KindUnauthorized:
-		return pre + "not authorized for this workspace (no [[ssh]] entry named " + name + " in the workspace grant)" + detail + "; stop and ask the user to add it with: agentbox grant edit"
+		return pre + "not authorized for this workspace (no [[remote]] entry named " + name + " in the workspace grant)" + detail + "; stop and ask the user to add it with: agentbox grant edit"
 	case KindHostKey:
 		return pre + "the host key of " + host + " changed" + detail + "; stop and ask the user to verify the new host key and remove the old entry, then run: " + check
 	case KindLocalHelper:
@@ -176,19 +180,21 @@ func (f *Failure) AgentMessage(name, host string) string {
 	case KindRemote:
 		switch f.Code {
 		case CodeNoWorkspace:
-			return pre + "the workspace on host " + host + " was not found" + detail + "; stop and ask the user to fix workspace in the [[ssh]] grant, then run: " + check
+			return pre + "the target" + onHost + " was not found" + detail + "; stop and ask the user to fix target in the [[remote]] entry, then run: " + check
+		case CodeNotRunning:
+			return pre + "the target container" + onHost + " is not running" + detail + "; stop and ask the user to start it, then run: " + check
 		case CodeUnmanaged:
-			return pre + "the workspace on host " + host + " is not managed by agentbox" + detail + "; stop and ask the user to run agentbox manage on " + host + ", then run: " + check
+			return pre + "the workspace" + onHost + " is not managed by agentbox" + detail + "; stop and ask the user to run agentbox manage" + there + ", then run: " + check
 		case CodeUpgrade:
-			return pre + "the workspace on host " + host + " needs maintenance before use" + detail + "; stop and ask the user to run the named command on " + host + ", then run: " + check
+			return pre + "the workspace" + onHost + " needs maintenance before use" + detail + "; stop and ask the user to run the named command" + there + ", then run: " + check
 		case CodeMaintenance:
-			return pre + "the workspace on host " + host + " is under maintenance" + detail + "; retry in a few minutes; if it persists, stop and ask the user (agentbox ssh disconnect on " + host + " ends bridge sessions that keep maintenance waiting)"
+			return pre + "the workspace" + onHost + " is under maintenance" + detail + "; retry in a few minutes; if it persists, stop and ask the user (agentbox remote disconnect" + there + " ends bridge sessions that keep maintenance waiting)"
 		case CodeHelper:
-			return pre + "the workspace container on host " + host + " is too old for the ssh bridge" + detail + "; stop and ask the user to run on " + host + ": agentbox upgrade"
+			return pre + "the workspace container" + onHost + " is too old for the ssh bridge" + detail + "; stop and ask the user to run" + there + ": agentbox upgrade"
 		case CodeConfig:
-			return pre + "the agentbox configuration on host " + host + " is invalid" + detail + "; stop and ask the user to fix it on " + host + " (agentbox config check / agentbox grant check), then run: " + check
+			return pre + "the agentbox configuration" + onHost + " is invalid" + detail + "; stop and ask the user to fix it" + there + " (agentbox config check / agentbox grant check), then run: " + check
 		}
-		return pre + "agentbox on host " + host + " failed" + detail + "; stop and ask the user to run: " + check
+		return pre + "agentbox" + onHost + " failed" + detail + "; stop and ask the user to run: " + check
 	}
 	return pre + "the ssh bridge failed" + detail + "; stop and ask the user to run: " + check
 }

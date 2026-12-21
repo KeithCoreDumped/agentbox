@@ -77,9 +77,9 @@ func TestGrantCheckReportsErrors(t *testing.T) {
 		// Unlike /home (a symlink on macOS), / is canonical on both hosts.
 		{"root mount", "[[mount]]\npath = \"/\"\n", "path is /"},
 		{"proxy without config", "network = \"proxy\"\n", "network=proxy requires [proxy] configuration"},
-		{"ssh dash host", "[[ssh]]\nname = \"gpu\"\nhost = \"-oProxyCommand=x\"\nworkspace = \"a1b2c3\"\n", "host must not start with '-'"},
-		{"ssh duplicate", "[[ssh]]\nname = \"gpu\"\nhost = \"h\"\nworkspace = \"a1b2\"\n[[ssh]]\nname = \"gpu\"\nhost = \"h\"\nworkspace = \"a1b2\"\n", "listed more than once"},
-		{"ssh unknown key", "[[ssh]]\nname = \"gpu\"\nhost = \"h\"\nworkspace = \"a1b2\"\nport = 22\n", "unknown grant key ssh.port"},
+		{"ssh dash host", "[[remote]]\nname = \"gpu\"\nhost = \"-oProxyCommand=x\"\ntarget = \"a1b2c3\"\n", "host must not start with '-'"},
+		{"ssh duplicate", "[[remote]]\nname = \"gpu\"\nhost = \"h\"\ntarget = \"a1b2\"\n[[remote]]\nname = \"gpu\"\nhost = \"h\"\ntarget = \"a1b2\"\n", "listed more than once"},
+		{"ssh unknown key", "[[remote]]\nname = \"gpu\"\nhost = \"h\"\ntarget = \"a1b2\"\nport = 22\n", "unknown grant key remote.port"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, path := managedWithGrant(t, tc.body)

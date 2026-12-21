@@ -81,11 +81,11 @@ logind 的 KillUserProcesses 可能结束隧道。下一次会话会恢复，期
 
 ## SSH 桥
 
-容器内 `ssh <name>` 失败时，stderr 是一行带处理人的提示；需要用户处理的事项会让 agent 停止重试。在宿主运行 `agentbox ssh check <name>` 查看详细原因：
+容器内 `ssh <name>` 失败时，stderr 是一行带处理人的提示；需要用户处理的事项会让 agent 停止重试。在宿主运行 `agentbox remote check <name>` 查看详细原因：
 
 * `ssh authentication or connection failed`：在宿主运行 `ssh <host> true`，确认免交互登录且已接受 host key（桥以 `BatchMode=yes` 运行，不会提示）。
 * 找不到远端 agentbox 或版本不兼容：在远端安装或升级 agentbox，或在 `[[ssh]]` 中设置 `agentbox`。
-* 远端 workspace 需要 upgrade 或正在维护：在远端处理；维护被长驻桥会话阻塞时，可用 `agentbox ssh disconnect` 结束会话。
+* 远端 workspace 需要 upgrade 或正在维护：在远端处理；维护被长驻桥会话阻塞时，可用 `agentbox remote disconnect` 结束会话。
 * `ssh bridge is not running in this container`：开始一次会话或运行 `agentbox exec . -- true`，隧道会恢复。
 * 名字不在 grant 中：连接返回 not authorized；容器内名单可能短暂过期，下一次会话或 `grant apply` 后刷新。
 

@@ -1,67 +1,49 @@
 package cli
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"strings"
 	"time"
 
+	"github.com/KeithCoreDumped/agentbox/internal/config"
 	"github.com/KeithCoreDumped/agentbox/internal/dockerexec"
 	"github.com/KeithCoreDumped/agentbox/internal/logging"
+	"github.com/KeithCoreDumped/agentbox/internal/netrelay"
 	"github.com/KeithCoreDumped/agentbox/internal/session"
 	"github.com/KeithCoreDumped/agentbox/internal/sshbridge"
+	"github.com/KeithCoreDumped/agentbox/internal/sshd"
 )
 
-// Test hooks for `ssh-proxy --container`.
+// Test hooks for container targets.
 var (
 	sshProxyInspect        = inspectSSHTarget
 	sshProxyServeContainer = serveContainer
+	// sshProxyProbe probes a container for `ssh-proxy --check`.
+	sshProxyProbe = func(ctx context.Context, g *dockerexec.Generic) (dockerexec.ProbeResult, error) { return g.Probe(ctx) }
+	// sshProxyRelaySelect picks the relay launcher for a container.
+	sshProxyRelaySelect = netrelay.Select
 )
 
-const sshProxyContainerUsage = "usage: agentbox ssh-proxy --container <container name or ID> [--user USER]"
-
-// sshTarget is a container ssh-proxy serves with the generic executor.
-type sshTarget struct {
-	ID, Name string
-	Running  bool
-}
-
-var errNoSuchContainer = errors.New("no such container")
-
-// cmdSSHProxyContainer implements the internal `agentbox ssh-proxy
-// --container <name|ID> [--user USER]`: the SSH server of ssh-proxy with
-// sessions run in an arbitrary container through the generic docker exec
-// executor (docs/plans/261221-remote.md §3.1). Unlike the workspace entry
-// it neither starts the container nor registers an exec lock in a run
-// directory; the connection is recorded under the host state directory
-// (§3.5) instead. The handshake and stdout contract are the same.
-func cmdSSHProxyContainer(args []string, stdout, stderr io.Writer) int {
+// cmdSSHProxyContainer serves a container target that is not an agentbox
+// workspace: the SSH server of ssh-proxy with sessions run through the
+// generic docker exec executor (docs/plans/261221-remote.md §3.1). Unlike
+// a workspace it neither starts the container nor registers an exec lock
+// in a run directory; the connection is recorded under the host state
+// directory (§3.5) instead, and its ID owns the relay helpers the
+// session starts. The handshake and stdout contract are the same.
+func cmdSSHProxyContainer(t sshTarget, user string, stdout, stderr io.Writer) int {
 	execID := session.NewExecID()
-	fail := func(target string, r *sshProxyRefusal) int {
+	fail := func(r *sshProxyRefusal) int {
 		cat := "agentbox"
-		_ = logging.Append(logging.Event{Event: "reject", CLI: "ssh", Mode: "container", Reason: "ssh-proxy", Container: target, ExecID: execID, Error: r.Error(), ErrorCategory: &cat})
+		_ = logging.Append(logging.Event{Event: "reject", CLI: "ssh", Mode: "container", Reason: "ssh-proxy", Container: t.Name, ExecID: execID, Error: r.Error(), ErrorCategory: &cat})
 		fmt.Fprintf(stderr, "agentbox: ssh-proxy: %s\n", r.msg)
 		_ = sshbridge.WriteHandshake(stdout, sshbridge.Fail(r.code, r.msg))
 		return r.exit
 	}
-	target, user, ok := parseSSHProxyContainerArgs(args)
-	if !ok {
-		return fail("", refuse(sshbridge.CodeInternal, 2, "%s", sshProxyContainerUsage))
-	}
-	adoptLoginPATH()
-	t, err := sshProxyInspect(target)
-	switch {
-	case errors.Is(err, errNoSuchContainer):
-		return fail(target, refuse(sshbridge.CodeInternal, 1, "no container %s on this host", target))
-	case err != nil:
-		return fail(target, refuse(sshbridge.CodeInternal, 1, "cannot inspect container %s: %v", target, err))
-	case !t.Running:
-		return fail(target, refuse(sshbridge.CodeInternal, 1, "container %s is not running; ask the user to start it", target))
+	if !t.Running {
+		return fail(refuse(sshbridge.CodeNotRunning, 1, "container %s is not running; ask the user to start it", t.Name))
 	}
 	remove, err := sshbridge.RegisterRemoteInbound(sshbridge.RemoteInbound{
 		ID:      execID,
@@ -72,7 +54,7 @@ func cmdSSHProxyContainer(args []string, stdout, stderr io.Writer) int {
 		Started: time.Now().UTC(),
 	})
 	if err != nil {
-		return fail(target, refuse(sshbridge.CodeInternal, 1, "cannot record the inbound session: %v", err))
+		return fail(refuse(sshbridge.CodeInternal, 1, "cannot record the inbound session: %v", err))
 	}
 	defer remove()
 
@@ -82,7 +64,7 @@ func cmdSSHProxyContainer(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	start := time.Now()
-	code, err := sshProxyServeContainer(t, user, sshProxyStdin, stdout, stderr)
+	code, err := sshProxyServeContainer(t, user, execID, sshProxyStdin, stdout, stderr)
 	event := logging.Event{Event: "session", CLI: "ssh", Mode: "container", Reason: "ssh-proxy", Container: t.Name, ExecID: execID, DurationMs: time.Since(start).Milliseconds()}
 	if err != nil {
 		cat := session.ExecErrorCategory(err)
@@ -99,73 +81,78 @@ func cmdSSHProxyContainer(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-// parseSSHProxyContainerArgs accepts TARGET [--user USER] in either
-// order. Values are passed to docker as separate arguments; the charset
-// check only keeps option-looking or odd values out.
-func parseSSHProxyContainerArgs(args []string) (target, user string, ok bool) {
-	for i := 0; i < len(args); i++ {
-		switch a := args[i]; {
-		case a == "--user":
-			if i+1 >= len(args) || user != "" || !validSSHTargetToken(args[i+1], ":") {
-				return "", "", false
-			}
-			user = args[i+1]
-			i++
-		case target == "" && validSSHTargetToken(a, ""):
-			target = a
-		default:
-			return "", "", false
-		}
+// relayHelperImage is the image of relay helper containers: the
+// configured base image (it carries agentbox-exec --netns-relay), or this
+// version's default when the configuration cannot be read.
+func relayHelperImage() string {
+	if cfg, err := config.Load(); err == nil && cfg.Image.Ref() != "" {
+		return cfg.Image.Ref()
 	}
-	return target, user, target != ""
+	return netrelay.HelperImage()
 }
 
-// validSSHTargetToken accepts Docker container names and IDs (and, with
-// extra ":", user[:group]): [A-Za-z0-9][A-Za-z0-9_.-]*, at most 128 bytes.
-func validSSHTargetToken(s, extra string) bool {
-	if s == "" || len(s) > 128 {
-		return false
+// containerForwarder returns the Forwarder for t and a close func: the
+// host network for --network host, otherwise a lazily started netns relay
+// owned by session id (with the published-port shortcut for dials).
+func containerForwarder(t sshTarget, id string, log io.Writer) (sshd.Forwarder, func()) {
+	if t.NetworkMode == "host" {
+		return hostForwarder{}, func() {}
 	}
-	for i, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-		case i > 0 && (r == '_' || r == '.' || r == '-' || strings.ContainsRune(extra, r)):
-		default:
-			return false
-		}
+	l, err := sshProxyRelaySelect(context.Background(), t.ID, false, relayHelperImage())
+	if err != nil {
+		fmt.Fprintf(log, "agentbox: ssh-proxy: port forwarding unavailable: %v\n", err)
+		return nil, func() {}
 	}
-	return true
-}
-
-// inspectSSHTarget resolves a container name or ID with docker inspect.
-func inspectSSHTarget(target string) (sshTarget, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	var out, errb bytes.Buffer
-	cmd := exec.CommandContext(ctx, sshProxyDocker, "inspect", "--type", "container", "--format", "{{.Id}}|{{.Name}}|{{.State.Running}}", "--", target)
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return sshTarget{}, errors.New("docker CLI not found")
-		}
-		if strings.Contains(strings.ToLower(errb.String()), "no such") {
-			return sshTarget{}, errNoSuchContainer
-		}
-		return sshTarget{}, fmt.Errorf("%v: %s", err, strings.TrimSpace(errb.String()))
-	}
-	return parseSSHTargetInspect(out.String())
-}
-
-func parseSSHTargetInspect(s string) (sshTarget, error) {
-	f := strings.Split(strings.TrimSpace(s), "|")
-	if len(f) != 3 || f[0] == "" {
-		return sshTarget{}, fmt.Errorf("unexpected docker inspect output %q", strings.TrimSpace(s))
-	}
-	return sshTarget{ID: f[0], Name: strings.TrimPrefix(f[1], "/"), Running: f[2] == "true"}, nil
+	l.Owner = sshbridge.RelayOwner(id)
+	client := netrelay.NewClient(l)
+	return &publishedForwarder{container: t.ID, relay: client}, func() { client.Close() }
 }
 
 // serveContainer runs the SSH server on stdio with the generic executor.
-func serveContainer(t sshTarget, user string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+func serveContainer(t sshTarget, user, execID string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	ex := &dockerexec.Generic{Docker: sshProxyDocker, Container: t.ID, Name: t.Name, User: user, Log: stderr}
-	return serveSSH(ex, stdin, stdout, stderr)
+	fwd, closeFwd := containerForwarder(t, execID, stderr)
+	defer closeFwd()
+	return serveSSH(ex, fwd, stdin, stdout, stderr)
+}
+
+// checkContainerTarget is `ssh-proxy --check` for a container target: it
+// probes the running container (no session, nothing started) and
+// reports capabilities and warnings.
+func checkContainerTarget(t sshTarget, user string, stdout, stderr io.Writer) int {
+	fail := func(r *sshProxyRefusal) int {
+		_ = sshbridge.WriteHandshake(stdout, sshbridge.Fail(r.code, r.msg))
+		return r.exit
+	}
+	if !t.Running {
+		return fail(refuse(sshbridge.CodeNotRunning, 1, "container %s is not running; ask the user to start it", t.Name))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	g := &dockerexec.Generic{Docker: sshProxyDocker, Container: t.ID, Name: t.Name, User: user}
+	probe, err := sshProxyProbe(ctx, g)
+	if err != nil {
+		return fail(refuse(sshbridge.CodeInternal, 1, "%v", err))
+	}
+	forward := "host network"
+	if t.NetworkMode != "host" {
+		forward = "unavailable"
+		if l, err := sshProxyRelaySelect(ctx, t.ID, false, relayHelperImage()); err == nil {
+			forward = "relay (" + l.Method.String() + ")"
+		}
+	}
+	if err := sshbridge.WriteHandshake(stdout, sshbridge.OK(SSHCheckID)); err != nil {
+		fmt.Fprintf(stderr, "agentbox: ssh-proxy: %v\n", err)
+		return 1
+	}
+	sftp := probe.SFTPServer
+	if sftp == "" {
+		sftp = "none"
+	}
+	fmt.Fprintf(stdout, "kind=container\ncontainer=%s\nstate=running\nshell=yes\nsftp=%s\nforward=%s\n", t.Name, sftp, forward)
+	for _, w := range targetWarnings(t) {
+		fmt.Fprintf(stdout, "warning=%s\n", w)
+	}
+	fmt.Fprintf(stdout, "version=%s\n", version)
+	return 0
 }

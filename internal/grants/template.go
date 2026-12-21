@@ -74,15 +74,18 @@ workspace = %q
 `
 	}
 	s += `
-# SSH bridge into an agentbox workspace on another host; inside the
-# container run ssh <name>. Re-read on every connection, no grant apply.
-# host is an alias or hostname from the host ~/.ssh/config; workspace is
-# the remote registered path or ID prefix.
-# [[ssh]]
+# Remote access: inside the container run ssh <name>. Re-read on every
+# connection, no grant apply. Traffic bypasses network = "proxy".
+# host: ~/.ssh/config alias or user@host[:port]; omit for this host.
+# target: workspace path, workspace ID (agentbox list), or container name/ID;
+# omit (with host) for the host's shell.
+# [[remote]]
 # name = "gpu"
 # host = "gpu-host"
-# workspace = "a1b2c3"
-# agentbox = "/opt/bin/agentbox"  # optional; found automatically by default
+# target = "~/src/project"
+# user = "postgres"                 # optional; non-workspace containers only
+# identity = "~/.ssh/id_ed25519"    # optional; or password = "..." (plain text)
+# agentbox = "/opt/bin/agentbox"    # optional; found automatically by default
 `
 	s += `
 # Session list changes take effect on the next exec.

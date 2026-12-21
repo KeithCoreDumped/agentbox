@@ -53,13 +53,13 @@ func TestTemplateAndUnknownKey(t *testing.T) {
 	}
 }
 
-// The commented [[ssh]] example is a valid grant once uncommented.
-func TestTemplateSSHExample(t *testing.T) {
+// The commented [[remote]] example is a valid grant once uncommented.
+func TestTemplateRemoteExample(t *testing.T) {
 	root := t.TempDir()
 	tmpl := Template(root, "linux")
-	start := strings.Index(tmpl, "# [[ssh]]\n")
+	start := strings.Index(tmpl, "# [[remote]]\n")
 	if start < 0 {
-		t.Fatal("template lacks the [[ssh]] example")
+		t.Fatal("template lacks the [[remote]] example")
 	}
 	block, _, _ := strings.Cut(tmpl[start:], "\n\n")
 	var body strings.Builder
@@ -68,7 +68,7 @@ func TestTemplateSSHExample(t *testing.T) {
 		body.WriteString(strings.TrimPrefix(line, "# ") + "\n")
 	}
 	g, err := Parse([]byte(body.String()), root)
-	if err != nil || len(g.SSH) != 1 {
-		t.Fatalf("ssh example: %#v, %v\n%s", g.SSH, err, body.String())
+	if err != nil || len(g.Remote) != 1 {
+		t.Fatalf("remote example: %#v, %v\n%s", g.Remote, err, body.String())
 	}
 }
