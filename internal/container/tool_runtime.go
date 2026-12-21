@@ -212,3 +212,8 @@ func toolArch(arch string) string {
 	}
 	return runtime.GOARCH
 }
+
+// RefreshRuntimeOffline refreshes tools from the host cache only.
+func RefreshRuntimeOffline(c Info, readers ...*hostinput.Reader) (map[string]tools.Entry, pkgcfg.Report, error) {
+	return refreshRunTools(c, true, readers...)
+}

@@ -37,6 +37,7 @@ var (
 	sshProxyDocker              = "docker"
 	sshProxyLock                = container.LockSession
 	sshProxyEnsure              = container.EnsureHeldRegister
+	sshProxyRefresh             = container.RefreshRuntimeOffline
 	sshProxyProtocol            = container.AppliedProtocol
 	sshProxyExec                = serveWorkspace
 	sshProxyFind                = container.Find
@@ -239,7 +240,7 @@ func proxyWorkspace(root string, entry workspace.Entry, stdout, stderr io.Writer
 	if err != nil {
 		return fail(root, sshProxyEnsureError(err))
 	}
-	if _, report, err := refreshExecRuntime(*c, input); err != nil {
+	if _, report, err := sshProxyRefresh(*c, input); err != nil {
 		if errors.Is(err, tools.ErrInterrupted) {
 			return fail(root, refuse(sshbridge.CodeInternal, 130, "tool download interrupted"))
 		}
