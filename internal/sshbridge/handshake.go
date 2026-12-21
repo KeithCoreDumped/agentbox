@@ -29,8 +29,12 @@ type Code string
 
 // Handshake error codes.
 const (
-	// CodeNoWorkspace: no managed workspace matches the path or ID.
+	// CodeNoWorkspace: the target matches no managed workspace and no
+	// container.
 	CodeNoWorkspace Code = "no-workspace"
+	// CodeNotRunning: the target is a container that is not running;
+	// only workspaces are started on demand.
+	CodeNotRunning Code = "not-running"
 	// CodeUnmanaged: the path exists but is not a managed workspace.
 	CodeUnmanaged Code = "unmanaged"
 	// CodeUpgrade: the workspace needs `agentbox upgrade`, a migration,
@@ -48,7 +52,7 @@ const (
 
 func knownCode(c Code) bool {
 	switch c {
-	case CodeNoWorkspace, CodeUnmanaged, CodeUpgrade, CodeMaintenance, CodeHelper, CodeConfig, CodeInternal:
+	case CodeNoWorkspace, CodeNotRunning, CodeUnmanaged, CodeUpgrade, CodeMaintenance, CodeHelper, CodeConfig, CodeInternal:
 		return true
 	}
 	return false

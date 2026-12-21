@@ -5,7 +5,7 @@
 // one-line handshake with its agent-facing error messages.
 //
 // Nothing here talks to Docker. Inputs that reach a remote shell come
-// from validated [[ssh]] grants (grants.SSHGrant); the quoting below
+// from validated [[remote]] grants (grants.RemoteGrant); the quoting below
 // relies on that validation and is not a general-purpose shell quoter
 // for arbitrary bytes, although it is correct for any byte string a
 // POSIX shell accepts in single quotes.
@@ -46,13 +46,22 @@ func quotePath(p string) string {
 	return shellQuote(p)
 }
 
-// RemoteCommand is the command string the outer ssh hands to the remote
-// login shell: '<agentbox>' ssh-proxy '<workspace>'. agentboxPath is an
-// absolute path or starts with "~/"; workspace is a canonical path or
-// list ID and is always passed literally (ssh-proxy expands a leading
-// "~/" itself).
-func RemoteCommand(agentboxPath, workspace string) string {
-	return quotePath(agentboxPath) + " " + ProxyVerb + " " + shellQuote(workspace)
+// ProxyArgs are the ssh-proxy arguments for target (and the container
+// user, if any): ssh-proxy --target T [--user U]. The target is passed
+// literally; ssh-proxy expands a leading "~/" itself.
+func ProxyArgs(target, user string) []string {
+	args := []string{ProxyVerb, "--target", target}
+	if user != "" {
+		args = append(args, "--user", user)
+	}
+	return args
+}
+
+// ProxyCommand is the command string the outer ssh hands to the remote
+// login shell: '<agentbox>' 'ssh-proxy' '--target' '<target>' ['--user'
+// '<user>']. agentboxPath is absolute or starts with "~/".
+func ProxyCommand(agentboxPath, target, user string) string {
+	return RemoteArgsCommand(agentboxPath, ProxyArgs(target, user)...)
 }
 
 // sshBin names the ssh client; tests may point it elsewhere.
@@ -70,18 +79,9 @@ var baseOptions = []string{
 	"-T",
 }
 
-// OuterArgv is the host ssh argv (argv[0] = "ssh") running remoteCmd on
-// host: ssh -o BatchMode=yes ... -T -- <host> <remoteCmd>. host comes
-// after "--" so it can never be read as an option; grants additionally
-// reject a leading '-'.
-func OuterArgv(host, remoteCmd string) []string {
-	argv := append([]string{sshBin}, baseOptions...)
-	return append(argv, "--", host, remoteCmd)
-}
-
 // RemoteArgsCommand is the remote command string '<agentbox>' 'arg'...
-// for the management verbs the local host runs over a separate outer
-// ssh (`ssh-proxy --check`, `ssh disconnect --id`). Each arg is
+// for the remote agentbox commands the local host runs through the
+// master (ssh-proxy, `remote disconnect --id`). Each arg is
 // single-quoted; callers pass fixed verbs and validated grant values or
 // exec IDs.
 func RemoteArgsCommand(agentboxPath string, args ...string) string {

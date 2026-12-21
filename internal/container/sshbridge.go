@@ -1,7 +1,8 @@
-// Local side of the SSH bridge (docs/plans/261216-ssh-bridge.md §5): the
+// Local side of the remote bridge (docs/plans/261221-remote.md §3): the
 // reaper's forward service keeps a tunnel up while the workspace grant has
-// [[ssh]] entries, pushes the granted names to the guest, and opens a
-// bridge stream by re-reading the grant and spawning the outer ssh.
+// [[remote]] entries, pushes the granted names to the guest, and opens a
+// bridge stream by re-reading the grant and starting the entry's route:
+// a local ssh-proxy, or the outer ssh through an agentbox-managed master.
 package container
 
 import (
@@ -34,10 +35,16 @@ import (
 
 // Test hooks for the bridge opener.
 var (
-	// sshCommand builds the outer ssh process for argv (argv[0] = "ssh").
-	sshCommand = func(argv []string) *exec.Cmd { return exec.Command(argv[0], argv[1:]...) }
+	// bridgeCommand builds the bridge process for argv: the outer ssh
+	// (argv[0] = "ssh") or a local agentbox ssh-proxy.
+	bridgeCommand = func(argv []string) *exec.Cmd { return exec.Command(argv[0], argv[1:]...) }
 	// sshDiscoverRunner runs remote agentbox discovery.
 	sshDiscoverRunner sshbridge.Runner = sshbridge.ExecRunner
+	// bridgeSelf is this agentbox executable, run as the local ssh-proxy.
+	bridgeSelf = os.Executable
+	// bridgeEnsureMaster and bridgeRenewMaster manage ssh masters.
+	bridgeEnsureMaster = sshbridge.EnsureMaster
+	bridgeRenewMaster  = sshbridge.RenewMaster
 	// bridgeHelperProtocol reads the container's applied helper protocol.
 	bridgeHelperProtocol = AppliedProtocol
 	// bridgeOpenTimeout bounds discovery plus the remote handshake; the
@@ -48,21 +55,28 @@ var (
 	bridgeCloseGrace = 5 * time.Second
 )
 
-// sshBridgeLogName is the host-only per-container log of outer ssh
-// stderr and bridge open results.
+// sshBridgeLogName is the host-only per-container log of bridge process
+// stderr (outer ssh, local ssh-proxy) and bridge open results.
 const sshBridgeLogName = "ssh-bridge.log"
 
 // BridgeSession is one live outbound bridge stream, as reported by the
 // reaper's ssh-sessions control request.
 type BridgeSession struct {
-	ID              string    `json:"id"`
-	Name            string    `json:"name"`
-	Host            string    `json:"host"`
-	RemoteWorkspace string    `json:"remote_workspace"`
-	RemoteExecID    string    `json:"remote_exec_id"`
-	RemoteAgentbox  string    `json:"remote_agentbox"`
-	Started         time.Time `json:"started"`
-	PID             int       `json:"pid"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Route is grants.RouteLocal, RouteSSH or RouteHostShell.
+	Route string `json:"route"`
+	// Host is the grant host ("" for this host); Target the grant target
+	// ("" for a host shell).
+	Host   string `json:"host,omitempty"`
+	Target string `json:"target,omitempty"`
+	// RemoteExecID is the ssh-proxy session ID from its handshake.
+	RemoteExecID string `json:"remote_exec_id"`
+	// RemoteAgentbox is the agentbox run through the outer ssh (RouteSSH).
+	RemoteAgentbox string    `json:"remote_agentbox,omitempty"`
+	Started        time.Time `json:"started"`
+	// PID is the bridge process: the outer ssh or the local ssh-proxy.
+	PID int `json:"pid"`
 }
 
 type grantStamp struct {
@@ -88,6 +102,39 @@ type sshBridge struct {
 	pushedTo *tunnel.Host
 	pushed   []string
 	sessions map[string]*bridgeConn
+	// nextSweep is when the reaper next looks for orphaned relay helpers.
+	nextSweep time.Time
+	sweeping  bool
+}
+
+// relaySweepInterval spaces the reaper's orphaned relay helper sweeps.
+var relaySweepInterval = 5 * time.Minute
+
+// maybeSweepHelpers removes orphaned relay helpers in the background, at
+// most every relaySweepInterval, while the grant has [[remote]] entries.
+func (b *sshBridge) maybeSweepHelpers() {
+	if b == nil || !b.wanted() {
+		return
+	}
+	b.mu.Lock()
+	if b.sweeping || time.Now().Before(b.nextSweep) {
+		b.mu.Unlock()
+		return
+	}
+	b.sweeping, b.nextSweep = true, time.Now().Add(relaySweepInterval)
+	b.mu.Unlock()
+	go func() {
+		defer func() { b.mu.Lock(); b.sweeping = false; b.mu.Unlock() }()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		removed, err := SweepRelayHelpers(ctx, false)
+		for _, h := range removed {
+			b.logf("removed orphaned relay helper %s (target %s, owner %s)", h.Name, h.Target, h.Owner)
+		}
+		if err != nil {
+			b.logf("relay helper sweep: %v", err)
+		}
+	}()
 }
 
 func newSSHBridge(c Info) *sshBridge {
@@ -125,7 +172,7 @@ func (b *sshBridge) refresh(force bool) {
 		return
 	}
 	b.mu.Unlock()
-	entries, err := grants.LoadSSH(b.canonical, b.profile)
+	entries, err := grants.LoadRemote(b.canonical, b.profile)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.loaded, b.stamp = true, st
@@ -209,16 +256,16 @@ func (b *sshBridge) disconnect(id string) int {
 	return len(hit)
 }
 
-// open is the tunnel.BridgeOpener: it re-reads the grant, resolves the
-// remote agentbox, spawns the outer ssh and reads the handshake. Every
-// error is a single line the guest prints for the agent.
+// open is the tunnel.BridgeOpener: it re-reads the grant and opens the
+// entry's route (dial). Every error is a single line the guest prints for
+// the agent.
 func (b *sshBridge) open(ctx context.Context, name string) (tunnel.Endpoint, error) {
-	entries, err := grants.LoadSSH(b.canonical, b.profile)
+	entries, err := grants.LoadRemote(b.canonical, b.profile)
 	if err != nil {
 		b.logf("ssh %s: workspace grant unreadable: %v", name, err)
 		return nil, errors.New("agentbox: ssh " + name + ": the workspace grant cannot be read; stop and ask the user to run: agentbox grant check")
 	}
-	g, ok := grants.FindSSH(entries, name)
+	g, ok := grants.FindRemote(entries, name)
 	if !ok {
 		f := &sshbridge.Failure{Kind: sshbridge.KindUnauthorized, ExitCode: -1}
 		b.logf("ssh %s: %v", name, f)
@@ -231,16 +278,7 @@ func (b *sshBridge) open(ctx context.Context, name string) (tunnel.Endpoint, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, bridgeOpenTimeout)
 	defer cancel()
-	conn, fromCache, f := b.dial(ctx, g)
-	if f != nil && fromCache && (f.Kind == sshbridge.KindNotFound || f.Kind == sshbridge.KindIncompatible) {
-		// The cached path may be stale (moved or replaced agentbox):
-		// rediscover once (plan §5.2).
-		b.logf("ssh %s: %v; rediscovering agentbox on %s", name, f, g.Host)
-		if err := sshbridge.Forget(g.Host); err != nil {
-			b.logf("ssh %s: cannot clear the discovery cache: %v", name, err)
-		}
-		conn, _, f = b.dial(ctx, g)
-	}
+	conn, f := b.dial(ctx, g)
 	if f != nil {
 		b.logf("ssh %s: %v", name, f)
 		return nil, errors.New(f.AgentMessage(name, g.Host))
@@ -254,26 +292,148 @@ func (b *sshBridge) open(ctx context.Context, name string) (tunnel.Endpoint, err
 		b.mu.Unlock()
 		b.logf("ssh %s: session %s closed", name, conn.info.ID)
 	}
-	b.logf("ssh %s: session %s opened (host %s, remote exec %s)", name, conn.info.ID, g.Host, conn.info.RemoteExecID)
+	b.logf("ssh %s: session %s opened (route %s, host %s, target %s, proxy session %s)", name, conn.info.ID, conn.info.Route, orThisHost(g.Host), g.Target, conn.info.RemoteExecID)
 	return conn, nil
 }
 
-// dial resolves the remote agentbox and opens one outer ssh. fromCache
-// reports that the path came from the discovery cache.
-func (b *sshBridge) dial(ctx context.Context, g grants.SSHGrant) (*bridgeConn, bool, *sshbridge.Failure) {
-	fromCache := false
-	if g.Agentbox == "" {
-		_, fromCache = sshbridge.Cached(g.Host)
+func orThisHost(h string) string {
+	if h == "" {
+		return "this host"
 	}
-	path, err := sshbridge.ResolvePath(ctx, g.Host, g.Agentbox, sshDiscoverRunner)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, false, &sshbridge.Failure{Kind: sshbridge.KindConnect, Detail: "timed out discovering agentbox", ExitCode: -1}
+	return h
+}
+
+// BridgeArgv is the bridge process argv of route local or host-shell for
+// entry g of the workspace (canonical, profile): this agentbox's
+// ssh-proxy. The host-shell form names the entry, never its secret; the
+// child re-reads the grant.
+func BridgeArgv(self, canonical, profile string, g grants.RemoteGrant) []string {
+	if g.Route() == grants.RouteHostShell {
+		argv := []string{self, sshbridge.ProxyVerb, "--host", "--workspace", canonical}
+		if profile != "" {
+			argv = append(argv, "--profile", profile)
 		}
-		return nil, false, sshbridge.AsFailure(err)
+		return append(argv, "--name", g.Name)
 	}
-	conn, f := spawnBridge(ctx, g, path, b.log)
-	return conn, fromCache, f
+	return append([]string{self}, sshbridge.ProxyArgs(g.Target, g.User)...)
+}
+
+// dial opens the route of g (docs/plans/261221-remote.md §3):
+//
+//   - no host: this agentbox's ssh-proxy --target, without ssh;
+//   - host and target: the outer ssh through the managed master, running
+//     the remote agentbox's ssh-proxy --target;
+//   - host without target: this agentbox's ssh-proxy --host, after the
+//     master is up (so authentication and host key failures are reported
+//     here), which serves the host shell through that master.
+func (b *sshBridge) dial(ctx context.Context, g grants.RemoteGrant) (*bridgeConn, *sshbridge.Failure) {
+	info := BridgeSession{Name: g.Name, Route: g.Route(), Host: g.Host, Target: g.Target}
+	switch g.Route() {
+	case grants.RouteLocal, grants.RouteHostShell:
+		self, err := bridgeSelf()
+		if err != nil {
+			return nil, &sshbridge.Failure{Kind: sshbridge.KindNotFound, Detail: "cannot locate this agentbox: " + err.Error(), ExitCode: -1}
+		}
+		if g.Route() == grants.RouteHostShell {
+			d, err := g.Dest()
+			if err != nil {
+				return nil, &sshbridge.Failure{Kind: sshbridge.KindConnect, Detail: err.Error(), ExitCode: -1}
+			}
+			if _, err := bridgeEnsureMaster(ctx, d, g.Auth()); err != nil {
+				return nil, masterFailure(ctx, err)
+			}
+		}
+		return spawnBridge(ctx, BridgeArgv(self, b.canonical, b.profile, g), info, b.log)
+	}
+	return b.dialSSH(ctx, g, info)
+}
+
+// masterFailure maps an EnsureMaster/RenewMaster error to a Failure.
+func masterFailure(ctx context.Context, err error) *sshbridge.Failure {
+	var f *sshbridge.Failure
+	switch {
+	case errors.As(err, &f):
+		return f
+	case ctx.Err() != nil:
+		return &sshbridge.Failure{Kind: sshbridge.KindConnect, Detail: "timed out establishing the ssh connection", ExitCode: -1}
+	}
+	return &sshbridge.Failure{Kind: sshbridge.KindConnect, Detail: err.Error(), ExitCode: -1}
+}
+
+// lostMaster reports an ssh that failed with 255 before any handshake:
+// the master the socket names may be gone (a remote that went away is
+// only noticed on use), so it is renewed once.
+func lostMaster(f *sshbridge.Failure) bool {
+	return f.Kind == sshbridge.KindConnect && f.ExitCode == 255
+}
+
+// dialSSH runs the remote ssh-proxy through the master for g: discovery
+// (unless the grant names agentbox) and the outer ssh both use the
+// master; a 255 renews it once, and a failure with a cached agentbox path
+// rediscovers once.
+func (b *sshBridge) dialSSH(ctx context.Context, g grants.RemoteGrant, info BridgeSession) (*bridgeConn, *sshbridge.Failure) {
+	d, err := g.Dest()
+	if err != nil {
+		return nil, &sshbridge.Failure{Kind: sshbridge.KindConnect, Detail: err.Error(), ExitCode: -1}
+	}
+	a := g.Auth()
+	since := time.Now()
+	sock, err := bridgeEnsureMaster(ctx, d, a)
+	if err != nil {
+		return nil, masterFailure(ctx, err)
+	}
+	renewed, rediscovered := false, false
+	renew := func() *sshbridge.Failure {
+		renewed = true
+		b.logf("ssh %s: renewing the ssh master to %s", g.Name, g.Host)
+		s, err := bridgeRenewMaster(ctx, d, a, since)
+		if err != nil {
+			return masterFailure(ctx, err)
+		}
+		sock, since = s, time.Now()
+		return nil
+	}
+	for {
+		fromCache := false
+		if g.Agentbox == "" {
+			_, fromCache = sshbridge.Cached(g.Host)
+		}
+		path, err := sshbridge.ResolvePath(ctx, g.Host, g.Agentbox, sshbridge.OuterArgvVia(d, sock, sshbridge.ProbeCommand), sshDiscoverRunner)
+		if err != nil {
+			f := sshbridge.AsFailure(err)
+			if ctx.Err() != nil {
+				f = &sshbridge.Failure{Kind: sshbridge.KindConnect, Detail: "timed out discovering agentbox", ExitCode: -1}
+			}
+			if lostMaster(f) && !renewed {
+				if rf := renew(); rf != nil {
+					return nil, rf
+				}
+				continue
+			}
+			return nil, f
+		}
+		info.RemoteAgentbox = path
+		conn, f := spawnBridge(ctx, sshbridge.OuterArgvVia(d, sock, sshbridge.ProxyCommand(path, g.Target, g.User)), info, b.log)
+		if f == nil {
+			return conn, nil
+		}
+		switch {
+		case lostMaster(f) && !renewed:
+			if rf := renew(); rf != nil {
+				return nil, rf
+			}
+			continue
+		case fromCache && !rediscovered && (f.Kind == sshbridge.KindNotFound || f.Kind == sshbridge.KindIncompatible):
+			// The cached path may be stale (moved or replaced agentbox).
+			rediscovered = true
+			b.logf("ssh %s: %v; rediscovering agentbox on %s", g.Name, f, g.Host)
+			if err := sshbridge.Forget(g.Host); err != nil {
+				b.logf("ssh %s: cannot clear the discovery cache: %v", g.Name, err)
+			}
+			continue
+		}
+		return nil, f
+	}
 }
 
 // tailBuffer keeps the last bytes written, for failure reports.
@@ -300,12 +460,12 @@ func (t *tailBuffer) String() string {
 	return strings.TrimSpace(string(t.buf))
 }
 
-// spawnBridge starts the outer ssh running `<path> ssh-proxy <ws>` and
-// waits for its handshake. Stdio uses plain pipes so the process can be
-// reaped without closing the read end under the stream.
-func spawnBridge(ctx context.Context, g grants.SSHGrant, path string, log io.Writer) (*bridgeConn, *sshbridge.Failure) {
-	argv := sshbridge.OuterArgv(g.Host, sshbridge.RemoteCommand(path, g.Workspace))
-	cmd := sshCommand(argv)
+// spawnBridge starts the bridge process argv (outer ssh or local
+// ssh-proxy) and waits for the ssh-proxy handshake. Stdio uses plain
+// pipes so the process can be reaped without closing the read end under
+// the stream. info is completed with the session's IDs.
+func spawnBridge(ctx context.Context, argv []string, info BridgeSession, log io.Writer) (*bridgeConn, *sshbridge.Failure) {
+	cmd := bridgeCommand(argv)
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		return nil, &sshbridge.Failure{Kind: sshbridge.KindConnect, Detail: err.Error(), ExitCode: -1}
@@ -324,7 +484,7 @@ func spawnBridge(ctx context.Context, g grants.SSHGrant, path string, log io.Wri
 	if err != nil {
 		inW.Close()
 		outR.Close()
-		return nil, &sshbridge.Failure{Kind: sshbridge.KindConnect, Detail: "cannot run ssh: " + err.Error(), ExitCode: -1}
+		return nil, &sshbridge.Failure{Kind: sshbridge.KindConnect, Detail: "cannot run " + filepath.Base(argv[0]) + ": " + err.Error(), ExitCode: -1}
 	}
 	exited := make(chan struct{})
 	go func() { cmd.Wait(); close(exited) }()
@@ -357,7 +517,7 @@ func spawnBridge(ctx context.Context, g grants.SSHGrant, path string, log io.Wri
 		outR.Close() // unblocks the handshake read
 		<-ch
 		abort()
-		return nil, &sshbridge.Failure{Kind: sshbridge.KindIncompatible, Detail: "no handshake from the remote agentbox within " + bridgeOpenTimeout.String(), ExitCode: -1, Stderr: tail.String()}
+		return nil, &sshbridge.Failure{Kind: sshbridge.KindIncompatible, Detail: "no handshake from ssh-proxy within " + bridgeOpenTimeout.String(), ExitCode: -1, Stderr: tail.String()}
 	}
 	if r.err != nil {
 		var f *sshbridge.Failure
@@ -382,13 +542,8 @@ func spawnBridge(ctx context.Context, g grants.SSHGrant, path string, log io.Wri
 		f.Stderr = tail.String()
 		return nil, f
 	}
-	return &bridgeConn{
-		cmd: cmd, in: inW, out: outR, br: br, exited: exited,
-		info: BridgeSession{
-			ID: newBridgeID(), Name: g.Name, Host: g.Host, RemoteWorkspace: g.Workspace,
-			RemoteExecID: r.h.ExecID, RemoteAgentbox: path, Started: time.Now().UTC(), PID: cmd.Process.Pid,
-		},
-	}, nil
+	info.ID, info.RemoteExecID, info.Started, info.PID = newBridgeID(), r.h.ExecID, time.Now().UTC(), cmd.Process.Pid
+	return &bridgeConn{cmd: cmd, in: inW, out: outR, br: br, exited: exited, info: info}, nil
 }
 
 func newBridgeID() string {
@@ -399,7 +554,8 @@ func newBridgeID() string {
 	return hex.EncodeToString(b[:])
 }
 
-// bridgeConn is the host end of a bridge stream: the outer ssh's stdio.
+// bridgeConn is the host end of a bridge stream: the stdio of the outer
+// ssh or the local ssh-proxy.
 type bridgeConn struct {
 	cmd     *exec.Cmd
 	in      *os.File
@@ -464,9 +620,9 @@ type ControlReply struct {
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
 	// Tunnel is up, down or none (no proxy registration and no usable
-	// [[ssh]] entry).
+	// [[remote]] entry).
 	Tunnel string `json:"tunnel,omitempty"`
-	// Names are the [[ssh]] names last read from the grant.
+	// Names are the [[remote]] names last read from the grant.
 	Names []string `json:"names,omitempty"`
 	// BridgeReady reports a helper protocol that serves the bridge.
 	BridgeReady    bool            `json:"bridge_ready"`
@@ -536,6 +692,7 @@ func (s *forwardService) sshCycle(force bool) {
 		return
 	}
 	s.ssh.refresh(force)
+	s.ssh.maybeSweepHelpers()
 	if s.ssh.wanted() && (force || time.Now().After(s.nextRetry)) {
 		s.connectWithBackoff()
 	}
@@ -601,8 +758,7 @@ func reaperRunning(c Info) bool {
 var syncSSHTimeout = 4 * time.Second
 
 // SyncSSH asks the container's reaper to re-read the workspace grant,
-// bring the tunnel up when it has [[ssh]] entries and push the names
-// (plan §5.1). It runs when the grant has entries (starting the reaper
+// bring the tunnel up when it has [[remote]] entries and push the names. It runs when the grant has entries (starting the reaper
 // if needed) or when a reaper already runs (so removed names leave the
 // guest list). Best-effort and bounded: problems are one warning on
 // progress, never an error.
@@ -610,13 +766,13 @@ func SyncSSH(c Info, progress io.Writer) {
 	if !c.SplitRun() || c.Workspace() == "" || !c.Running() {
 		return
 	}
-	entries, _ := grants.LoadSSH(c.Workspace(), c.Profile())
+	entries, _ := grants.LoadRemote(c.Workspace(), c.Profile())
 	if len(entries) == 0 && !reaperRunning(c) {
 		return
 	}
 	if len(entries) > 0 {
 		if p, err := bridgeHelperProtocol(c); err == nil && p < auxfiles.BridgeProtocol {
-			fmt.Fprintf(progress, "agentbox: warning: this container's helper (protocol %d) predates the ssh bridge; [[ssh]] names are unavailable until `agentbox upgrade`\n", p)
+			fmt.Fprintf(progress, "agentbox: warning: this container's helper (protocol %d) predates the ssh bridge; [[remote]] names are unavailable until `agentbox upgrade`\n", p)
 			return
 		}
 		if err := ensureReaper(c); err != nil {
@@ -630,7 +786,7 @@ func SyncSSH(c Info, progress io.Writer) {
 	}
 	switch {
 	case errors.Is(err, ErrReaperTooOld):
-		fmt.Fprintln(progress, "agentbox: warning: the container's reaper predates the ssh bridge; [[ssh]] names take effect after it is replaced (at a session start when no other session runs, or after `agentbox stop`)")
+		fmt.Fprintln(progress, "agentbox: warning: the container's reaper predates the ssh bridge; [[remote]] names take effect after it is replaced (at a session start when no other session runs, or after `agentbox stop`)")
 	case err != nil:
 		fmt.Fprintf(progress, "agentbox: warning: ssh bridge not synced: %v\n", err)
 	case r.Tunnel != "up":

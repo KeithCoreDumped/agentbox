@@ -1,6 +1,6 @@
 // Replacing a reaper that runs an earlier agentbox build. The reaper is a
 // long-lived host process: an install replaces the file on disk, but a
-// reaper kept alive by sessions, proxy registrations or [[ssh]] entries
+// reaper kept alive by sessions, proxy registrations or [[remote]] entries
 // goes on running the old code. It is replaced only while the container
 // has no exec session and no bridge stream, because stopping it drops the
 // tunnel and with it proxied connections and bridge streams in flight.

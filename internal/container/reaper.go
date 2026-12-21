@@ -344,7 +344,7 @@ func reapExec(containerID string, rw *rundir.Dir, execID string) {
 	if entries, err := rw.ReadDir(paths.GuestExecDirName); err == nil {
 		for _, e := range entries {
 			// The detached-process report outlives the session so
-			// `agentbox ssh disconnect` can read it; sweepDetached
+			// `agentbox remote disconnect` can read it; sweepDetached
 			// removes it later.
 			if strings.HasPrefix(e.Name(), execID+".") && e.Name() != execID+detachedSuffix {
 				_ = rw.Remove(dir + e.Name())

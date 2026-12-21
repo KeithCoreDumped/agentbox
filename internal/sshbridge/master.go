@@ -168,8 +168,9 @@ func ExecArgv(d Dest, socket string, extra ...string) []string {
 	return append(argv, "--", d.Host)
 }
 
-// OuterArgvVia is OuterArgv through the master at socket: the bridge
-// options of OuterArgv plus those of ExecArgv, then remoteCmd.
+// OuterArgvVia is the outer bridge ssh through the master at socket: the
+// non-interactive, forwarding-free bridge options plus those of
+// ExecArgv, then remoteCmd.
 func OuterArgvVia(d Dest, socket, remoteCmd string) []string {
 	return append(ExecArgv(d, socket, baseOptions...), remoteCmd)
 }
