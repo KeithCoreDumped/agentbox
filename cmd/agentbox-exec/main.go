@@ -25,6 +25,7 @@ import (
 	"unsafe"
 
 	"github.com/KeithCoreDumped/agentbox/internal/auxfiles"
+	"github.com/KeithCoreDumped/agentbox/internal/netrelay"
 	"github.com/KeithCoreDumped/agentbox/internal/paths"
 	"github.com/KeithCoreDumped/agentbox/internal/tunnel"
 )
@@ -78,6 +79,8 @@ func main() {
 	switch {
 	case len(args) == 1 && strings.HasPrefix(args[0], "--tmp-"):
 		os.Exit(tmpMain(args[0]))
+	case len(args) == 1 && args[0] == netrelay.GuestFlag:
+		os.Exit(netrelay.Main())
 	case len(args) == 1 && args[0] == "--fs-digest":
 		os.Exit(fsDigest(os.Stdin, os.Stdout))
 	case len(args) == 1 && args[0] == "--uv-check":
